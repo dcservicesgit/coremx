@@ -49,7 +49,7 @@ module.exports = async function sync(eas, root, auth, bytes) {
             return item;
         };
         const view = {
-            list(kind, predicate) {
+            list(kind, predicate = () => true) {
                 const records = new Map(store.list(kind).map((item) => [item.id, item]));
                 for (const [key, item] of pending)
                     if (key.startsWith(kind + ':')) {
@@ -306,6 +306,7 @@ module.exports = async function sync(eas, root, auth, bytes) {
                             size: updated.size,
                             saveInSent: true,
                             status: 'pending',
+                            createdAt: new Date().toISOString(),
                             attempts: 0,
                             nextAttempt: 0,
                             draftId: id,
@@ -493,14 +494,7 @@ module.exports = async function sync(eas, root, auth, bytes) {
             );
         }
         const box = read('mailboxes', auth.mailbox.id);
-        if (
-            box.usedBytes +
-                view
-                    .list('outbox', (e) => e.status === 'pending')
-                    .reduce((sum, e) => sum + (e.reservedBytes ?? e.size), 0) >
-            box.quotaBytes
-        )
-            throw new Error('Mailbox quota exceeded');
+        require('./quota').check(view, box);
         const result = encode(n('AirSync:Sync', n('AirSync:Collections', results)));
         if (result.length > MAX_RESPONSE) throw new Error('Sync response too large');
         write('syncReplies', replayId, { device: auth.device.id, response: result.toString('base64') });

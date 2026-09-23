@@ -199,6 +199,7 @@ class CalendarService {
                 size: bytes.length,
                 saveInSent: true,
                 status: 'pending',
+                createdAt: new Date().toISOString(),
                 attempts: 0,
                 nextAttempt: 0
             });
@@ -211,15 +212,11 @@ class CalendarService {
         const queued = await this.prepare(auth, notifications);
         await scope.transaction(operation, (store) => {
             const box = store.get('mailboxes', auth.mailbox.id);
-            const pending = store
-                .list('outbox', (e) => e.status === 'pending')
-                .reduce((sum, e) => sum + (e.reservedBytes ?? e.size), 0);
-            if (
-                !box.enabled ||
-                box.usedBytes + pending + queued.reduce((sum, e) => sum + (e.reservedBytes ?? e.size), 0) >
-                    box.quotaBytes
-            )
-                throw new Error('Mailbox quota exceeded');
+            require('./quota').check(
+                store,
+                box,
+                queued.reduce((sum, e) => sum + (e.reservedBytes ?? e.size), 0)
+            );
             return [
                 ...build(store),
                 ...queued.map((entry) => ({ collection: 'outbox', id: entry.id, value: entry }))

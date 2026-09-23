@@ -13,7 +13,15 @@
       <pre class="mt-2" style="white-space: pre-wrap; overflow-wrap: anywhere">{{ secret }}</pre>
     </v-alert>
     <v-card v-if="state.admin" class="mb-6 pa-5" title="Mail domains">
-      <v-chip v-for="domain in state.domains" :key="domain.id" class="ma-1">{{ domain.name }}</v-chip>
+      <v-chip
+        v-for="domain in state.domains"
+        :key="domain.id"
+        class="ma-1"
+        closable
+        :disabled="busy"
+        @click:close="removeAddress('removeDomain', domain)"
+        >{{ domain.name }}</v-chip
+      >
       <v-form class="d-flex ga-3 mt-4" @submit.prevent="mutate('createDomain', { domain })"
         ><v-text-field v-model="domain" label="Domain" placeholder="example.com" /><v-btn
           type="submit"
@@ -65,12 +73,19 @@
       </p>
       <v-form
         class="d-flex ga-3"
-        @submit.prevent="mutate('issueDevice', { mailbox: mailbox.id, label: labels[mailbox.id] })"
-        ><v-text-field v-model="labels[mailbox.id]" label="Device name" placeholder="My phone" /><v-btn
-          type="submit"
-          :disabled="busy"
-          >Create device password</v-btn
-        ></v-form
+        @submit.prevent="
+          mutate('issueDevice', { mailbox: mailbox.id, label: labels[mailbox.id], protocol: deviceProtocol })
+        "
+        ><v-text-field v-model="labels[mailbox.id]" label="Device name" placeholder="My phone" />
+        <v-select
+          v-model="deviceProtocol"
+          label="Protocol"
+          :items="[
+            { title: 'ActiveSync', value: 'eas' },
+            { title: 'MAPI (experimental)', value: 'mapi' }
+          ]"
+        />
+        <v-btn type="submit" :disabled="busy">Create device password</v-btn></v-form
       >
       <v-list
         ><v-list-item
@@ -82,8 +97,10 @@
               ? 'Account wipe: ' + device.wipe.status
               : device.revoked
                 ? 'Revoked'
-                : (device.protocolVersion ? 'EAS ' + device.protocolVersion : 'Not connected yet') +
-                  (device.policyKey ? ' · Provisioned' : ' · Provisioning required')
+                : device.protocol === 'mapi'
+                  ? 'MAPI · Experimental'
+                  : (device.protocolVersion ? 'EAS ' + device.protocolVersion : 'Not connected yet') +
+                    (device.policyKey ? ' · Provisioned' : ' · Provisioning required')
           "
           ><template #append
             ><v-btn
@@ -112,7 +129,13 @@
           :key="alias.id"
           :title="alias.email"
           :subtitle="alias.target"
-      /></v-list>
+          ><template #append
+            ><v-btn variant="text" color="error" :disabled="busy" @click="removeAddress('removeAlias', alias)"
+              >Remove</v-btn
+            ></template
+          ></v-list-item
+        ></v-list
+      >
       <v-form
         class="d-flex ga-3"
         @submit.prevent="mutate('createAlias', { email: aliasEmail, target: aliasTarget })"
@@ -175,7 +198,17 @@
             v-model="editBox.quotaMiB"
             label="Quota (MiB)"
             type="number"
-            min="1" /></v-card-text
+            min="1"
+          />
+          <v-select
+            v-model="editBox.owner"
+            :items="state.users"
+            item-title="label"
+            item-value="id"
+            label="Mailbox owner"
+          />
+          <p>Changing the owner revokes all device passwords and transfers access to the mailbox.</p>
+          <v-alert v-if="error" type="error" class="mt-3">{{ error }}</v-alert></v-card-text
         ><v-card-actions
           ><v-spacer /><v-btn @click="editBox = null">Cancel</v-btn
           ><v-btn :loading="busy" @click="saveMailbox">Save</v-btn></v-card-actions
@@ -188,7 +221,7 @@
 <script>
 export default {
   data: () => ({
-    state: { mailboxes: [], devices: [], domains: [], users: [], admin: false },
+    state: { mailboxes: [], devices: [], domains: [], aliases: [], users: [], admin: false },
     busy: false,
     error: '',
     secret: '',
@@ -197,6 +230,7 @@ export default {
     owner: '',
     quota: 1024,
     labels: {},
+    deviceProtocol: 'eas',
     aliasEmail: '',
     aliasTarget: '',
     wipeDevice: null,
@@ -223,6 +257,10 @@ export default {
     this.secret = '';
   },
   methods: {
+    async removeAddress(handle, entry) {
+      if (!window.confirm(`Remove ${entry.name || entry.email}?`)) return;
+      await this.mutate(handle, { id: entry.id });
+    },
     async wipeAccount() {
       await this.mutate('requestAccountWipe', { device: this.wipeDevice.id });
       if (!this.error) this.wipeDevice = null;
@@ -240,6 +278,7 @@ export default {
       await this.mutate('updateMailbox', {
         mailbox: this.editBox.id,
         enabled: this.editBox.enabled,
+        owner: this.editBox.owner,
         quotaBytes: Number(this.editBox.quotaMiB) * 1048576
       });
       if (!this.error) this.editBox = null;

@@ -168,6 +168,13 @@ const { compose } = require('../server/coremx/mime');
         await page.getByRole('button', { name: 'Send', exact: true }).click();
         await page.getByText('Message queued for delivery', { exact: true }).waitFor();
         assert.equal(x.scope.list('outbox').length, 1);
+        await page.getByRole('button', { name: 'Delivery queue', exact: true }).click();
+        await page.getByRole('heading', { name: 'Re: Autumn launch', exact: true }).waitFor();
+        page.once('dialog', (dialog) => dialog.accept());
+        await page.getByRole('button', { name: 'Cancel submission', exact: true }).click();
+        await page.getByText('No pending or failed submissions.', { exact: true }).waitFor();
+        assert.equal(x.scope.list('outbox')[0].status, 'cancelled');
+        assert.ok(x.scope.list('messages', (m) => m.draft && m.subject === 'Re: Autumn launch').length);
         await page.getByRole('button', { name: 'Compose', exact: true }).click();
         await page.getByLabel('To', { exact: true }).fill('oliver@example.test');
         await page.getByLabel('Subject', { exact: true }).fill('Browser saved draft');
@@ -175,6 +182,40 @@ const { compose } = require('../server/coremx/mime');
         await page.getByRole('button', { name: 'Save and close composer' }).click();
         await page.getByRole('dialog', { name: 'Compose message' }).waitFor({ state: 'hidden' });
         assert.ok(x.scope.list('messages', (m) => m.draft).length);
+        await x.mail.deliver({
+            recipient: x.box.email,
+            deliveryId: 'browser-review',
+            inbound: {
+                sender: 'new@example.test',
+                authentication: {
+                    source: 'coremx-mx',
+                    spf: { result: 'fail', domain: 'example.test' },
+                    dkim: [{ result: 'pass', domain: 'example.test' }],
+                    tls: true
+                }
+            },
+            bytes: Buffer.from(
+                'From: new@example.test\r\nSubject: Please review this email\r\n\r\nReview body <script>alert(1)</script>\r\n'
+            )
+        });
+        await page.getByRole('button', { name: 'Mail review', exact: true }).click();
+        await page.getByRole('heading', { name: 'Please review this email', exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Review email', exact: true }).click();
+        await page
+            .locator('.mx-review-body')
+            .filter({ hasText: 'Review body <script>alert(1)</script>' })
+            .waitFor();
+        await page.getByText('SPF: fail (example.test) · TLS: encrypted', { exact: true }).waitFor();
+        await page.getByText('DKIM: pass (example.test)', { exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Allow this email', exact: true }).click();
+        await page.getByText('No messages awaiting approval.', { exact: true }).waitFor();
+        assert.equal(x.scope.list('quarantine').length, 0);
+        assert.equal(x.scope.list('messages', (m) => m.subject === 'Please review this email').length, 1);
+        await page.getByLabel('Sender email', { exact: true }).fill('blocked@example.test');
+        await page.getByRole('button', { name: 'Save rule', exact: true }).click();
+        await page.getByText('blocked@example.test — Blocked', { exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Remove rule', exact: true }).click();
+        await page.getByText('blocked@example.test — Blocked', { exact: true }).waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'Contacts', exact: true }).click();
         await page.getByText('Maya Chen', { exact: true }).waitFor();
         await page.getByRole('button', { name: 'New contact', exact: true }).click();
@@ -253,7 +294,7 @@ const { compose } = require('../server/coremx/mime');
         );
         assert.deepEqual(failures, []);
         console.log(
-            'Browser checks passed: desktop reading, reply/send, draft save, contacts, calendar creation, mobile layout, light/dark appearance, system changes and saved appearance after reload.'
+            'Browser checks passed: desktop reading, reply/send, draft save, inbound review/approval, sender rules, contacts, calendar creation, mobile layout, light/dark appearance, system changes and saved appearance after reload.'
         );
     } finally {
         await browser?.close();

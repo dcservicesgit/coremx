@@ -14,6 +14,9 @@
     "portalDirectory": "/opt/coremx/composite_portal/.output/public",
     "submissionPort": 10025,
     "experimentalActiveSync": false,
+    "experimentalMAPI": false,
+    "experimentalNativeMX": false,
+    "maintenanceOnStartup": false,
     "policyRefreshHours": 24,
     "devicePolicy": {
       "DevicePasswordEnabled": 1,

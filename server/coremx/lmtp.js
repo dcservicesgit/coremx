@@ -36,12 +36,16 @@ async function startLMTP({ socketPath, mail }) {
                             continue;
                         }
                         try {
-                            await mail.deliver({ recipient, bytes: raw, deliveryId });
+                            await mail.deliver({ recipient, bytes: raw, deliveryId, inbound: { sender } });
                             reply('250 2.1.5 Delivered');
                         } catch (error) {
                             reply(
                                 error.permanent
-                                    ? '550 5.1.1 Unknown recipient'
+                                    ? error.smtpCode === 550
+                                        ? '550 5.7.1 Sender blocked'
+                                        : error.code === 'EMIME'
+                                          ? '552 5.3.4 Message limits exceeded'
+                                          : '550 5.1.1 Unknown recipient'
                                     : '451 4.3.0 Delivery unavailable'
                             );
                         }

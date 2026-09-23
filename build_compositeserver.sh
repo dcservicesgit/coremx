@@ -71,6 +71,15 @@ BINARY_SOURCE="$CENTRAL_DIR/releases/$CENTRALFW_BINARY"
 CAPABILITIES_FILE="$BINARY_SOURCE.capabilities.json"
 [[ -f "$CAPABILITIES_FILE" ]] || fail "CentralFW capability manifest missing; rebuild CentralFW in Central"
 node "$ROOT_DIR/scripts/check-centralfw.js" "$BINARY_SOURCE" "$CAPABILITIES_FILE"
+MX_EXPLICIT="${COREMX_MX_BINARY:-}"
+COREMX_MX_BINARY="${COREMX_MX_BINARY:-${DEFAULT_CENTRALFW_BINARY/centralfw/coremx-mx}}"
+[[ "$COREMX_MX_BINARY" =~ ^coremx-mx-[a-zA-Z0-9_-]+$ ]] || fail "Invalid CoreMX MX release basename"
+if [[ -n "$MX_EXPLICIT" && ! -f "$ROOT_DIR/releases/$COREMX_MX_BINARY" ]]; then
+    fail "Requested CoreMX MX binary is missing"
+fi
+if [[ -f "$ROOT_DIR/releases/$COREMX_MX_BINARY" ]]; then
+    node "$ROOT_DIR/scripts/check-coremx-mx.js" "$ROOT_DIR/releases/$COREMX_MX_BINARY"
+fi
 [[ -f "$CENTRAL_DIR/server/modules/applicationProfile.js" ]] || fail "Central application profiles are required"
 [[ -f "$CENTRAL_DIR/server/modules/httpWorker.js" ]] || fail "Central HTTP workers are required"
 for source in "$CENTRAL_DIR/portal" "$CENTRAL_DIR/server" "$ROOT_DIR/portal" "$ROOT_DIR/server"; do
@@ -229,6 +238,12 @@ BINARY_SOURCE="$CENTRAL_DIR/releases/$CENTRALFW_BINARY"
 [[ -f "$BINARY_SOURCE" ]] || fail "CentralFW binary not found: $BINARY_SOURCE"
 rsync -a "$BINARY_SOURCE" "$SERVER_OUTPUT/$CENTRALFW_BINARY"
 chmod +x "$SERVER_OUTPUT/$CENTRALFW_BINARY"
+
+# Native SMTP is optional while its interface is under development.
+if [[ -f "$ROOT_DIR/releases/$COREMX_MX_BINARY" ]]; then
+    install -m 755 "$ROOT_DIR/releases/$COREMX_MX_BINARY" "$SERVER_OUTPUT/coremx-mx"
+    cp "$ROOT_DIR/releases/$COREMX_MX_BINARY.capabilities.json" "$SERVER_OUTPUT/coremx-mx.capabilities.json"
+fi
 
 find_forbidden_entry() {
     find "$1" \

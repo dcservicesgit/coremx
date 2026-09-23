@@ -7,11 +7,16 @@ HTTPS/WSS clients → existing TLS gateway → CentralFW HTTP/WebSocket listener
                                            ↓ Unix worker sockets
                                       Central + CoreMX Node worker
                                            ↓ encryptedkv (all mail data)
-Internet SMTP → Postfix → LMTP Unix socket ┘
-CoreMX outbox → Postfix loopback submission → internet SMTP
+Internet SMTP/TLS → coremx-mx → private Unix worker ┘
+CoreMX outbox → coremx-mx → direct DNS/MX or authenticated SMTP relay
+Optional legacy path: Postfix → LMTP Unix socket / loopback submission
 ```
 
 Node has no TCP listeners. Its HTTP and WebSocket connections are outbound to CentralFW. LMTP and Postfix address lookups use local Unix sockets. Only configured upstream IPs and HTTP Host values reach the HTTP gateway. Configure the upstream to preserve Authorization and binary bodies, strip caller-supplied forwarding headers, and permit ActiveSync requests for at least 1,800 seconds. Web TLS stays upstream. SMTP certificates are supplied separately; certificate synchronisation is deferred.
+
+The optional [native MX interface](native-mx.md) follows the same executable/worker pattern for public SMTP/TLS. It has its own Rust source, local/remote build scripts and capability manifest. With `experimentalNativeMX` enabled, Node connects to its Unix socket and uses it for SPF/DKIM-verified inbound delivery and direct MX or upstream relay attempts. Native mode disables the legacy LMTP/address-lookup listeners. Unknown mail is held for owner approval, and multiple recipients commit atomically.
+
+Both inbound transports apply the [mail approval policy](inbound-review.md): unknown senders are held in encrypted, mailbox-scoped quarantine by default. Owners review and explicitly release messages or create sender rules. Approval, quota conversion and optional sender allowance commit together. Held messages are not exposed through normal mailbox synchronization.
 
 CentralFW's HTTP transport version 1 uses newline-delimited JSON on a dedicated Unix socket. The worker announces `workerHello/httpVersion:1`. Request/response start, chunk, end, acknowledgement and cancellation messages carry gateway-generated request IDs. Body chunks are at most 32 KiB, frames at most 96 KiB; each direction waits for credit. Headers use pairs so repeated response headers survive. Unavailable workers produce 503; worker/protocol failures produce 502 before headers or terminate an in-progress response. The gateway does not replay mutations. Existing WebSocket worker framing is preserved.
 
@@ -27,7 +32,7 @@ The client compresses JSON values, encrypts them using Central's AES-256-GCM env
 
 Original MIME messages retain their embedded attachments. Binary blobs are split into 256 KiB chunks at `coremx:v2:blobs:<blob-id>:chunk:<index>`, with an encrypted manifest at `coremx:v2:blobs:<blob-id>:manifest`. Chunks use base64 for the KV JSON interface; the existing client compresses before encryption. The manifest records object ID, size, chunk count and SHA-256. Reads validate chunk identity, exact chunk lengths and the complete checksum. A manifest is published only after all chunks are acknowledged, and mailbox references are committed afterward.
 
-Chunk reads and writes run in batches of up to four per blob. Reading allocates one destination buffer and copies each decoded chunk into its position, avoiding a second full-message allocation from concatenation. The service still buffers complete messages for MIME parsing; end-to-end streaming and storage-level range reads are not implemented (protocol attachment ranges still load and parse the full message). The whole encoded message is limited to 32 MiB. Mailbox quota accounting uses raw message bytes, not encrypted KV size.
+Chunk reads and writes run in batches of up to four per blob. Reading allocates one destination buffer and copies each decoded chunk into its position, avoiding a second full-message allocation from concatenation. The service still buffers complete messages for MIME parsing; end-to-end streaming and storage-level range reads are not implemented (protocol attachment ranges still load and parse the full message). The whole encoded message is limited to 32 MiB. New deliveries and submissions limit indexed address/subject/reference headers to 128 KiB in total and subjects to 8,192 characters; original MIME is retained. Older stored messages remain readable. Mailbox quota accounting uses raw message bytes, not encrypted KV size.
 
 ## Mailbox records and recovery
 
@@ -39,7 +44,7 @@ The supervisor runs one CoreMX application worker. The runtime process lock excl
 
 Back up encryptedkv, runtime configuration and required encryption keys as one recoverable set. There is no separate CoreMX mail directory to back up. Preserve the encryption keys needed to read retained data. Postfix and Rspamd spool/temp files still require encrypted volumes: those external processes do not write Central envelopes. SMTP handoff can be ambiguous across a crash after downstream acceptance; exactly-once internet delivery is not promised.
 
-Journal, sync history and unreferenced blobs currently have no compaction/garbage collection. Deleting a message does not reclaim its blob, and failed uploads may leave unpublished chunks. Filtering runs in the application against metadata reconstructed from the journal; metadata/history size affects memory and restart time. Sync commits client changes, quota adjustments, snapshots and retry responses together. It returns at most 25 server changes per collection, a total encoded-response limit of 1 MiB and a 128 KiB per-email body cap; larger bodies may be fetched with ItemOperations. Transactions retain the 3 MiB/1,000-change limit.
+Optional startup maintenance checkpoints the current records and retry IDs into hashed encrypted pages before pruning covered journals. A separate committed blob catalog registers new blobs before their chunks are written. Offline collection removes catalogued, unreferenced blobs older than one day, including incomplete uploads. Expired upload references, sync/search caches older than 30 days, and completed/cancelled outbox records older than 30 days are pruned. Clients with expired sync state must resynchronize. Messages, calendar history and administration audit records are retained. See [deployment and maintenance](deployment.md) before enabling this option. Filtering runs in the application against metadata reconstructed from the journal; metadata/history size affects memory and restart time. Sync commits client changes, quota adjustments, snapshots and retry responses together. It returns at most 25 server changes per collection, a total encoded-response limit of 1 MiB and a 128 KiB per-email body cap; larger bodies may be fetched with ItemOperations. Transactions retain the 3 MiB/1,000-change limit.
 
 ## Portal and protocol services
 
@@ -49,6 +54,14 @@ Native HTTP data commands require a final, current policy key. Changed policies 
 
 The static webmail portal calls Central's passkey-authenticated API. Every mailbox operation rechecks ownership, including administrators opening messages. HTML and attachment handling are described in [webmail.md](webmail.md). All HTTP paths continue through CentralFW.
 
+## Submission and readiness
+
+Pending, sending and failed submissions reserve quota. A saved web draft is credited atomically when it becomes a submission. Delivery retries stop per permanently rejected recipient, or after 20 attempts/five days; users can inspect errors, retry, or cancel and restore a draft from the delivery queue. Partial SMTP acceptance records accepted recipients and automatically retries only remaining temporary/uncertain recipients. Permanent rejections remain visible for explicit intervention. Sent copies are committed after SMTP acceptance. Failed submissions retain their MIME until resolved.
+
+Administration changes and their audit entry commit together. Owner reassignment revokes device credentials. Webmail, ActiveSync and MAPI mutations recheck mailbox ownership and device revocation at the transaction boundary. Alias and mailbox addresses share a single namespace, including disabled mailboxes.
+
+`/healthz` returns readiness based on a cached encrypted KV write/read probe and transport verification (local worker/configuration in direct MX mode; upstream connection in relay mode), refreshed every 30 seconds. Results expire after 90 seconds. This is a dependency readiness signal; it does not prove internet delivery or client compatibility.
+
 ## Current release gate
 
-The composition, shared Central extensions, encrypted store, webmail portal and expanded ActiveSync implementation are built and tested. This is **not yet a certified production Exchange replacement**. `coremx.experimentalActiveSync` defaults to false. Enabling it advertises 14.1, 16.0 and 16.1. The [compatibility matrix](conformance.md) records supported behavior, optional extensions that return errors, resource limits and physical-device acceptance work.
+The composition, shared Central extensions, encrypted store, webmail portal and expanded ActiveSync implementation are built and tested. This is **not yet a certified production Exchange replacement**. `coremx.experimentalActiveSync` and `coremx.experimentalMAPI` default to false. The [MAPI matrix](mapi.md) identifies its narrower supported subset. Enabling it advertises 14.1, 16.0 and 16.1. The [compatibility matrix](conformance.md) records supported behavior, optional extensions that return errors, resource limits and physical-device acceptance work.

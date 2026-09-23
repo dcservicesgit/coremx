@@ -4,6 +4,7 @@ const central = require('./central');
 const { simpleParser } = central('node_modules/mailparser');
 const id = () => crypto.randomUUID();
 const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const quota = require('./quota');
 function address(value) {
     const email = String(value || '')
         .trim()
@@ -30,6 +31,7 @@ const folders = [
 class MailService {
     constructor(store) {
         this.store = store;
+        store.serving = true;
         this.attempts = new Map();
         this.calendar = new (require('./calendar').CalendarService)(this);
         this.search = new (require('./search').SearchService)(this);
@@ -40,13 +42,26 @@ class MailService {
         const alias = this.store.list('aliases', (a) => a.email === email)[0];
         return this.store.list('mailboxes', (m) => m.email === (alias?.target || email) && m.enabled)[0];
     }
+    assertAddressAvailable(store, email) {
+        if (
+            store.list('mailboxes', (m) => m.email === email).length ||
+            store.list('aliases', (a) => a.email === email).length
+        )
+            throw new Error('Address already exists');
+    }
     async createMailbox({ email, owner, quotaBytes = 1024 * 1024 * 1024 }) {
         email = address(email);
-        if (!owner || !Number.isSafeInteger(quotaBytes) || quotaBytes < 1)
+        if (
+            typeof owner !== 'string' ||
+            !owner ||
+            owner.length > 256 ||
+            !Number.isSafeInteger(quotaBytes) ||
+            quotaBytes < 1
+        )
             throw new Error('Owner and quota required');
         const mailboxId = id();
-        await this.store.transaction('mailbox:' + email, (s) => {
-            if (s.list('mailboxes', (m) => m.email === email).length) throw new Error('Mailbox exists');
+        await this.store.transaction('mailbox:' + mailboxId, (s) => {
+            this.assertAddressAvailable(s, email);
             if (!s.list('domains', (d) => d.name === email.split('@')[1]).length)
                 throw new Error('Domain not configured');
             return [
@@ -66,22 +81,30 @@ class MailService {
         });
         return this.mailbox(email);
     }
-    async issueDevice(mailbox, label) {
+    async issueDevice(mailbox, label, protocol = 'eas') {
+        if (!['eas', 'mapi'].includes(protocol)) throw new Error('Invalid device protocol');
         const deviceId = id();
         const secret = crypto.randomBytes(32).toString('base64url');
-        await this.store.transaction('device:' + deviceId, () => [
-            {
-                collection: 'devices',
-                id: deviceId,
-                value: {
-                    mailbox: mailbox.id,
-                    label: String(label || 'Mail device').slice(0, 100),
-                    verifier: hash(secret),
-                    revoked: false,
-                    createdAt: new Date().toISOString()
+        await this.store.transaction('device:' + deviceId, (store) => {
+            const current = store.get('mailboxes', mailbox.id);
+            if (!current?.enabled || current.owner !== mailbox.owner) throw new Error('Mailbox unavailable');
+            if (store.list('devices', (d) => d.mailbox === mailbox.id && !d.revoked).length >= 32)
+                throw new Error('Revoke an unused device before adding another');
+            return [
+                {
+                    collection: 'devices',
+                    id: deviceId,
+                    value: {
+                        mailbox: mailbox.id,
+                        protocol,
+                        label: String(label || 'Mail device').slice(0, 100),
+                        verifier: hash(secret),
+                        revoked: false,
+                        createdAt: new Date().toISOString()
+                    }
                 }
-            }
-        ]);
+            ];
+        });
         return { id: deviceId, secret: deviceId + '.' + secret };
     }
     async revokeDevice(deviceId) {
@@ -142,85 +165,210 @@ class MailService {
                 ]);
             if (this.store.get('devices', device.id).easDeviceId !== easDeviceId) return null;
         }
+        const current = this.store.get('devices', device.id);
+        const currentMailbox = this.store.get('mailboxes', mailbox.id);
+        if (!current || current.revoked || !currentMailbox?.enabled || currentMailbox.owner !== mailbox.owner)
+            return null;
         entry.count = 0;
-        return { mailbox, device: this.store.get('devices', device.id) };
+        return { mailbox: currentMailbox, device: current };
     }
-    async parse(bytes) {
-        return simpleParser(bytes, {
+    async parse(bytes, validateMetadata = false) {
+        if (!Buffer.isBuffer(bytes) || bytes.length > require('./store').LIMIT)
+            throw Object.assign(new Error('Message size limit'), { permanent: true, code: 'EMIME' });
+        const parsed = await simpleParser(bytes, {
             skipHtmlToText: false,
             skipTextToHtml: true,
             skipImageLinks: true,
             maxHtmlLengthToParse: 1024 * 1024,
             checksumAlgo: 'sha256'
         });
+        const headers = [
+            parsed.subject,
+            parsed.messageId,
+            parsed.inReplyTo,
+            ...(Array.isArray(parsed.references) ? parsed.references : [parsed.references]),
+            ...['from', 'to', 'cc', 'bcc', 'replyTo'].map((key) => parsed[key]?.text)
+        ];
+        if (
+            validateMetadata &&
+            (headers.reduce((size, value) => size + Buffer.byteLength(String(value || '')), 0) > 128 * 1024 ||
+                String(parsed.subject || '').length > 8192)
+        )
+            throw Object.assign(new Error('Message header limit'), { permanent: true, code: 'EMIME' });
+        return parsed;
     }
-    async deliver({ recipient, bytes, deliveryId }) {
+    async deliver({ recipient, bytes, deliveryId, inbound, approvalId, allowSender = false }) {
         if (this.store.failed) throw new Error('Mail storage unavailable');
         const mailbox = this.mailbox(recipient);
         if (!mailbox) throw Object.assign(new Error('Unknown recipient'), { permanent: true });
         const operation = `delivery:${mailbox.id}:${hash(deliveryId)}`;
         if (this.store.operations.has(operation)) return;
-        if (mailbox.usedBytes + bytes.length > mailbox.quotaBytes) throw new Error('Mailbox quota exceeded');
-        const blob = await this.store.putBlob(bytes);
-        const parsed = await this.parse(bytes);
+        const scope = this.store.forMailbox(mailbox.id);
+        const held = approvalId ? scope.get('quarantine', approvalId) : null;
+        if (approvalId && !held) throw new Error('Held message unavailable');
+        quota.check(scope, mailbox, bytes.length - (held?.size || 0));
+        const parsed = await this.parse(bytes, true);
+        const policy = require('./inbound-policy');
+        if (inbound && policy.decision(scope, inbound.sender, parsed, inbound.authentication) === 'block')
+            throw Object.assign(new Error('Sender blocked'), { permanent: true, smtpCode: 550 });
+        const blob = held?.blob || (await this.store.putBlob(bytes));
         const messageId = id();
         const meeting = this.calendar.parseInvitation(parsed);
-        const scope = this.store.forMailbox(mailbox.id);
         const inbox = scope.list('folders', (f) => f.type === 2)[0];
-        await scope.transaction(operation, (s) => {
-            const current = s.get('mailboxes', mailbox.id);
-            if (!current.enabled) throw new Error('Mailbox disabled');
-            if (current.usedBytes + bytes.length > current.quotaBytes)
-                throw new Error('Mailbox quota exceeded');
+        await scope.transaction(operation, (s) =>
+            this.deliveryChanges(s, {
+                mailbox,
+                bytes,
+                parsed,
+                blob,
+                messageId,
+                meeting,
+                inbox,
+                inbound,
+                approvalId,
+                allowSender
+            })
+        );
+    }
+    deliveryChanges(
+        s,
+        { mailbox, bytes, parsed, blob, messageId, meeting, inbox, inbound, approvalId, allowSender }
+    ) {
+        const policy = require('./inbound-policy');
+        const current = s.get('mailboxes', mailbox.id);
+        const approval = approvalId ? s.get('quarantine', approvalId) : null;
+        if (approvalId && (!approval || approval.blob !== blob)) throw new Error('Held message unavailable');
+        quota.check(s, current, bytes.length - (approval?.size || 0));
+        const verdict = inbound
+            ? policy.decision(s, inbound.sender, parsed, inbound.authentication)
+            : 'allow';
+        if (verdict === 'block')
+            throw Object.assign(new Error('Sender blocked'), { permanent: true, smtpCode: 550 });
+        if (verdict === 'hold') {
+            if (s.list('quarantine').length >= 500) throw new Error('Mail review queue full');
             return [
                 {
-                    collection: 'messages',
+                    collection: 'quarantine',
                     id: messageId,
                     value: {
-                        mailbox: mailbox.id,
-                        folder: inbox.id,
                         blob,
                         size: bytes.length,
+                        sender: policy.senderOf(parsed),
+                        envelopeSender: inbound.sender,
+                        authentication: inbound.authentication || null,
                         subject: parsed.subject || '',
-                        from: parsed.from?.text || '',
-                        to: parsed.to?.text || '',
-                        date: (parsed.date || new Date()).toISOString(),
-                        read: false,
-                        meeting,
+                        date: new Date().toISOString(),
                         preview: String(parsed.text || '')
                             .replace(/\s+/g, ' ')
                             .slice(0, 240),
-                        hasAttachments: parsed.attachments.length > 0,
-                        messageId: parsed.messageId,
-                        references: parsed.references || [],
-                        conversationIndex: require('./conversation').index(
-                            s,
-                            parsed,
-                            (parsed.date || new Date()).toISOString()
-                        ),
-                        conversation: hash(
-                            String(
-                                (Array.isArray(parsed.references)
-                                    ? parsed.references[0]
-                                    : parsed.references) ||
-                                    parsed.inReplyTo ||
-                                    parsed.messageId ||
-                                    messageId
-                            )
-                        )
+                        hasAttachments: parsed.attachments.length > 0
                     }
-                },
-                {
-                    collection: 'mailboxes',
-                    id: mailbox.id,
-                    value: { ...current, usedBytes: current.usedBytes + bytes.length }
-                },
-                ...this.calendar.ingestChanges(s, meeting)
+                }
             ];
-        });
+        }
+        if (
+            allowSender &&
+            (!approval?.sender ||
+                (!s.get('senderRules', policy.hash(approval.sender)) && s.list('senderRules').length >= 1000))
+        )
+            throw new Error('Sender rule unavailable');
+        return [
+            ...(approval ? [{ collection: 'quarantine', id: approval.id, value: null }] : []),
+            ...(allowSender ? [policy.ruleChange(approval.sender, 'allow')] : []),
+            {
+                collection: 'messages',
+                id: messageId,
+                value: {
+                    mailbox: mailbox.id,
+                    folder: inbox.id,
+                    blob,
+                    size: bytes.length,
+                    subject: parsed.subject || '',
+                    from: parsed.from?.text || '',
+                    to: parsed.to?.text || '',
+                    date: (parsed.date || new Date()).toISOString(),
+                    read: false,
+                    meeting,
+                    authentication: inbound?.authentication || approval?.authentication || null,
+                    preview: String(parsed.text || '')
+                        .replace(/\s+/g, ' ')
+                        .slice(0, 240),
+                    hasAttachments: parsed.attachments.length > 0,
+                    messageId: parsed.messageId,
+                    references: parsed.references || [],
+                    conversationIndex: require('./conversation').index(
+                        s,
+                        parsed,
+                        (parsed.date || new Date()).toISOString()
+                    ),
+                    conversation: hash(
+                        String(
+                            (Array.isArray(parsed.references) ? parsed.references[0] : parsed.references) ||
+                                parsed.inReplyTo ||
+                                parsed.messageId ||
+                                messageId
+                        )
+                    )
+                }
+            },
+            {
+                collection: 'mailboxes',
+                id: mailbox.id,
+                value: { ...current, usedBytes: current.usedBytes + bytes.length }
+            },
+            ...this.calendar.ingestChanges(s, meeting)
+        ];
     }
+    async deliverBatch({ recipients, bytes, deliveryId, inbound }) {
+        if (!Array.isArray(recipients) || !recipients.length || recipients.length > 100)
+            throw new Error('Invalid recipient count');
+        const operation = 'inbound-batch:' + hash(deliveryId);
+        if (this.store.operations.has(operation)) return;
+        const boxes = new Map();
+        const destinations = new Map();
+        for (const recipient of recipients) {
+            const box = this.mailbox(recipient);
+            if (!box) throw Object.assign(new Error('Unknown recipient'), { permanent: true });
+            boxes.set(box.id, box);
+            destinations.set(recipient, box.id);
+        }
+        const parsed = await this.parse(bytes, true);
+        const policy = require('./inbound-policy');
+        for (const box of boxes.values()) {
+            const scope = this.store.forMailbox(box.id);
+            quota.check(scope, box, bytes.length);
+            if (policy.decision(scope, inbound.sender, parsed, inbound.authentication) === 'block')
+                throw Object.assign(new Error('Sender blocked'), { permanent: true, smtpCode: 550 });
+        }
+        const blob = await this.store.putBlob(bytes);
+        const meeting = this.calendar.parseInvitation(parsed);
+        await this.store.transaction(operation, () =>
+            [...boxes.values()].flatMap((mailbox) => {
+                const scope = this.store.forMailbox(mailbox.id);
+                // Recheck address routing and ownership at the same commit as every destination.
+                if (
+                    recipients.some(
+                        (recipient) => this.mailbox(recipient)?.id !== destinations.get(recipient)
+                    )
+                )
+                    throw new Error('Recipient routing changed');
+                const inbox = scope.list('folders', (f) => f.type === 2)[0];
+                return this.deliveryChanges(scope, {
+                    mailbox,
+                    bytes,
+                    parsed,
+                    blob,
+                    messageId: id(),
+                    meeting,
+                    inbox,
+                    inbound
+                }).map((change) => scope.change(change));
+            })
+        );
+    }
+
     async envelope(bytes, mailbox) {
-        const parsed = await this.parse(bytes);
+        const parsed = await this.parse(bytes, true);
         if (parsed.from?.value?.length !== 1 || address(parsed.from.value[0].address) !== mailbox.email)
             throw new Error('Sender is not this mailbox');
         const recipients = [
@@ -240,27 +388,26 @@ class MailService {
         if (this.store.operations.has(operation)) return;
         const box = this.store.get('mailboxes', auth.mailbox.id);
         const scope = this.store.forMailbox(box.id);
-        const queuedBytes = scope
-            .list('outbox', (e) => e.status === 'pending')
-            .reduce((n, e) => n + (e.reservedBytes ?? e.size ?? 0), 0);
-        if (!box.enabled || box.usedBytes + queuedBytes + bytes.length > box.quotaBytes)
-            throw new Error('Mailbox quota exceeded');
-        const parsed = await this.parse(bytes);
+        if (!box.enabled) throw new Error('Mailbox disabled');
+        const parsed = await this.parse(bytes, true);
         if (parsed.from?.value?.length !== 1 || address(parsed.from.value[0].address) !== auth.mailbox.email)
             throw new Error('Sender is not this mailbox');
-        const recipients = [parsed.to, parsed.cc, parsed.bcc]
-            .flatMap((v) => v?.value || [])
-            .map((v) => address(v.address));
+        const recipients = [
+            ...new Set(
+                [parsed.to, parsed.cc, parsed.bcc]
+                    .flatMap((v) => v?.value || [])
+                    .map((v) => address(v.address))
+            )
+        ];
         if (!recipients.length || recipients.length > 100) throw new Error('Invalid recipient count');
         const blob = await this.store.putBlob(bytes);
         const outboxId = id();
         await scope.transaction(operation, (store) => {
             const current = store.get('mailboxes', auth.mailbox.id);
-            const pending = store
-                .list('outbox', (e) => e.status === 'pending')
-                .reduce((n, e) => n + (e.reservedBytes ?? e.size ?? 0), 0);
-            if (!current.enabled || current.usedBytes + pending + bytes.length > current.quotaBytes)
-                throw new Error('Mailbox quota exceeded');
+            const extra = extraChanges(store);
+            const updated =
+                extra.findLast((c) => c.collection === 'mailboxes' && c.id === current.id)?.value || current;
+            quota.check(store, updated, bytes.length);
             return [
                 {
                     collection: 'outbox',
@@ -272,148 +419,85 @@ class MailService {
                         blob,
                         size: bytes.length,
                         saveInSent,
+                        subject: parsed.subject || '',
                         status: 'pending',
+                        hasAttachments: parsed.attachments.length > 0,
+                        createdAt: new Date().toISOString(),
                         attempts: 0,
                         nextAttempt: 0
                     }
                 },
-                ...extraChanges(store)
+                ...extra
             ];
         });
     }
     async flushOutbox(transport) {
-        if (this.flushing || this.store.failed) return;
-        this.flushing = true;
-        try {
-            let remaining = 20;
-            for (const mailbox of this.store.list('mailboxes')) {
-                if (!remaining) break;
-                const scope = this.store.forMailbox(mailbox.id);
-                const ready = scope
-                    .list('outbox', (x) => x.status === 'pending' && x.nextAttempt <= Date.now())
-                    .slice(0, remaining);
-                for (const entry of ready) {
-                    remaining--;
-                    try {
-                        const raw = await this.store.getBlob(entry.blob);
-                        const parsed = await this.parse(raw);
-                        const result = await transport.sendMail({
-                            envelope: { from: entry.sender, to: entry.recipients },
-                            raw: require('./mime').withoutBlindCopies(raw)
-                        });
-                        if (result.rejected?.length) {
-                            const accepted = new Set(
-                                (result.accepted || []).map((email) => String(email).toLowerCase())
-                            );
-                            const recipients = entry.recipients.filter((email) => !accepted.has(email));
-                            if (recipients.length === entry.recipients.length)
-                                throw new Error('Postfix rejected submission recipients');
-                            await scope.transaction(`partial:${entry.id}:${entry.attempts}`, () => [
-                                {
-                                    collection: 'outbox',
-                                    id: entry.id,
-                                    value: {
-                                        ...entry,
-                                        recipients,
-                                        deliveredRecipients: [
-                                            ...(entry.deliveredRecipients || []),
-                                            ...entry.recipients.filter((email) => accepted.has(email))
-                                        ],
-                                        attempts: entry.attempts + 1,
-                                        nextAttempt: Date.now() + 30000
-                                    }
-                                }
-                            ]);
-                            continue;
-                        }
-                        await scope.transaction('queued:' + entry.id, (store) => {
-                            const changes = [
-                                {
-                                    collection: 'outbox',
-                                    id: entry.id,
-                                    value: { ...entry, status: 'queued', queuedAt: new Date().toISOString() }
-                                }
-                            ];
-                            if (entry.saveInSent) {
-                                const box = store.get('mailboxes', entry.mailbox);
-                                const sent = store.list('folders', (f) => f.type === 5)[0];
-                                changes.push({
-                                    collection: 'messages',
-                                    id: entry.id,
-                                    value: {
-                                        mailbox: box.id,
-                                        folder: sent.id,
-                                        blob: entry.blob,
-                                        size: raw.length,
-                                        date: new Date().toISOString(),
-                                        read: true,
-                                        subject: parsed.subject || '',
-                                        from: parsed.from?.text || '',
-                                        to: parsed.to?.text || '',
-                                        preview: String(parsed.text || '')
-                                            .replace(/\s+/g, ' ')
-                                            .slice(0, 240),
-                                        hasAttachments: parsed.attachments.length > 0,
-                                        messageId: parsed.messageId,
-                                        references: parsed.references || [],
-                                        conversationIndex: require('./conversation').index(
-                                            store,
-                                            parsed,
-                                            (parsed.date || new Date()).toISOString()
-                                        ),
-                                        attachmentIds: entry.draftId
-                                            ? store.get('messages', entry.draftId)?.attachmentIds
-                                            : undefined,
-                                        conversation: hash(
-                                            String(
-                                                Array.isArray(parsed.references)
-                                                    ? parsed.references[0]
-                                                    : parsed.references ||
-                                                          parsed.inReplyTo ||
-                                                          parsed.messageId ||
-                                                          entry.id
-                                            )
-                                        )
-                                    }
-                                });
-                                changes.push({
-                                    collection: 'mailboxes',
-                                    id: box.id,
-                                    value: {
-                                        ...box,
-                                        usedBytes:
-                                            box.usedBytes +
-                                            raw.length -
-                                            (entry.draftId
-                                                ? store.get('messages', entry.draftId)?.size || 0
-                                                : 0)
-                                    }
-                                });
-                            }
-                            if (entry.draftId && entry.draftId !== entry.id)
-                                changes.push({ collection: 'messages', id: entry.draftId, value: null });
-                            return changes;
-                        });
-                    } catch {
-                        await scope.transaction(`retry:${entry.id}:${entry.attempts}`, () => [
-                            {
-                                collection: 'outbox',
-                                id: entry.id,
-                                value: {
-                                    ...entry,
-                                    attempts: entry.attempts + 1,
-                                    nextAttempt:
-                                        Date.now() +
-                                        Math.min(3600000, 30000 * 2 ** Math.min(entry.attempts, 7))
-                                }
-                            }
-                        ]);
-                    }
+        return require('./outbox').flush(this, transport);
+    }
+    async completeSubmission(scope, entry, raw, parsed) {
+        await scope.transaction('queued:' + entry.id, (store) => {
+            const changes = [
+                {
+                    collection: 'outbox',
+                    id: entry.id,
+                    value: { ...entry, blob: null, status: 'queued', queuedAt: new Date().toISOString() }
                 }
+            ];
+            if (entry.saveInSent) {
+                const box = store.get('mailboxes', entry.mailbox);
+                const sent = store.list('folders', (f) => f.type === 5)[0];
+                changes.push({
+                    collection: 'messages',
+                    id: entry.id,
+                    value: {
+                        mailbox: box.id,
+                        folder: sent.id,
+                        blob: entry.blob,
+                        size: raw.length,
+                        date: new Date().toISOString(),
+                        read: true,
+                        subject: parsed.subject || '',
+                        from: parsed.from?.text || '',
+                        to: parsed.to?.text || '',
+                        preview: String(parsed.text || '')
+                            .replace(/\s+/g, ' ')
+                            .slice(0, 240),
+                        hasAttachments: parsed.attachments.length > 0,
+                        messageId: parsed.messageId,
+                        references: parsed.references || [],
+                        conversationIndex: require('./conversation').index(
+                            store,
+                            parsed,
+                            (parsed.date || new Date()).toISOString()
+                        ),
+                        attachmentIds: entry.draftId
+                            ? store.get('messages', entry.draftId)?.attachmentIds
+                            : undefined,
+                        conversation: hash(
+                            String(
+                                Array.isArray(parsed.references)
+                                    ? parsed.references[0]
+                                    : parsed.references || parsed.inReplyTo || parsed.messageId || entry.id
+                            )
+                        )
+                    }
+                });
+                changes.push({
+                    collection: 'mailboxes',
+                    id: box.id,
+                    value: {
+                        ...box,
+                        usedBytes:
+                            box.usedBytes +
+                            raw.length -
+                            (entry.draftId ? store.get('messages', entry.draftId)?.size || 0 : 0)
+                    }
+                });
             }
-        } finally {
-            this.flushing = false;
-        }
+            if (entry.draftId && entry.draftId !== entry.id)
+                changes.push({ collection: 'messages', id: entry.draftId, value: null });
+            return changes;
+        });
     }
 }
 module.exports = { MailService, address };

@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:mx": "CARGO_TARGET_DIR=.cache/cargo-mx cargo build --locked --manifest-path coremx-mx/Cargo.toml && node --test test/mx.test.js test/mx-public.test.js test/inbound-policy.test.js",
     "compose": "bash build_compositeserver.sh --no-install",
     "test:browser": "node test/browser-webmail.cjs"
   }

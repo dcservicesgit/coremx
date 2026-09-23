@@ -1,7 +1,6 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const crypto = require('node:crypto');
 const { MailStore } = require('../coremx/store');
 const { MailService } = require('../coremx/mail');
 const { startHttpWorker } = require('../modules/httpWorker');
@@ -55,30 +54,47 @@ module.exports = {
             runDirectory: config.runDirectory,
             kv: common.encryptedkv
         }).open();
+        if (config.maintenanceOnStartup) {
+            await store.pruneRecords();
+            await store.collectBlobs();
+            await store.checkpoint();
+        }
         const mail = new MailService(store);
         common.coremxMail = mail;
         mail.configuration = config;
         mail.directoryProvider = () => common.dbmgr.findMany('users', {});
         const { startLMTP } = require('../coremx/lmtp');
         const { startSocketMap } = require('../coremx/socketmap');
-        const lmtp = await startLMTP({ socketPath: path.join(config.runDirectory, 'lmtp.sock'), mail });
-        const maps = await startSocketMap({
-            socketPath: path.join(config.runDirectory, 'lookup.sock'),
-            mail
-        });
+        const lmtp = config.experimentalNativeMX
+            ? null
+            : await startLMTP({ socketPath: path.join(config.runDirectory, 'lmtp.sock'), mail });
+        const maps = config.experimentalNativeMX
+            ? null
+            : await startSocketMap({
+                  socketPath: path.join(config.runDirectory, 'lookup.sock'),
+                  mail
+              });
         const worker = startHttpWorker({
             socketPath: process.env.CENTRALFW_HTTP_WORKER_SOCKET,
             handler: createHttpHandler(common, mail, config),
             onError: (error) => console.error('[coremx] HTTP transport:', error.code || error.name)
         });
-        const transport = require('nodemailer').createTransport({
-            host: '127.0.0.1',
-            port: config.submissionPort || 10025,
-            secure: false,
-            ignoreTLS: true,
-            connectionTimeout: 10000,
-            socketTimeout: 30000
-        });
+        const transport = config.experimentalNativeMX
+            ? require('../coremx/mx-worker').forMail(
+                  mail,
+                  path.join(config.runDirectory, 'mx.sock'),
+                  (error) => console.error('[coremx] MX interface:', error.code || error.name)
+              )
+            : require('nodemailer').createTransport({
+                  host: '127.0.0.1',
+                  port: config.submissionPort || 10025,
+                  secure: false,
+                  ignoreTLS: true,
+                  connectionTimeout: 10000,
+                  socketTimeout: 30000
+              });
+        const health = require('../coremx/health').startHealth(mail, transport);
+        health.check().catch(() => {});
         const timer = setInterval(
             () => mail.flushOutbox(transport).catch(() => console.error('[coremx] outbox unavailable')),
             10000
@@ -87,23 +103,32 @@ module.exports = {
         const close = async () => {
             if (closing) return;
             closing = true;
+            mail.stopping = true;
+            health.close();
             clearInterval(timer);
             worker.close();
-            lmtp.close();
-            maps.close();
-            transport.close();
-            await store.close();
-            for (const name of ['lmtp.sock', 'lookup.sock'])
-                await fs.unlink(path.join(config.runDirectory, name)).catch(() => {});
-            process.exit(0);
+            lmtp?.close();
+            maps?.close();
+            try {
+                await mail.outboxTask;
+            } catch {
+                console.error('[coremx] submission interrupted during shutdown; recovery required');
+            } finally {
+                transport.close();
+                await store.close();
+                for (const name of ['lmtp.sock', 'lookup.sock'])
+                    await fs.unlink(path.join(config.runDirectory, name)).catch(() => {});
+                process.exit(store.failed ? 1 : 0);
+            }
         };
         process.once('SIGTERM', close);
         process.once('SIGINT', close);
         store.on('unavailable', () => {
             clearInterval(timer);
+            health.close();
             worker.close();
             transport.close();
-            lmtp.close();
+            lmtp?.close();
             console.error('[coremx] durable storage unavailable; restarting for recovery');
             setTimeout(() => process.exit(1), 100);
         });

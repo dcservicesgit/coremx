@@ -1,0 +1,774 @@
+'use strict';
+const crypto = require('node:crypto');
+const { Reader, Writer, pack, unpack, guid } = require('./mapi-binary');
+const composition = require('./mapi-compose');
+const attachment = require('./mapi-attachments');
+const streams = require('./mapi-streams');
+const state = require('./mapi-state');
+const NOT_FOUND = 0x8004010f,
+    NOT_SUPPORTED = 0x80040102;
+const fail = (code = NOT_SUPPORTED) => {
+    throw Object.assign(new Error('MAPI operation failed'), { mapiCode: code });
+};
+const dn = (box) => '/o=CoreMX/ou=Mail/cn=Recipients/cn=' + box.id;
+const fid = (box, id) =>
+    (BigInt(
+        '0x' +
+            crypto
+                .createHash('sha256')
+                .update(box.id + ':' + id)
+                .digest('hex')
+                .slice(0, 12)
+    ) <<
+        16n) |
+    1n;
+const virtual = [
+    ['root', 'Mailbox root', null],
+    ['deferred', 'Deferred Action', 'root'],
+    ['spooler', 'Spooler Queue', 'root'],
+    ['ipm', 'Mailbox', 'root'],
+    ['common', 'Common Views', 'root'],
+    ['schedule', 'Schedule', 'root'],
+    ['search', 'Search', 'root'],
+    ['views', 'Views', 'root'],
+    ['shortcuts', 'Shortcuts', 'root']
+].map(([id, name, parent]) => ({
+    id: 'mapi_' + id,
+    name,
+    parent: parent ? 'mapi_' + parent : null,
+    virtual: true,
+    type: 12
+}));
+function folders(scope) {
+    return [
+        ...virtual,
+        ...scope.list('folders').map((f) => ({ ...f, parent: f.parent === '0' ? 'mapi_ipm' : f.parent }))
+    ];
+}
+function lookup(items, box, id) {
+    const matches = items.filter((item) => fid(box, item.id) === id);
+    if (matches.length !== 1) fail(NOT_FOUND);
+    return matches[0];
+}
+function tags(r) {
+    const count = r.u16();
+    if (count > 256) throw new Error('MAPI column limit');
+    return Array.from({ length: count }, () => r.u32());
+}
+function decode(bytes) {
+    const all = new Reader(unpack(bytes)),
+        size = all.u16();
+    if (size < 2) throw new Error('Invalid ROP size');
+    const r = new Reader(all.take(size - 2)),
+        handles = [];
+    while (all.offset < all.bytes.length) handles.push(all.u32());
+    if (handles.length > 256) throw new Error('MAPI handle limit');
+    const ops = [];
+    while (r.offset < r.bytes.length) {
+        if (ops.length >= 256) throw new Error('MAPI operation limit');
+        const op = { id: r.u8(), logon: r.u8(), input: r.u8() };
+        switch (op.id) {
+            case 0x01:
+            case 0x7b:
+            case 0x17:
+            case 0x16:
+            case 0x38:
+            case 0x5d:
+            case 0x5e:
+                break; // Operations with no additional request fields.
+            case 0xfe:
+                op.output = op.input;
+                op.flags = r.u8();
+                op.openFlags = r.u32();
+                r.u32();
+                {
+                    const s = new Reader(r.take(r.u16()));
+                    op.dn = s.string();
+                    s.end();
+                }
+                break;
+            case 0x02:
+                op.output = r.u8();
+                op.folder = r.u64();
+                op.flags = r.u8();
+                break;
+            case 0x03:
+                op.output = r.u8();
+                op.codepage = r.u16();
+                op.folder = r.u64();
+                op.flags = r.u8();
+                op.message = r.u64();
+                break;
+            case 0x06:
+                op.output = r.u8();
+                op.codepage = r.u16();
+                op.folder = r.u64();
+                op.associated = r.u8();
+                break;
+            case 0x0a:
+                op.properties = composition.properties(r);
+                break;
+            case 0x0c:
+            case 0x25:
+                op.response = op.input;
+                op.input = r.u8();
+                op.flags = r.u8();
+                break;
+            case 0x21:
+                op.output = r.u8();
+                op.flags = r.u8();
+                break;
+            case 0x22:
+                op.output = r.u8();
+                op.flags = r.u8();
+                op.attachment = r.u32();
+                break;
+            case 0x23:
+                op.output = r.u8();
+                break;
+            case 0x24:
+                op.attachment = r.u32();
+                break;
+            case 0x2d:
+                op.data = Buffer.from(r.take(r.u16()));
+                break;
+            case 0x2e:
+                op.origin = r.u8();
+                op.offset = r.u64();
+                break;
+            case 0x2f:
+                op.size = r.u64();
+                break;
+            case 0x0e:
+                op.tags = tags(r);
+                op.recipients = composition.recipients(r, op.tags);
+                break;
+            case 0x32:
+                op.flags = r.u8();
+                break;
+            case 0x04:
+            case 0x05:
+                op.output = r.u8();
+                op.flags = r.u8();
+                break;
+            case 0x07:
+                op.limit = r.u16();
+                op.unicode = r.u16();
+                op.tags = tags(r);
+                break;
+            case 0x12:
+                op.flags = r.u8();
+                op.tags = tags(r);
+                break;
+            case 0x15:
+                op.flags = r.u8();
+                op.forward = r.u8();
+                op.count = r.u16();
+                break;
+            case 0x18:
+                op.origin = r.u8();
+                op.count = r.i32();
+                op.wantCount = r.u8();
+                break;
+            case 0x27:
+                op.messageClass = r.string();
+                break;
+            case 0x2b:
+                op.output = r.u8();
+                op.tag = r.u32();
+                op.flags = r.u8();
+                break;
+            case 0x2c:
+                op.count = r.u16();
+                if (op.count === 0xbabe) op.count = r.u32();
+                break;
+            case 0x11:
+                op.response = op.input;
+                op.input = r.u8();
+                op.flags = r.u8();
+                break;
+            default:
+                throw Object.assign(new Error('Unsupported ROP: ' + op.id.toString(16)), {
+                    mapiCode: NOT_SUPPORTED
+                });
+        }
+        for (const index of [op.input, op.output, op.response].filter((i) => i !== undefined))
+            if (index >= handles.length) throw new Error('Invalid MAPI handle index');
+        ops.push(op);
+    }
+    return { handles, ops };
+}
+async function property(mail, box, object, tag, cache = {}) {
+    if (object.type === 'attachment') return attachment.property(mail, object, tag, cache);
+    const scope = mail.store.forMailbox(box.id),
+        id = tag >>> 16;
+    const types = [
+        0x3001, 0x3613, 0x0037, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
+    ].includes(id)
+        ? [30, 31]
+        : [0x6748, 0x6749, 0x674a].includes(id)
+          ? [20]
+          : id === 0x3008
+            ? [64]
+            : [0x0ff9, 0x1013].includes(id)
+              ? [258]
+              : [0x360a, 0x0e1b].includes(id)
+                ? [11]
+                : [3];
+    if (!types.includes(tag & 0xffff)) return undefined;
+    const streamed = streams.value(object, tag);
+    if (streamed !== undefined) return streamed;
+    if (object.type === 'message' && id === 0x0e1b && object.attachments) return object.attachments.size > 0;
+    if (object.values?.has(id)) return object.values.get(id);
+    const item =
+        object.type === 'folder'
+            ? folders(scope).find((f) => f.id === object.id)
+            : object.type === 'message'
+              ? scope.get('messages', object.id)
+              : box;
+    if (!item) return undefined;
+    const parent = object.type === 'message' ? item.folder : item.parent;
+    const base = {
+        0x3001: item.name || item.subject || box.email,
+        0x6748: fid(box, object.type === 'message' ? item.folder : item.id),
+        0x6749: parent ? fid(box, parent) : 0n,
+        0x674a: object.type === 'message' ? fid(box, item.id) : undefined,
+        0x0ffe: object.type === 'message' ? 5 : object.type === 'folder' ? 3 : 1,
+        0x0ff4: 63,
+        0x0ff7: 1,
+        0x0ff9: guid(box.id),
+        0x3008:
+            (BigInt(Date.parse(item.recordedAt || item.date || '2026-01-01T00:00:00Z')) + 11644473600000n) *
+            10000n
+    };
+    if (Object.hasOwn(base, id)) return base[id];
+    if (object.type === 'folder') {
+        const messages = scope.list('messages', (m) => m.folder === item.id);
+        return {
+            0x3601: 1,
+            0x3602: messages.length,
+            0x3603: messages.filter((m) => !m.read).length,
+            0x360a: folders(scope).some((f) => f.parent === item.id),
+            0x3613:
+                { 7: 'IPF.Task', 8: 'IPF.Appointment', 9: 'IPF.Contact', 10: 'IPF.StickyNote' }[item.type] ||
+                'IPF.Note'
+        }[id];
+    }
+    if (object.type === 'message') {
+        const values = {
+            0x0037: item.subject || '',
+            0x0e1d: item.subject || '',
+            0x001a: 'IPM.Note',
+            0x0e07: (item.read ? 1 : 0) | (item.draft ? 8 : 0) | (item.hasAttachments ? 16 : 0),
+            0x0e08: item.size || 0,
+            0x0e1b: !!item.hasAttachments,
+            0x0e04: item.to || '',
+            0x0c1a: item.from || '',
+            0x1035: item.messageId || ''
+        };
+        if (Object.hasOwn(values, id)) return values[id];
+        if ([0x1000, 0x1013, 0x0c1f, 0x0e03].includes(id)) {
+            const parsed =
+                cache.parsed || (cache.parsed = await mail.parse(await mail.store.getBlob(item.blob)));
+            return {
+                0x1000: parsed.text || '',
+                0x1013: Buffer.from(parsed.html || ''),
+                0x0c1f: parsed.from?.value?.[0]?.address || '',
+                0x0e03: parsed.cc?.text || ''
+            }[id];
+        }
+    }
+    return undefined;
+}
+function encodeValue(tag, value) {
+    const w = new Writer();
+    switch (tag & 0xffff) {
+        case 2:
+            return w.u16(Number(value)).finish();
+        case 3:
+            return w.u32(Number(value)).finish();
+        case 11:
+            return w.u8(value ? 1 : 0).finish();
+        case 20:
+        case 64:
+            return w.u64(value).finish();
+        case 30:
+        case 31:
+            return w.string(value, (tag & 0xffff) === 31).finish();
+        case 258: {
+            const b = Buffer.from(value);
+            if (b.length > 65535) return null;
+            return w.u16(b.length).bytes(b).finish();
+        }
+        case 72:
+            return w.bytes(value).finish();
+        default:
+            return null;
+    }
+}
+async function row(mail, box, object, columns, limit = 32768) {
+    const values = [],
+        cache = {},
+        properties = new Map();
+    let used = 1;
+    for (const tag of columns) {
+        if (!properties.has(tag)) properties.set(tag, await property(mail, box, object, tag, cache));
+        const value = properties.get(tag);
+        const size = Buffer.isBuffer(value)
+            ? value.length + 2
+            : typeof value === 'string'
+              ? (value.length + 1) * ((tag & 0xffff) === 31 ? 2 : 1)
+              : 16;
+        const encoded =
+            value === undefined || size > (limit || 32768) || used + size > 48000
+                ? null
+                : encodeValue(tag, value);
+        used += encoded ? encoded.length + 1 : 5;
+        values.push(
+            encoded && encoded.length <= (limit || 32768)
+                ? new Writer().u8(0).bytes(encoded).finish()
+                : new Writer()
+                      .u8(10)
+                      .u32(value === undefined ? NOT_FOUND : 0x80040305)
+                      .finish()
+        );
+    }
+    return new Writer().u8(1).bytes(Buffer.concat(values)).finish();
+}
+function tableRows(scope, object, objects) {
+    if (object.type !== 'table') fail();
+    if (object.attachmentTable) {
+        const parent = objects.get(object.parent);
+        if (!parent) fail(NOT_FOUND);
+        return [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
+    }
+    return object.hierarchy
+        ? folders(scope)
+              .filter((f) => f.parent === object.folder)
+              .map((f) => ({ type: 'folder', id: f.id }))
+        : scope
+              .list('messages', (m) => m.folder === object.folder && m.blob)
+              .map((m) => ({ type: 'message', id: m.id }));
+}
+async function execute(mail, auth, session, bytes, maxOut) {
+    const { handles, ops } = decode(bytes),
+        box = auth.mailbox,
+        scope = mail.store.forMailbox(box.id);
+    // Reserve every response before any durable mutation. A small client output
+    // buffer must never leave a saved/submitted message behind an unreturned handle.
+    if (ops.some((op) => [0x0c, 0x32, 0x11].includes(op.id))) {
+        const bound = ops.reduce(
+            (total, op) =>
+                total +
+                6 +
+                (op.id === 0xfe
+                    ? 160
+                    : op.id === 0x0a
+                      ? 2 + op.properties.length * 10
+                      : op.id === 0x07
+                        ? 1 + op.tags.length * (Math.max(5, op.limit || 32768) + 1)
+                        : op.id === 0x15
+                          ? 48003
+                          : op.id === 0x2c
+                            ? 2 + Math.min(op.count, 32768)
+                            : op.id === 0x03
+                              ? 16 +
+                                scope
+                                    .list('messages')
+                                    .reduce((n, m) => Math.max(n, String(m.subject || '').length * 2), 0)
+                              : 16),
+            10 + handles.length * 4
+        );
+        if (bound > Math.min(maxOut, 65543)) fail(0x8007007a);
+    }
+    let objects = state.clone(session.objects);
+    let nextHandle = session.nextHandle;
+    const out = [];
+    const get = (op) => {
+        const object = objects.get(handles[op.input]);
+        if (!object || object.logon !== op.logon) fail(NOT_FOUND);
+        return object;
+    };
+    const put = (op, object) => {
+        if (objects.size >= 256) fail(0x8007000e);
+        const handle = ++nextHandle;
+        if (handle >= 0xffffffff) fail(0x8007000e);
+        objects.set(handle, { ...object, logon: op.logon });
+        handles[op.output] = handle;
+    };
+    for (const op of ops) {
+        const response = new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input);
+        const before = state.clone(objects),
+            beforeHandles = [...handles],
+            beforeNext = nextHandle;
+        try {
+            let body = new Writer();
+            if (op.id === 0xfe) {
+                if (!(op.flags & 1) || op.openFlags & 3 || op.dn.toLowerCase() !== dn(box).toLowerCase())
+                    fail(0x80070005);
+                for (const [handle, object] of objects) if (object.logon === op.logon) objects.delete(handle);
+                put(op, { type: 'logon', id: box.id });
+                const folderIds = [
+                    'mapi_root',
+                    'mapi_deferred',
+                    'mapi_spooler',
+                    'mapi_ipm',
+                    ...[2, 6, 5, 4].map((type) => scope.list('folders', (f) => f.type === type)[0]?.id),
+                    'mapi_common',
+                    'mapi_schedule',
+                    'mapi_search',
+                    'mapi_views',
+                    'mapi_shortcuts'
+                ];
+                body.u8(op.flags & 7);
+                for (const id of folderIds) body.u64(fid(box, id));
+                const now = new Date();
+                body.u8(7)
+                    .bytes(guid(box.id))
+                    .u16(1)
+                    .bytes(guid(box.id))
+                    .u8(now.getUTCSeconds())
+                    .u8(now.getUTCMinutes())
+                    .u8(now.getUTCHours())
+                    .u8(now.getUTCDay())
+                    .u8(now.getUTCDate())
+                    .u8(now.getUTCMonth() + 1)
+                    .u16(now.getUTCFullYear())
+                    .u64(0)
+                    .u32(0);
+            } else {
+                const object = get(op);
+                switch (op.id) {
+                    case 0x01:
+                        state.release(objects, handles[op.input]);
+                        handles[op.input] = 0xffffffff;
+                        continue;
+                    case 0x7b:
+                        if (object.type !== 'logon') fail();
+                        body.u32(0);
+                        break;
+                    case 0x27:
+                        if (object.type !== 'logon') fail();
+                        body.u64(fid(box, scope.list('folders', (f) => f.type === 2)[0].id)).string('');
+                        break;
+                    case 0x02: {
+                        if (!['folder', 'logon'].includes(object.type)) fail();
+                        const folder = lookup(folders(scope), box, op.folder);
+                        put(op, { type: 'folder', id: folder.id });
+                        body.u8(0).u8(0);
+                        break;
+                    }
+                    case 0x03: {
+                        if (!['folder', 'logon'].includes(object.type)) fail();
+                        const message = lookup(
+                            scope.list('messages', (m) => !!m.blob),
+                            box,
+                            op.message
+                        );
+                        if (fid(box, message.folder) !== op.folder || ![0, 1, 3].includes(op.flags)) fail();
+                        put(op, {
+                            type: 'message',
+                            id: message.id,
+                            writable: !!op.flags,
+                            revision: message.revision
+                        });
+                        body.u8(0)
+                            .u8(1)
+                            .u8(4)
+                            .string(message.subject || '', true)
+                            .u16(0)
+                            .u16(0)
+                            .u8(0);
+                        break;
+                    }
+                    case 0x06: {
+                        if (!['logon', 'folder'].includes(object.type) || op.associated) fail();
+                        const folder = lookup(folders(scope), box, op.folder);
+                        if (folder.type !== 3) fail();
+                        put(op, {
+                            type: 'message',
+                            id: crypto.randomUUID(),
+                            folder: folder.id,
+                            writable: true,
+                            values: new Map(),
+                            recipients: new Map(),
+                            dirty: true
+                        });
+                        body.u8(0);
+                        break;
+                    }
+                    case 0x0a: {
+                        if (object.type === 'attachment')
+                            await attachment.writable(mail, auth, object, objects);
+                        else if (object.type === 'message') await composition.prepare(mail, auth, object);
+                        else fail();
+                        const problems = [];
+                        for (const [index, p] of op.properties.entries()) {
+                            const id = p.tag >>> 16,
+                                type = p.tag & 0xffff;
+                            if (object.type === 'attachment') {
+                                if (!attachment.set(object, p)) problems.push({ index, tag: p.tag });
+                                continue;
+                            }
+                            if (
+                                ([0x0037, 0x1000].includes(id) && [30, 31].includes(type)) ||
+                                (id === 0x1013 && type === 258) ||
+                                (id === 0x0017 && type === 3 && [0, 1, 2].includes(p.value))
+                            ) {
+                                object.values.set(id, p.value);
+                                for (const tag of object.streamValues?.keys() || [])
+                                    if (tag >>> 16 === id) object.streamValues.delete(tag);
+                                object.dirty = true;
+                            } else problems.push({ index, tag: p.tag });
+                        }
+                        body.u16(problems.length);
+                        for (const p of problems) body.u16(p.index).u32(p.tag).u32(NOT_SUPPORTED);
+                        break;
+                    }
+                    case 0x0e:
+                        if (object.type !== 'message') fail();
+                        await composition.updateRecipients(mail, auth, object, op.recipients);
+                        break;
+                    case 0x0c:
+                        if (object.type !== 'message' || ![0, 1, 2, 9, 10].includes(op.flags)) fail();
+                        await composition.save(mail, auth, object);
+                        if ((op.flags & 3) === 1) object.writable = false;
+                        body.u8(op.input).u64(fid(box, object.id));
+                        break;
+                    case 0x32:
+                        if (object.type !== 'message' || op.flags) fail();
+                        await composition.submit(mail, auth, object);
+                        break;
+                    case 0x04:
+                    case 0x05: {
+                        if (object.type !== 'folder' || op.flags) fail();
+                        const table = {
+                            type: 'table',
+                            folder: object.id,
+                            hierarchy: op.id === 4,
+                            position: 0,
+                            columns: []
+                        };
+                        body.u32(tableRows(scope, table, objects).length);
+                        put(op, table);
+                        break;
+                    }
+                    case 0x07:
+                        body.bytes(await row(mail, box, object, op.tags, op.limit));
+                        break;
+                    case 0x12:
+                        if (object.type !== 'table' || op.flags) fail();
+                        object.columns = op.tags;
+                        body.u8(0);
+                        break;
+                    case 0x15: {
+                        if (op.flags & ~1 || ![0, 1].includes(op.forward)) fail();
+                        const items = tableRows(scope, object, objects),
+                            position = object.position;
+                        const selected = op.forward
+                            ? items.slice(position, position + Math.min(op.count, 100))
+                            : items
+                                  .slice(Math.max(0, position - Math.min(op.count, 100)), position)
+                                  .reverse();
+                        const rows = [];
+                        let used = 0;
+                        for (const item of selected) {
+                            const encoded = await row(mail, box, item, object.columns, 4096);
+                            if (used + encoded.length > Math.min(48000, maxOut - 2048)) break;
+                            rows.push(encoded);
+                            used += encoded.length;
+                        }
+                        if (!(op.flags & 1))
+                            object.position = Math.max(
+                                0,
+                                position + (op.forward ? rows.length : -rows.length)
+                            );
+                        body.u8(object.position === 0 ? 0 : object.position >= items.length ? 2 : 1)
+                            .u16(rows.length)
+                            .bytes(Buffer.concat(rows));
+                        break;
+                    }
+                    case 0x17:
+                        body.u32(object.position).u32(tableRows(scope, object, objects).length);
+                        break;
+                    case 0x16:
+                    case 0x38:
+                        if (object.type !== 'table') fail();
+                        body.u8(0);
+                        break;
+                    case 0x21: {
+                        if (object.type !== 'message' || op.flags & ~0x40) fail();
+                        await attachment.load(mail, auth, object);
+                        put(op, {
+                            type: 'table',
+                            attachmentTable: true,
+                            parent: handles[op.input],
+                            position: 0,
+                            columns: []
+                        });
+                        break;
+                    }
+                    case 0x22: {
+                        if (object.type !== 'message' || ![0, 1, 3].includes(op.flags)) fail();
+                        const files = await attachment.load(mail, auth, object),
+                            file = files.get(op.attachment);
+                        if (!file) fail(NOT_FOUND);
+                        if (op.flags === 1) await composition.prepare(mail, auth, object);
+                        const writable =
+                            !!op.flags &&
+                            object.writable &&
+                            !object.submitted &&
+                            (!scope.get('messages', object.id) || scope.get('messages', object.id)?.draft);
+                        put(op, {
+                            ...file,
+                            values: new Map(file.values),
+                            streamValues: new Map(file.streamValues),
+                            type: 'attachment',
+                            parent: handles[op.input],
+                            writable,
+                            dirty: false
+                        });
+                        break;
+                    }
+                    case 0x23: {
+                        if (object.type !== 'message') fail();
+                        await composition.prepare(mail, auth, object);
+                        const files = await attachment.load(mail, auth, object);
+                        if (
+                            files.size +
+                                [...objects.values()].filter(
+                                    (o) => o.parent === handles[op.input] && o.created
+                                ).length >=
+                            100
+                        )
+                            fail(0x4db);
+                        const number = object.nextAttachment++;
+                        if (number >= 0xffffffff) fail(0x4db);
+                        put(op, {
+                            type: 'attachment',
+                            parent: handles[op.input],
+                            number,
+                            identity: crypto.randomUUID(),
+                            createdAt: new Date().toISOString(),
+                            values: new Map([
+                                [0x3705, 1],
+                                [0x370b, 0xffffffff]
+                            ]),
+                            writable: true,
+                            created: true,
+                            dirty: true
+                        });
+                        body.u32(number);
+                        break;
+                    }
+                    case 0x24: {
+                        if (object.type !== 'message') fail();
+                        await composition.prepare(mail, auth, object);
+                        const files = await attachment.load(mail, auth, object);
+                        if (!files.delete(op.attachment)) fail(NOT_FOUND);
+                        for (const [handle, child] of objects)
+                            if (
+                                child.type === 'attachment' &&
+                                child.parent === handles[op.input] &&
+                                child.number === op.attachment
+                            )
+                                state.release(objects, handle);
+                        object.dirty = true;
+                        break;
+                    }
+                    case 0x25: {
+                        if (![0, 1, 2, 9, 10].includes(op.flags)) fail();
+                        const parent = await attachment.writable(mail, auth, object, objects);
+                        if (handles[op.response] !== object.parent) fail(NOT_FOUND);
+                        parent.attachments.set(object.number, {
+                            number: object.number,
+                            identity: object.identity,
+                            createdAt: object.createdAt,
+                            source: object.source,
+                            size: object.size,
+                            values: new Map(object.values),
+                            streamValues: new Map(object.streamValues)
+                        });
+                        parent.dirty = true;
+                        object.dirty = false;
+                        object.created = false;
+                        if ((op.flags & 3) === 1) object.writable = false;
+                        break;
+                    }
+                    case 0x18: {
+                        const items = tableRows(scope, object, objects),
+                            before = object.position;
+                        if (op.origin > 2) fail();
+                        const start = op.origin === 0 ? 0 : op.origin === 2 ? items.length : before;
+                        object.position = Math.max(0, Math.min(items.length, start + op.count));
+                        body.u8(object.position - start !== op.count ? 1 : 0).u32(object.position - start);
+                        break;
+                    }
+                    case 0x2b: {
+                        if (
+                            !['message', 'attachment'].includes(object.type) ||
+                            ![0, 1, 2].includes(op.flags) ||
+                            ![30, 31, 258].includes(op.tag & 0xffff)
+                        )
+                            fail();
+                        if (op.flags) await streams.writable(mail, auth, object, objects, op.tag);
+                        const data =
+                            op.flags === 2
+                                ? Buffer.alloc(0)
+                                : await streams.data(mail, auth, object, op.tag, property);
+                        if (op.flags === 2) streams.set(object, op.tag, data);
+                        put(op, {
+                            type: 'stream',
+                            parent: handles[op.input],
+                            tag: op.tag,
+                            position: 0,
+                            writable: !!op.flags
+                        });
+                        body.u32(data.length);
+                        break;
+                    }
+                    case 0x2c:
+                    case 0x2d:
+                    case 0x2e:
+                    case 0x2f:
+                    case 0x5d:
+                    case 0x5e:
+                        await streams.execute(mail, auth, op, object, objects, property, body);
+                        break;
+                    case 0x11: {
+                        if (object.type !== 'message' || op.flags & ~5) fail();
+                        await new (require('./webmail').Webmail)(mail, auth).mutate({
+                            ids: [object.id],
+                            action: 'read',
+                            value: !(op.flags & 4)
+                        });
+                        body.u8(0);
+                        break;
+                    }
+                    default:
+                        fail();
+                }
+            }
+            if (state.size(objects) > state.LIMIT) fail(0x8007000e);
+            out.push(response.u32(0).bytes(body.finish()).finish());
+        } catch (error) {
+            if (mail.store.failed) throw error;
+            objects = before;
+            handles.splice(0, handles.length, ...beforeHandles);
+            nextHandle = beforeNext;
+            response.u32(error.mapiCode || 0x80004005);
+            if ([0x2c, 0x2d].includes(op.id)) response.u16(0);
+            out.push(response.finish());
+        }
+    }
+    const data = Buffer.concat(out),
+        result = new Writer().u16(data.length + 2).bytes(data);
+    for (const handle of handles) result.u32(handle);
+    const encoded = pack(result.finish());
+    if (encoded.length > maxOut)
+        throw Object.assign(new Error('MAPI output buffer too small'), { mapiCode: 0x8007007a });
+    session.objects = objects;
+    session.nextHandle = nextHandle;
+    return encoded;
+}
+module.exports = { execute, decode, dn, fid, property, encodeValue };

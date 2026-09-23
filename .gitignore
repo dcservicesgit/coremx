@@ -7,3 +7,5 @@ node_modules/
 .env.*
 *.log
 config.json
+coremx-mx/target/
+releases/

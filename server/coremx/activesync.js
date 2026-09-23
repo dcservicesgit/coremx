@@ -74,7 +74,9 @@ class ActiveSync {
                 const status = this.mail.policy.check(auth, transport.policyKey, version);
                 if (status) return output(protocol.error(command, status));
             }
-            const result = await this[command](root, auth, signal, bytes);
+            const result = await this.store.withContext(command === 'Provision' ? {} : { auth }, () =>
+                this[command](root, auth, signal, bytes)
+            );
             if (auth.enforcePolicy && command !== 'Provision') {
                 const status = this.mail.policy.check(auth, auth.policyKey, version);
                 if (status) return output(protocol.error(command, status));

@@ -65,6 +65,7 @@ class Webmail {
         const parsed = await this.mail.parse(await this.store.getBlob(item.blob));
         const info = {
             ...summary(item),
+            authentication: item.authentication || null,
             from: parsed.from?.text || '',
             to: parsed.to?.text || '',
             cc: parsed.cc?.text || '',
@@ -126,14 +127,20 @@ class Webmail {
             data.index > 85
         )
             throw new Error('Invalid upload');
-        const blob = await this.store.putBlob(content);
-        await this.scope.transaction('upload:' + uid(), (store) => {
+        await this.scope.transaction('upload:' + uid(), async (store) => {
             const old = store.get('uploads', uploadId);
             if (old && old.expires < now) throw new Error('Upload expired');
             if (!old && data.index !== 0) throw new Error('Start upload first');
             const chunks = [...(old?.chunks || [])];
             if (data.index > chunks.length) throw new Error('Upload out of order');
-            chunks[data.index] = { blob, size: content.length };
+            const sha256 = hash(content);
+            if (chunks[data.index]) {
+                const existing = chunks[data.index];
+                const previousHash = existing.sha256 || hash(await this.store.getBlob(existing.blob));
+                if (previousHash !== sha256) throw new Error('Upload chunk already committed');
+                return [];
+            }
+            chunks[data.index] = { size: content.length, sha256 };
             const size = chunks.reduce((s, c) => s + c.size, 0),
                 other = store.list('uploads', (u) => u.id !== uploadId && u.expires > now);
             if (
@@ -142,6 +149,7 @@ class Webmail {
                 other.length >= 64
             )
                 throw new Error('Upload limit exceeded');
+            chunks[data.index].blob = await this.store.putBlob(content);
             const filename = String(old?.filename || data.filename || 'attachment')
                 .replace(/[\x00-\x1f/\\]/g, '_')
                 .slice(0, 255);
@@ -244,14 +252,7 @@ class Webmail {
             if (store.get('messages', id)?.revision !== old?.revision) throw new Error('Draft changed');
             const box = store.get('mailboxes', this.auth.mailbox.id),
                 usedBytes = box.usedBytes - (old?.size || 0) + bytes.length;
-            if (
-                usedBytes +
-                    store
-                        .list('outbox', (o) => o.status === 'pending')
-                        .reduce((s, o) => s + (o.reservedBytes ?? o.size), 0) >
-                box.quotaBytes
-            )
-                throw new Error('Mailbox quota exceeded');
+            require('./quota').check(store, { ...box, usedBytes });
             return [
                 {
                     collection: 'messages',
@@ -490,6 +491,11 @@ class Webmail {
         return value;
     }
     async handle(handle, data) {
+        return this.store.withContext({ auth: this.auth }, () => this.dispatch(handle, data));
+    }
+    async dispatch(handle, data) {
+        if (handle === 'outbox') return require('./outbox').manage(this.mail, this.auth, data);
+        if (handle === 'inbound') return require('./inbound-policy').manage(this.mail, this.auth, data);
         const allowed = [
             'overview',
             'list',

@@ -23,6 +23,7 @@ async function readBody(stream, limit = LIMIT) {
 }
 function createHttpHandler(common, mail, config) {
     const eas = new ActiveSync(mail);
+    const mapi = new (require('./mapi').Mapi)(mail);
     let heavy = 0,
         held = 0;
     const route = async (request) => {
@@ -40,6 +41,15 @@ function createHttpHandler(common, mail, config) {
         });
         let parameters;
         try {
+            if (pathname.startsWith('/mapi/')) {
+                if (!config.experimentalMAPI)
+                    return {
+                        status: 503,
+                        headers: [...base, ['x-responsecode', '16']],
+                        body: 'MAPI acceptance pending'
+                    };
+                return await mapi.handle(request, headers, await readBody(request.body, 262144));
+            }
             parameters = pathname === '/microsoft-server-activesync' ? protocol.query(url, headers) : {};
         } catch {
             return reply(400);
@@ -48,11 +58,8 @@ function createHttpHandler(common, mail, config) {
         try {
             if (pathname === '/healthz') {
                 await readBody(request.body, 0);
-                return reply(
-                    mail.store.failed ? 503 : 200,
-                    JSON.stringify({ ready: !mail.store.failed }),
-                    'application/json'
-                );
+                const health = require('./health').status(mail);
+                return reply(health.ready ? 200 : 503, JSON.stringify(health), 'application/json');
             }
             if (pathname === '/api/v1') {
                 if (request.method !== 'POST') return reply(405);
@@ -71,7 +78,9 @@ function createHttpHandler(common, mail, config) {
                 pathname === '/autodiscover/autodiscover.xml' ||
                 pathname === '/microsoft-server-activesync'
             ) {
-                if (!config.experimentalActiveSync) {
+                const outlookDiscovery =
+                    pathname === '/autodiscover/autodiscover.xml' && headers['x-mapihttpcapability'] === '1';
+                if (outlookDiscovery ? !config.experimentalMAPI : !config.experimentalActiveSync) {
                     await readBody(request.body, ping ? 16384 : LIMIT);
                     return reply(503, 'ActiveSync conformance validation pending');
                 }
@@ -102,7 +111,12 @@ function createHttpHandler(common, mail, config) {
                         body: ''
                     };
                 }
-                const bytes = await readBody(request.body, ping ? 16384 : LIMIT);
+                if ((auth.device.protocol || 'eas') !== (outlookDiscovery ? 'mapi' : 'eas'))
+                    return reply(403);
+                const bytes = await readBody(
+                    request.body,
+                    ping || pathname === '/autodiscover/autodiscover.xml' ? 16384 : LIMIT
+                );
                 if (pathname === '/autodiscover/autodiscover.xml') {
                     const body = bytes.toString('utf8');
                     if (
@@ -118,6 +132,20 @@ function createHttpHandler(common, mail, config) {
                     }).parse(body);
                     if (parsed?.Autodiscover?.Request?.EMailAddress?.toLowerCase() !== auth.mailbox.email)
                         return reply(403);
+                    if (outlookDiscovery) {
+                        if (
+                            parsed.Autodiscover.Request.AcceptableResponseSchema !==
+                            'http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a'
+                        )
+                            return reply(400);
+                        const endpoint = (part) =>
+                            xml(config.publicOrigin + '/mapi/' + part + '/?MailboxId=' + auth.mailbox.id);
+                        return reply(
+                            200,
+                            `<?xml version="1.0" encoding="utf-8"?><Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006"><Response xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a"><User><DisplayName>${xml(auth.mailbox.email)}</DisplayName><LegacyDN>${xml(require('./mapi-rops').dn(auth.mailbox))}</LegacyDN><AutoDiscoverSMTPAddress>${xml(auth.mailbox.email)}</AutoDiscoverSMTPAddress><DeploymentId>${auth.mailbox.id}</DeploymentId></User><Account><AccountType>email</AccountType><Action>settings</Action><Protocol Type="mapiHttp" Version="1"><MailStore><InternalUrl>${endpoint('emsmdb')}</InternalUrl><ExternalUrl>${endpoint('emsmdb')}</ExternalUrl></MailStore><AddressBook><InternalUrl>${endpoint('nspi')}</InternalUrl><ExternalUrl>${endpoint('nspi')}</ExternalUrl></AddressBook></Protocol></Account></Response></Autodiscover>`,
+                            'text/xml; charset=utf-8'
+                        );
+                    }
                     const endpoint = xml(config.publicOrigin + '/Microsoft-Server-ActiveSync');
                     return reply(
                         200,

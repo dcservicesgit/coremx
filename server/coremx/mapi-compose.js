@@ -1,0 +1,260 @@
+'use strict';
+const crypto = require('node:crypto');
+const { Reader } = require('./mapi-binary');
+const { compose, attachments } = require('./mime');
+const { address } = require('./mail');
+const ERROR = 0x80040102;
+function unsupported() {
+    throw Object.assign(new Error('Unsupported MAPI message value'), { mapiCode: ERROR });
+}
+function value(r, type) {
+    switch (type) {
+        case 2:
+            return r.u16();
+        case 3:
+        case 10:
+            return r.u32();
+        case 11:
+            return !!r.u8();
+        case 20:
+        case 64:
+            return r.u64();
+        case 30:
+            return r.string(false, 65536);
+        case 31:
+            return r.string(true, 65536);
+        case 258:
+            return Buffer.from(r.take(r.u16()));
+        case 72:
+            return Buffer.from(r.take(16));
+        default:
+            unsupported();
+    }
+}
+function properties(r) {
+    const input = new Reader(r.take(r.u16())),
+        count = input.u16();
+    if (count > 256) throw new Error('MAPI property limit');
+    const result = [];
+    for (let i = 0; i < count; i++) {
+        const tag = input.u32();
+        result.push({ tag, value: value(input, tag & 0xffff) });
+    }
+    input.end();
+    return result;
+}
+function recipients(r, columns) {
+    const count = r.u16();
+    if (count > 100) throw new Error('MAPI recipient limit');
+    const result = [];
+    for (let i = 0; i < count; i++) {
+        const id = r.u32(),
+            type = r.u8(),
+            size = r.u16();
+        if (!size) {
+            result.push({ id, remove: true });
+            continue;
+        }
+        if (![1, 2, 3].includes(type)) unsupported();
+        const row = new Reader(r.take(size)),
+            flags = row.u16(),
+            unicode = !!(flags & 0x200),
+            addressType = flags & 7;
+        if (![0, 1, 3].includes(addressType) || flags & 0x7880) unsupported();
+        let email, legacyDN;
+        if (addressType === 1) {
+            if (row.u8()) unsupported();
+            row.u8();
+            legacyDN = row.string();
+        }
+        if (!addressType && flags & 0x8000 && row.string().toUpperCase() !== 'SMTP') unsupported();
+        if (flags & 8) email = row.string(unicode);
+        if (flags & 0x10) row.string(unicode);
+        if (flags & 0x400) row.string(unicode);
+        if (flags & 0x20) row.string(unicode);
+        const n = row.u16();
+        if (n > columns.length) throw new Error('Invalid recipient column count');
+        const flagged = row.u8();
+        if (flagged > 1) throw new Error('Invalid recipient row');
+        for (let j = 0; j < n; j++) {
+            const flag = flagged ? row.u8() : 0;
+            if (flag === 1) continue;
+            if (flag === 10) {
+                row.u32();
+                continue;
+            }
+            if (flag !== 0) throw new Error('Invalid recipient property flag');
+            const parsed = value(row, columns[j] & 0xffff);
+            if (columns[j] >>> 16 === 0x39fe && typeof parsed === 'string') email = parsed;
+        }
+        row.end();
+        result.push({ id, type, email, legacyDN });
+    }
+    return result;
+}
+async function prepare(mail, auth, object) {
+    if (object.writable !== true || object.submitted) unsupported();
+    if (object.values) return;
+    const item = mail.store.forMailbox(auth.mailbox.id).get('messages', object.id);
+    if (!item?.draft || item.queued) unsupported();
+    if (object.revision !== undefined && object.revision !== item.revision)
+        throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
+    const parsed = await mail.parse(await mail.store.getBlob(item.blob));
+    object.revision = item.revision;
+    object.values = new Map();
+    object.recipients = new Map();
+    let index = 0;
+    for (const [type, recipients] of [
+        [1, parsed.to],
+        [2, parsed.cc],
+        [3, parsed.bcc]
+    ])
+        for (const recipient of recipients?.value || [])
+            object.recipients.set(index++, { type, email: address(recipient.address) });
+}
+async function updateRecipients(mail, auth, object, rows) {
+    await prepare(mail, auth, object);
+    const next = new Map(object.recipients),
+        directory = mail.store.list('mailboxes', (box) => box.enabled);
+    for (const row of rows) {
+        if (row.remove) {
+            next.delete(row.id);
+            continue;
+        }
+        const email =
+            row.email ||
+            directory.find(
+                (box) => require('./mapi-rops').dn(box).toLowerCase() === row.legacyDN?.toLowerCase()
+            )?.email;
+        if (!email) unsupported();
+        next.set(row.id, { type: row.type, email: address(email) });
+    }
+    if (next.size > 100) unsupported();
+    object.recipients = next;
+    object.dirty = true;
+}
+async function save(mail, auth, object) {
+    await prepare(mail, auth, object);
+    const scope = mail.store.forMailbox(auth.mailbox.id),
+        previous = scope.get('messages', object.id);
+    if (previous?.revision !== object.revision || (previous && (!previous.draft || previous.queued)))
+        throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
+    const parsed = previous ? await mail.parse(await mail.store.getBlob(previous.blob)) : {};
+    const field = (id, fallback) => {
+        const streamed = require('./mapi-streams').value(object, id * 65536);
+        return streamed !== undefined ? streamed : object.values.has(id) ? object.values.get(id) : fallback;
+    };
+    const recipients = (type) =>
+        [...object.recipients.values()].filter((r) => r.type === type).map((r) => r.email);
+    const hasText =
+        object.values.has(0x1000) ||
+        [...(object.streamValues?.keys() || [])].some((tag) => tag >>> 16 === 0x1000);
+    const html = field(0x1013, hasText ? undefined : parsed.html);
+    const files = object.attachments
+        ? await require('./mapi-attachments').files(mail, object)
+        : attachments(parsed);
+    const bytes = await compose({
+        from: auth.mailbox.email,
+        to: recipients(1),
+        cc: recipients(2),
+        bcc: recipients(3),
+        subject: field(0x0037, parsed.subject || ''),
+        text: field(0x1000, parsed.text || ''),
+        html: html ? Buffer.from(html).toString('utf8') : undefined,
+        attachments: files,
+        messageId: parsed.messageId,
+        priority: { 0: 'low', 1: 'normal', 2: 'high' }[field(0x0017, 1)]
+    });
+    const blob = await mail.store.putBlob(bytes),
+        result = await mail.parse(bytes);
+    // MIME groups inline parts separately. Match the encoded part order rather
+    // than assuming it is the same as the MAPI attachment table order.
+    let attachmentMetadata;
+    if (object.attachments) {
+        const entries = [...object.attachments.values()];
+        const signature = (file) =>
+            crypto
+                .createHash('sha256')
+                .update(file.content)
+                .update(
+                    '\0' +
+                        String(file.filename || 'attachment')
+                            .replace(/[\r\n]/g, '')
+                            .slice(0, 255)
+                )
+                .update('\0' + String(file.cid || '').replace(/^<|>$/g, ''))
+                .digest('hex');
+        const buckets = new Map();
+        for (const [index, file] of files.entries()) {
+            const key = signature(file);
+            if (!buckets.has(key)) buckets.set(key, []);
+            buckets.get(key).push(entries[index]);
+        }
+        attachmentMetadata = result.attachments.map((file) => buckets.get(signature(file))?.shift());
+        if (attachmentMetadata.some((item) => !item)) throw new Error('Attachment identity mismatch');
+    }
+    await scope.transaction('mapi-save:' + crypto.randomUUID(), (store) => {
+        const current = store.get('messages', object.id),
+            box = store.get('mailboxes', auth.mailbox.id);
+        if (current?.revision !== previous?.revision)
+            throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
+        const usedBytes = box.usedBytes - (current?.size || 0) + bytes.length;
+        require('./quota').check(store, { ...box, usedBytes });
+        return [
+            {
+                collection: 'messages',
+                id: object.id,
+                value: {
+                    ...current,
+                    folder: object.folder || current.folder,
+                    draft: true,
+                    read: true,
+                    blob,
+                    size: bytes.length,
+                    subject: result.subject || '',
+                    from: auth.mailbox.email,
+                    to: result.to?.text || '',
+                    date: new Date().toISOString(),
+                    preview: String(result.text || '').slice(0, 240),
+                    hasAttachments: result.attachments.length > 0,
+                    ...(attachmentMetadata
+                        ? {
+                              attachmentIds: attachmentMetadata.map((file) => file.identity),
+                              mapiAttachmentNumbers: attachmentMetadata.map((file) => file.number),
+                              mapiNextAttachment: object.nextAttachment,
+                              mapiAttachmentProperties: attachmentMetadata.map((file) => ({
+                                  identity: file.identity,
+                                  createdAt: file.createdAt,
+                                  values: Object.fromEntries([...file.values].filter(([id]) => id !== 0x3701))
+                              }))
+                          }
+                        : {})
+                }
+            },
+            { collection: 'mailboxes', id: box.id, value: { ...box, usedBytes } }
+        ];
+    });
+    object.revision = scope.get('messages', object.id).revision;
+    object.dirty = false;
+}
+async function submit(mail, auth, object) {
+    if (!object.writable || object.dirty || object.submitted) unsupported();
+    const scope = mail.store.forMailbox(auth.mailbox.id),
+        item = scope.get('messages', object.id);
+    if (!item?.draft || item.queued || item.revision !== object.revision) unsupported();
+    const bytes = await mail.store.getBlob(item.blob);
+    await mail.submit(auth, bytes, 'mapi:' + item.id + ':' + item.revision, true, (store) => {
+        if (store.get('messages', item.id)?.revision !== item.revision) throw new Error('Draft changed');
+        const box = store.get('mailboxes', auth.mailbox.id);
+        return [
+            { collection: 'messages', id: item.id, value: null },
+            {
+                collection: 'mailboxes',
+                id: box.id,
+                value: { ...box, usedBytes: Math.max(0, box.usedBytes - item.size) }
+            }
+        ];
+    });
+    object.submitted = true;
+}
+module.exports = { properties, recipients, prepare, updateRecipients, save, submit };

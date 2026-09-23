@@ -25,8 +25,7 @@
         @click="switchView(tab.id)"
       >
         <v-icon size="20">{{ tab.icon }}</v-icon
-        >{{ tab.label
-        }}<span v-if="tab.id === 'mail'" class="mx-count">{{ inboxUnread || '' }}</span>
+        >{{ tab.label }}<span v-if="tab.id === 'mail'" class="mx-count">{{ inboxUnread || '' }}</span>
       </button>
       <template v-if="view === 'mail'">
         <div class="mx-section-label mx-folders-title">
@@ -106,8 +105,7 @@
         </button>
         <form class="mx-search" @submit.prevent="searchMail">
           <v-icon size="20">mdi-magnify</v-icon
-          ><input v-model="query" aria-label="Search mail" placeholder="Search your mail" /><kbd
-            >/</kbd
+          ><input v-model="query" aria-label="Search mail" placeholder="Search your mail" /><kbd>/</kbd
           ><button
             v-if="query"
             class="mx-icon-button"
@@ -125,9 +123,7 @@
           ><v-icon size="16">mdi-shield-check-outline</v-icon> Your private workspace</span
         ><button
           class="mx-icon-button"
-          :aria-label="
-            resolvedAppearance === 'dark' ? 'Use light appearance' : 'Use dark appearance'
-          "
+          :aria-label="resolvedAppearance === 'dark' ? 'Use light appearance' : 'Use dark appearance'"
           @click="toggleAppearance"
         >
           <v-icon size="20">{{
@@ -148,14 +144,150 @@
         <p>A mailbox needs to be assigned to your account.</p>
         <NuxtLink class="mx-primary" to="/coremx">Manage mailboxes</NuxtLink>
       </div>
+      <section v-else-if="view === 'review'" class="mx-outbox" aria-label="Mail review">
+        <h1>Mail review</h1>
+        <p>New senders are held here until you allow their mail into your inbox.</p>
+        <p v-if="!review.items.length">No messages awaiting approval.</p>
+        <article v-for="entry in review.items" :key="entry.id" class="mx-outbox-entry">
+          <h2>{{ entry.subject || '(No subject)' }}</h2>
+          <p>{{ entry.sender || 'Unrecognised sender' }} · {{ size(entry.size) }}</p>
+          <p>{{ entry.preview }}</p>
+          <button class="mx-secondary" :disabled="reviewBusy" @click="readHeld(entry)">Review email</button>
+          <template v-if="heldMessage?.id === entry.id">
+            <p v-if="heldMessage.envelopeSender !== heldMessage.sender">
+              Envelope sender: {{ heldMessage.envelopeSender || '(empty)' }}
+            </p>
+            <pre class="mx-review-body">{{ heldMessage.text || '(No text body)' }}</pre>
+            <p v-if="heldMessage.authentication" class="mx-mail-auth">
+              SPF: {{ heldMessage.authentication.spf?.result || 'none' }}
+              <span v-if="heldMessage.authentication.spf?.domain"
+                >({{ heldMessage.authentication.spf.domain }})</span
+              >
+              · TLS: {{ heldMessage.authentication.tls ? 'encrypted' : 'not encrypted' }}
+            </p>
+            <p v-if="heldMessage.authentication && !heldMessage.authentication.dkim?.length">
+              DKIM: no signature
+            </p>
+            <p v-for="(check, index) in heldMessage.authentication?.dkim || []" :key="'dkim-' + index">
+              DKIM: {{ check.result }} <span v-if="check.domain">({{ check.domain }})</span>
+              <span v-if="check.bodyLengthLimited"> · signature covers part of the body</span>
+            </p>
+            <p v-if="heldMessage.truncated">Preview shortened.</p>
+            <p v-for="(file, index) in heldMessage.attachments" :key="index">
+              Attachment: {{ file.filename }} · {{ size(file.size) }}
+            </p>
+            <div class="mx-review-actions">
+              <button class="mx-primary" :disabled="reviewBusy" @click="reviewAction(entry, 'approve')">
+                Allow this email
+              </button>
+              <button
+                class="mx-secondary"
+                :disabled="reviewBusy || !entry.sender"
+                @click="reviewAction(entry, 'allowSender')"
+              >
+                Always allow sender
+              </button>
+              <button
+                class="mx-secondary"
+                :disabled="reviewBusy || !entry.sender"
+                @click="reviewAction(entry, 'blockSender')"
+              >
+                Block sender and discard
+              </button>
+              <button class="mx-secondary" :disabled="reviewBusy" @click="reviewAction(entry, 'discard')">
+                Discard email
+              </button>
+            </div>
+          </template>
+        </article>
+        <button
+          v-if="reviewOffset"
+          :disabled="reviewBusy"
+          @click="
+            reviewOffset -= 50;
+            refresh();
+          "
+        >
+          Previous page
+        </button>
+        <button
+          v-if="reviewOffset + 50 < review.total"
+          :disabled="reviewBusy"
+          @click="
+            reviewOffset += 50;
+            refresh();
+          "
+        >
+          Next page
+        </button>
+        <h2>Sender rules</h2>
+        <p>
+          Allow rules apply to the visible From address. An address alone does not verify who sent a message.
+        </p>
+        <form class="mx-review-actions" @submit.prevent="setSenderRule">
+          <label>Sender email <input v-model="ruleSender" type="email" required maxlength="254" /></label>
+          <label
+            >Action
+            <select v-model="ruleAction">
+              <option value="allow">Allow</option>
+              <option value="block">Block</option>
+            </select></label
+          >
+          <button class="mx-secondary" :disabled="reviewBusy">Save rule</button>
+        </form>
+        <article v-for="rule in review.rules" :key="rule.id" class="mx-outbox-entry">
+          <p>{{ rule.sender }} — {{ rule.action === 'allow' ? 'Allowed' : 'Blocked' }}</p>
+          <button class="mx-secondary" :disabled="reviewBusy" @click="removeSenderRule(rule)">
+            Remove rule
+          </button>
+        </article>
+      </section>
+      <section v-else-if="view === 'outbox'" class="mx-outbox" aria-label="Delivery queue">
+        <h1>Delivery queue</h1>
+        <p>
+          Messages waiting for submission to the mail server. Cancelling restores a draft and cannot recall
+          recipients already accepted.
+        </p>
+        <p v-if="!outbox.items.length">No pending or failed submissions.</p>
+        <article v-for="entry in outbox.items" :key="entry.id" class="mx-outbox-entry">
+          <h2>{{ entry.subject || '(No subject)' }}</h2>
+          <p>{{ entry.recipients.join(', ') }}</p>
+          <p>
+            <strong>{{ entry.status }}</strong> · {{ entry.attempts }} attempts · {{ size(entry.size) }}
+          </p>
+          <p v-if="entry.deliveredRecipients?.length">
+            Already accepted: {{ entry.deliveredRecipients.join(', ') }}
+          </p>
+          <p v-if="entry.lastError" role="status">{{ entry.lastError.message }}</p>
+          <template v-if="entry.status !== 'sending'">
+            <button class="mx-primary" @click="manageOutbox(entry, 'retry')">Retry</button>
+            <button class="mx-secondary" @click="manageOutbox(entry, 'cancel')">Cancel submission</button>
+          </template>
+        </article>
+        <button
+          v-if="outboxOffset"
+          @click="
+            outboxOffset -= 50;
+            refresh();
+          "
+        >
+          Previous page
+        </button>
+        <button
+          v-if="outboxOffset + 50 < outbox.total"
+          @click="
+            outboxOffset += 50;
+            refresh();
+          "
+        >
+          Next page
+        </button>
+      </section>
       <template v-else-if="view === 'mail'">
         <div class="mx-mail-heading">
-          <div>
-            <span class="mx-eyebrow">MAIL</span>
+          <div class="mx-heading-summary">
             <h1>
-              {{
-                searchActive ? 'Search results' : starred ? 'Starred' : folderLabel(currentFolder)
-              }}
+              {{ searchActive ? 'Search results' : starred ? 'Starred' : folderLabel(currentFolder) }}
             </h1>
             <p>
               {{ total }} {{ total === 1 ? 'message' : 'messages'
@@ -167,14 +299,16 @@
           <div class="mx-segment">
             <button
               :class="{ active: !unreadOnly }"
+              :aria-pressed="!unreadOnly"
               @click="
                 unreadOnly = false;
                 loadMessages();
               "
             >
-              All mail</button
+              All</button
             ><button
               :class="{ active: unreadOnly }"
+              :aria-pressed="unreadOnly"
               @click="
                 unreadOnly = true;
                 loadMessages();
@@ -253,9 +387,7 @@
                 <div v-for="i in 6" :key="i" class="mx-skeleton" />
               </div>
               <div v-else-if="!items.length" class="mx-empty">
-                <v-icon size="38">{{
-                  searchActive ? 'mdi-magnify' : 'mdi-check-circle-outline'
-                }}</v-icon>
+                <v-icon size="38">{{ searchActive ? 'mdi-magnify' : 'mdi-check-circle-outline' }}</v-icon>
                 <h2>{{ searchActive ? 'No matching mail' : 'All clear here' }}</h2>
                 <p>
                   {{
@@ -315,18 +447,9 @@
           <section class="mx-reader" aria-label="Reading pane">
             <template v-if="message"
               ><div class="mx-reader-toolbar">
-                <button
-                  class="mx-icon-button mx-back"
-                  aria-label="Back to messages"
-                  @click="message = null"
-                >
+                <button class="mx-icon-button mx-back" aria-label="Back to messages" @click="message = null">
                   <v-icon>mdi-arrow-left</v-icon></button
-                ><button
-                  class="mx-icon-button"
-                  title="Archive"
-                  aria-label="Archive message"
-                  @click="archive"
-                >
+                ><button class="mx-icon-button" title="Archive" aria-label="Archive message" @click="archive">
                   <v-icon size="20">mdi-archive-outline</v-icon></button
                 ><button
                   class="mx-icon-button"
@@ -375,21 +498,21 @@
               <div class="mx-reader-scroll">
                 <div class="mx-message-title">
                   <h1>{{ message.subject }}</h1>
+                  <p v-if="message.authentication" class="mx-mail-auth">
+                    SPF: {{ message.authentication.spf?.result || 'none' }} · DKIM:
+                    {{ message.authentication.dkim?.map((check) => check.result).join(', ') || 'none' }}
+                  </p>
                   <button
                     class="mx-star"
                     :class="{ starred: message.starred }"
                     aria-label="Toggle star"
                     @click="star(message)"
                   >
-                    <v-icon size="24">{{
-                      message.starred ? 'mdi-star' : 'mdi-star-outline'
-                    }}</v-icon>
+                    <v-icon size="24">{{ message.starred ? 'mdi-star' : 'mdi-star-outline' }}</v-icon>
                   </button>
                 </div>
                 <div class="mx-sender">
-                  <span class="mx-avatar mx-avatar-large">{{
-                    initials(senderName(message.from))
-                  }}</span>
+                  <span class="mx-avatar mx-avatar-large">{{ initials(senderName(message.from)) }}</span>
                   <div>
                     <strong>{{ message.from }}</strong>
                     <p>
@@ -413,9 +536,7 @@
                       class="mx-secondary"
                       @click="respond(response)"
                     >
-                      {{
-                        { ACCEPTED: 'Accept', TENTATIVE: 'Maybe', DECLINED: 'Decline' }[response]
-                      }}
+                      {{ { ACCEPTED: 'Accept', TENTATIVE: 'Maybe', DECLINED: 'Decline' }[response] }}
                     </button>
                   </div>
                   <p v-else>Meeting cancelled</p>
@@ -425,21 +546,16 @@
                 </div>
                 <div v-if="message.bodyTruncated" class="mx-invitation">
                   <p>This large message is shown as a preview.</p>
-                  <button class="mx-secondary" @click="downloadOriginal">
-                    Download original message
-                  </button>
+                  <button class="mx-secondary" @click="downloadOriginal">Download original message</button>
                 </div>
                 <div v-if="message.html" class="mx-html-note">
-                  <v-icon size="14">mdi-shield-check-outline</v-icon>External images are blocked for
-                  privacy.
+                  <v-icon size="14">mdi-shield-check-outline</v-icon>External images are blocked for privacy.
                   <button
                     v-if="resolvedAppearance === 'dark'"
                     :aria-pressed="originalMessageColours"
                     @click="originalMessageColours = !originalMessageColours"
                   >
-                    {{
-                      originalMessageColours ? 'Use dark reading colours' : 'Show original colours'
-                    }}
+                    {{ originalMessageColours ? 'Use dark reading colours' : 'Show original colours' }}
                   </button>
                 </div>
                 <iframe
@@ -454,8 +570,8 @@
                 <pre v-else class="mx-message-text">{{ message.text }}</pre>
                 <div v-if="message.attachments.length" class="mx-attachments">
                   <h3>
-                    <v-icon size="18">mdi-paperclip</v-icon
-                    >{{ message.attachments.length }} attachments
+                    <v-icon size="18">mdi-paperclip</v-icon>{{ message.attachments.length }}
+                    {{ message.attachments.length === 1 ? 'attachment' : 'attachments' }}
                   </h3>
                   <button
                     v-for="file in message.attachments"
@@ -504,7 +620,6 @@
       <section v-else-if="view === 'calendar'" class="mx-calendar">
         <div class="mx-page-heading">
           <div>
-            <span class="mx-eyebrow">YOUR SCHEDULE</span>
             <h1>{{ monthTitle }}</h1>
             <p>{{ preferences.timeZone || 'UTC' }}</p>
           </div>
@@ -527,11 +642,7 @@
           </div>
         </div>
         <div class="mx-calendar-grid">
-          <div
-            v-for="day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']"
-            :key="day"
-            class="mx-weekday"
-          >
+          <div v-for="day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']" :key="day" class="mx-weekday">
             {{ day }}
           </div>
           <div
@@ -552,6 +663,7 @@
               :key="event.id + event.instance"
               class="mx-calendar-event"
               :class="{ tentative: event.busy === 1 }"
+              :title="event.subject"
               @click="editEvent(event)"
             >
               <span>{{ event.allDay ? 'All day' : eventTime(event.start) }}</span
@@ -563,12 +675,8 @@
       <section v-else-if="view === 'contacts'" class="mx-contacts">
         <div class="mx-page-heading">
           <div>
-            <span class="mx-eyebrow">YOUR PEOPLE</span>
             <h1>Contacts</h1>
-            <p>
-              {{ contacts.length }} personal contacts · Company directory available in recipient
-              search
-            </p>
+            <p>{{ contacts.length }} personal contacts · Company directory available in recipient search</p>
           </div>
           <button class="mx-primary" @click="contactDialog = {}">
             <v-icon size="18">mdi-plus</v-icon>New contact
@@ -643,17 +751,11 @@
           </button>
         </div>
         <label v-if="showCc"
-          ><span>Cc</span
-          ><input v-model="composer.cc" aria-label="Cc" @input="dirtyCompose" /></label
+          ><span>Cc</span><input v-model="composer.cc" aria-label="Cc" @input="dirtyCompose" /></label
         ><label v-if="showCc"
-          ><span>Bcc</span
-          ><input v-model="composer.bcc" aria-label="Bcc" @input="dirtyCompose" /></label
+          ><span>Bcc</span><input v-model="composer.bcc" aria-label="Bcc" @input="dirtyCompose" /></label
         ><label
-          ><input
-            v-model="composer.subject"
-            aria-label="Subject"
-            placeholder="Subject"
-            @input="dirtyCompose"
+          ><input v-model="composer.subject" aria-label="Subject" placeholder="Subject" @input="dirtyCompose"
         /></label>
       </div>
       <textarea
@@ -697,11 +799,7 @@
             :disabled="uploading"
             @change="attachFiles" /></label
         ><span>{{ uploading ? 'Encrypting attachments…' : '' }}</span
-        ><button
-          class="mx-icon-button mx-discard"
-          aria-label="Discard draft"
-          @click="discardDialog = true"
-        >
+        ><button class="mx-icon-button mx-discard" aria-label="Discard draft" @click="discardDialog = true">
           <v-icon size="20">mdi-trash-can-outline</v-icon>
         </button>
       </footer>
@@ -756,28 +854,20 @@
             "
           >
             Keep</button
-          ><button class="mx-danger" @click="discardDialog ? discard() : permanentlyDelete()">
-            Delete
-          </button>
+          ><button class="mx-danger" @click="discardDialog ? discard() : permanentlyDelete()">Delete</button>
         </footer>
       </div>
       <form v-else-if="contactDialog" class="mx-modal" @submit.prevent="saveContact">
         <h2>{{ contactDialog.id ? 'Edit contact' : 'New contact' }}</h2>
         <div class="mx-form-grid">
-          <label
-            >First name<input v-model="contactDialog.firstName" class="mx-input" required /></label
+          <label>First name<input v-model="contactDialog.firstName" class="mx-input" required /></label
           ><label>Last name<input v-model="contactDialog.lastName" class="mx-input" /></label>
         </div>
         <label>Email<input v-model="contactDialog.email" class="mx-input" type="email" /></label
         ><label>Phone<input v-model="contactDialog.phone" class="mx-input" /></label
         ><label>Company<input v-model="contactDialog.company" class="mx-input" /></label>
         <footer>
-          <button
-            v-if="contactDialog.id"
-            type="button"
-            class="mx-danger"
-            @click="saveContact(true)"
-          >
+          <button v-if="contactDialog.id" type="button" class="mx-danger" @click="saveContact(true)">
             Delete</button
           ><button type="button" class="mx-secondary" @click="contactDialog = null">Cancel</button
           ><button class="mx-primary">Save contact</button>
@@ -818,24 +908,17 @@
         ><datalist id="mx-timezones">
           <option v-for="zone in timeZones" :key="zone" :value="zone" /></datalist
         ><label class="mx-checkbox"
-          ><input v-model="eventDialog.allDay" type="checkbox" :disabled="eventReadOnly" /> All-day
-          event (midnight to midnight)</label
+          ><input v-model="eventDialog.allDay" type="checkbox" :disabled="eventReadOnly" /> All-day event
+          (midnight to midnight)</label
         ><label
-          >Location<input
-            v-model="eventDialog.location"
-            class="mx-input"
-            :disabled="eventReadOnly" /></label
+          >Location<input v-model="eventDialog.location" class="mx-input" :disabled="eventReadOnly" /></label
         ><label
           >Guests (email addresses separated by commas)<input
             v-model="eventDialog.guests"
             class="mx-input"
             :disabled="eventReadOnly" /></label
         ><label
-          >Recurrence<select
-            v-model="eventDialog.repeat"
-            class="mx-input"
-            :disabled="eventReadOnly"
-          >
+          >Recurrence<select v-model="eventDialog.repeat" class="mx-input" :disabled="eventReadOnly">
             <option value="">Does not repeat</option>
             <option value="DAILY">Every day</option>
             <option value="WEEKLY">Every week</option>
@@ -857,12 +940,7 @@
             max="10000"
             :disabled="eventReadOnly" /></label
         ><label
-          >Notes<textarea
-            v-model="eventDialog.body"
-            class="mx-input"
-            rows="3"
-            :disabled="eventReadOnly"
-          />
+          >Notes<textarea v-model="eventDialog.body" class="mx-input" rows="3" :disabled="eventReadOnly" />
         </label>
         <div v-if="!eventReadOnly && eventDialog.proposals" class="mx-proposals">
           <div v-for="(proposal, email) in eventDialog.proposals" :key="email">
@@ -878,9 +956,7 @@
         <div v-if="eventDialog.attendees?.length" class="mx-attendees">
           <span v-for="person in eventDialog.attendees" :key="person.email"
             >{{ person.email
-            }}<small>{{
-              (person.status || 'NEEDS-ACTION').toLowerCase().replace('-', ' ')
-            }}</small></span
+            }}<small>{{ (person.status || 'NEEDS-ACTION').toLowerCase().replace('-', ' ') }}</small></span
           >
         </div>
         <footer>
@@ -894,9 +970,7 @@
           ><button type="button" class="mx-secondary" @click="eventDialog = null">Close</button
           ><button v-if="!eventReadOnly" class="mx-primary">
             {{ eventDialog.guests ? 'Save & send invitations' : 'Save event' }}</button
-          ><button v-else type="button" class="mx-primary" @click="calendarAccept">
-            Accept invitation
-          </button>
+          ><button v-else type="button" class="mx-primary" @click="calendarAccept">Accept invitation</button>
         </footer>
       </form>
       <form v-else-if="settingsOpen" class="mx-modal" @submit.prevent="saveSettings">
@@ -922,8 +996,7 @@
             <option value="comfortable">Comfortable</option>
             <option value="compact">Compact</option>
           </select></label
-        ><label
-          >Signature<textarea v-model="preferences.signature" class="mx-input" rows="5" /></label
+        ><label>Signature<textarea v-model="preferences.signature" class="mx-input" rows="5" /></label
         ><NuxtLink class="mx-settings-link" to="/coremx"
           >Manage connected devices <v-icon size="18">mdi-arrow-top-right</v-icon></NuxtLink
         >
@@ -950,6 +1023,8 @@ export default {
     view: 'mail',
     tabs: [
       { id: 'mail', label: 'Mail', icon: 'mdi-email-outline' },
+      { id: 'review', label: 'Mail review', icon: 'mdi-email-lock-outline' },
+      { id: 'outbox', label: 'Delivery queue', icon: 'mdi-email-fast-outline' },
       { id: 'calendar', label: 'Calendar', icon: 'mdi-calendar-blank-outline' },
       { id: 'contacts', label: 'Contacts', icon: 'mdi-account-multiple-outline' }
     ],
@@ -959,6 +1034,14 @@ export default {
     query: '',
     searchActive: false,
     items: [],
+    outbox: { items: [], total: 0 },
+    outboxOffset: 0,
+    review: { items: [], rules: [], total: 0 },
+    reviewOffset: 0,
+    reviewBusy: false,
+    heldMessage: null,
+    ruleSender: '',
+    ruleAction: 'block',
     total: 0,
     offset: 0,
     selected: [],
@@ -1005,8 +1088,7 @@ export default {
       return this.overview.folders
         .filter((f) => f.class === 'Email' && f.type !== 6)
         .sort(
-          (a, b) =>
-            (({ 2: 0, 3: 1, 5: 2, 4: 9 })[a.type] ?? 5) - ({ 2: 0, 3: 1, 5: 2, 4: 9 }[b.type] ?? 5)
+          (a, b) => (({ 2: 0, 3: 1, 5: 2, 4: 9 })[a.type] ?? 5) - ({ 2: 0, 3: 1, 5: 2, 4: 9 }[b.type] ?? 5)
         );
     },
     destinations() {
@@ -1128,8 +1210,7 @@ export default {
         handle: mail ? 'mail.' + handle : handle,
         data: { ...data, ...(mail ? { mailbox: this.mailboxId } : {}) }
       });
-      if (response.status !== 100)
-        throw new Error(response.payload?.msg || 'Unable to complete request');
+      if (response.status !== 100) throw new Error(response.payload?.msg || 'Unable to complete request');
       return response.payload;
     },
     async run(fn) {
@@ -1153,6 +1234,11 @@ export default {
         return;
       }
       this.message = null;
+      this.outboxOffset = 0;
+      this.outbox = { items: [], total: 0 };
+      this.review = { items: [], rules: [], total: 0 };
+      this.reviewOffset = 0;
+      this.heldMessage = null;
       this.folderId = '';
       this.query = '';
       this.starred = false;
@@ -1172,6 +1258,10 @@ export default {
       await this.run(async () => {
         this.overview = await this.api('overview');
         if (this.view === 'mail') await this.loadMessages(false);
+        else if (this.view === 'review')
+          this.review = await this.api('inbound', { offset: this.reviewOffset });
+        else if (this.view === 'outbox')
+          this.outbox = await this.api('outbox', { offset: this.outboxOffset });
         else if (this.view === 'calendar') await this.loadCalendar();
         else await this.loadContacts();
       });
@@ -1180,6 +1270,51 @@ export default {
       this.view = view;
       this.mobileNav = false;
       await this.refresh();
+    },
+    async readHeld(entry) {
+      const mailbox = this.mailboxId;
+      await this.run(async () => {
+        const message = await this.api('inbound', { action: 'read', id: entry.id });
+        if (mailbox === this.mailboxId) this.heldMessage = message;
+      });
+    },
+    async inboundAction(data) {
+      if (this.reviewBusy) return;
+      this.reviewBusy = true;
+      try {
+        await this.run(async () => {
+          await this.api('inbound', data);
+          this.heldMessage = null;
+          this.reviewOffset = 0;
+          await this.refresh();
+        });
+      } finally {
+        this.reviewBusy = false;
+      }
+    },
+    async reviewAction(entry, action) {
+      await this.inboundAction({ id: entry.id, action });
+    },
+    async setSenderRule() {
+      await this.inboundAction({ action: 'rule', sender: this.ruleSender, value: this.ruleAction });
+      this.ruleSender = '';
+    },
+    async removeSenderRule(rule) {
+      await this.inboundAction({ action: 'removeRule', sender: rule.sender });
+    },
+    async manageOutbox(entry, action) {
+      if (
+        action === 'cancel' &&
+        !window.confirm(
+          'Cancel this submission and restore a draft? Already accepted recipients cannot be recalled.'
+        )
+      )
+        return;
+      await this.run(async () => {
+        await this.api('outbox', { id: entry.id, action });
+        this.outboxOffset = 0;
+        await this.refresh();
+      });
     },
     async chooseFolder(id, starred = false) {
       this.folderId = id;
@@ -1227,9 +1362,7 @@ export default {
         await this.run(async () => {
           const m = await this.api('read', { id: item.id, peek: true });
           if (m.bodyTruncated)
-            throw new Error(
-              'This draft is too large for the web composer. Edit it using your mail client.'
-            );
+            throw new Error('This draft is too large for the web composer. Edit it using your mail client.');
           this.composer = {
             ...m,
             mailbox: this.mailboxId,
@@ -1274,8 +1407,7 @@ export default {
       if (!this.message || (action === 'move' && !folder)) return;
       await this.run(async () => {
         await this.api('mutate', { ids: [this.message.id], action, value, folder });
-        if (['trash', 'move'].includes(action) || (action === 'read' && !value))
-          this.message = null;
+        if (['trash', 'move'].includes(action) || (action === 'read' && !value)) this.message = null;
         await this.refresh();
       });
     },
@@ -1408,8 +1540,7 @@ export default {
       clearTimeout(this.draftTimer);
       await this.run(async () => {
         if (this.saving) await this.savePromise;
-        if (this.composer.id)
-          await this.api('mutate', { ids: [this.composer.id], action: 'delete' });
+        if (this.composer.id) await this.api('mutate', { ids: [this.composer.id], action: 'delete' });
         this.composer = null;
         this.dirty = false;
         this.discardDialog = false;
@@ -1428,15 +1559,13 @@ export default {
         () =>
           this.run(async () => {
             const result = await this.api('recipients', { query });
-            if (this.composer?.to.split(',').at(-1).trim() === query)
-              this.suggestions = result.items;
+            if (this.composer?.to.split(',').at(-1).trim() === query) this.suggestions = result.items;
           }),
         250
       );
     },
     addRecipient(person) {
-      this.composer.to =
-        this.composer.to.split(',').slice(0, -1).concat(person.email).join(', ') + ', ';
+      this.composer.to = this.composer.to.split(',').slice(0, -1).concat(person.email).join(', ') + ', ';
       this.suggestions = [];
       this.dirtyCompose();
     },
@@ -1621,8 +1750,7 @@ export default {
     },
     useProposal(email, proposal) {
       const e = this.eventDialog;
-      const wall =
-        e.timezone && e.timeZone === 'Original device time zone' && e.proposalWallTimes[email];
+      const wall = e.timezone && e.timeZone === 'Original device time zone' && e.proposalWallTimes[email];
       e.localStart = wall ? wall.start.slice(0, 16) : this.localTime(proposal.start, e.timeZone);
       e.localEnd = wall ? wall.end.slice(0, 16) : this.localTime(proposal.end, e.timeZone);
     },
@@ -1737,9 +1865,7 @@ export default {
       }
     },
     folderLabel(folder) {
-      return (
-        { 2: 'Inbox', 3: 'Drafts', 4: 'Trash', 5: 'Sent' }[folder?.type] || folder?.name || 'Mail'
-      );
+      return { 2: 'Inbox', 3: 'Drafts', 4: 'Trash', 5: 'Sent' }[folder?.type] || folder?.name || 'Mail';
     },
     folderIcon(folder) {
       return (

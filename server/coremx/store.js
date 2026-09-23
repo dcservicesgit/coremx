@@ -3,14 +3,17 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const CHUNK = 256 * 1024;
 const LIMIT = 32 * 1024 * 1024;
 const IO_CONCURRENCY = 4;
 const PREFIX = 'coremx:v2:';
 const HEAD = PREFIX + 'head';
-const journalKey = sequence => PREFIX + 'journal:' + sequence;
+const journalKey = (sequence) => PREFIX + 'journal:' + sequence;
 const blobKey = (blob, part) => PREFIX + 'blobs:' + blob + ':' + part;
 const MAILBOX_KINDS = new Set([
+    'quarantine',
+    'senderRules',
     'folders',
     'messages',
     'outbox',
@@ -91,9 +94,11 @@ class MailboxCollection {
 async function batch(count, work) {
     for (let start = 0; start < count; start += IO_CONCURRENCY) {
         const results = await Promise.allSettled(
-            Array.from({ length: Math.min(IO_CONCURRENCY, count - start) }, (_, offset) => work(start + offset))
+            Array.from({ length: Math.min(IO_CONCURRENCY, count - start) }, (_, offset) =>
+                work(start + offset)
+            )
         );
-        const failed = results.find(result => result.status === 'rejected');
+        const failed = results.find((result) => result.status === 'rejected');
         if (failed) throw failed.reason;
     }
 }
@@ -106,12 +111,17 @@ class MailStore extends EventEmitter {
         this.kv = kv;
         this.records = new Map();
         this.operations = new Map();
+        this.operationTimes = new Map();
+        this.blobCatalog = new Map();
+        this.blobSequence = 0;
+        this.catalogTail = Promise.resolve();
         this.sequence = 0;
         this.previous = '';
         this.tail = Promise.resolve();
         this.blobWrites = new Set();
         this.failed = false;
         this.closing = false;
+        this.context = new AsyncLocalStorage();
     }
     async open() {
         // Only process coordination lives on disk; every mail record is in encryptedkv.
@@ -137,12 +147,19 @@ class MailStore extends EventEmitter {
         try {
             await this.lock.writeFile(String(process.pid));
             const head = await this.kv.get(HEAD);
-            if (head !== null && head !== undefined && (
-                head.version !== 1 || !Number.isSafeInteger(head.sequence) || head.sequence < 1 ||
-                typeof head.digest !== 'string' || !/^[a-f0-9]{64}$/.test(head.digest)
-            )) throw new Error('Invalid journal head');
+            if (
+                head !== null &&
+                head !== undefined &&
+                (head.version !== 1 ||
+                    !Number.isSafeInteger(head.sequence) ||
+                    head.sequence < 1 ||
+                    typeof head.digest !== 'string' ||
+                    !/^[a-f0-9]{64}$/.test(head.digest))
+            )
+                throw new Error('Invalid journal head');
+            await require('./checkpoint').load(this, head);
             let last;
-            for (let sequence = 1; sequence <= (head?.sequence || 0); sequence++) {
+            for (let sequence = this.sequence + 1; sequence <= (head?.sequence || 0); sequence++) {
                 const record = await this.kv.get(journalKey(sequence));
                 if (!record) throw new Error('Journal was truncated');
                 this.validateRecord(record);
@@ -156,6 +173,8 @@ class MailStore extends EventEmitter {
             if (head && head.digest !== this.previous) throw new Error('Journal head integrity failure');
             // Only the final committed transaction can have an incomplete projection.
             if (last) await this.apply(last);
+            await require('./blob-catalog').load(this);
+            await require('./checkpoint').cleanup(this);
         } catch (error) {
             await this.close();
             throw error;
@@ -174,33 +193,48 @@ class MailStore extends EventEmitter {
             .map((v) => structuredClone(v));
     }
     validateRecord(record) {
-        if (record.version !== 1 || !Number.isSafeInteger(record.sequence) || record.sequence < 1 ||
-            typeof record.operation !== 'string' || !record.operation || record.operation.length > 512 ||
-            !Array.isArray(record.changes) || record.changes.length > 1000)
+        if (
+            record.version !== 1 ||
+            !Number.isSafeInteger(record.sequence) ||
+            record.sequence < 1 ||
+            typeof record.operation !== 'string' ||
+            !record.operation ||
+            record.operation.length > 512 ||
+            !Array.isArray(record.changes) ||
+            record.changes.length > 1000
+        )
             throw new Error('Invalid transaction');
         if (Buffer.byteLength(JSON.stringify(record)) > 3 * 1024 * 1024)
             throw new Error('Transaction too large');
         for (const change of record.changes) {
             validId(change.collection);
             validId(change.id);
-            if (change.preserveRevision !== undefined ||
-                (change.value !== null && (!change.value || typeof change.value !== 'object' || Array.isArray(change.value))))
+            if (
+                change.preserveRevision !== undefined ||
+                (change.value !== null &&
+                    (!change.value || typeof change.value !== 'object' || Array.isArray(change.value)))
+            )
                 throw new Error('Invalid record value');
         }
     }
     async apply(record, project = true) {
         for (const change of record.changes) {
             if (!this.records.has(change.collection)) this.records.set(change.collection, new Map());
-            const value = change.value === null ? null : { ...change.value, id: change.id, revision: record.sequence };
-            if (project) await this.kv.set(
-                `${PREFIX}${change.collection}:${change.id}`,
-                value ?? { deleted: true, revision: record.sequence }
-            );
+            const value =
+                change.value === null
+                    ? null
+                    : { ...change.value, id: change.id, revision: record.sequence, recordedAt: record.at };
+            if (project) {
+                const key = `${PREFIX}${change.collection}:${change.id}`;
+                if (value === null) await this.kv.del(key);
+                else await this.kv.set(key, value);
+            }
             if (value === null) this.records.get(change.collection).delete(change.id);
             else this.records.get(change.collection).set(change.id, value);
         }
         this.sequence = record.sequence;
         this.operations.set(record.operation, record.sequence);
+        this.operationTimes.set(record.operation, record.at);
     }
     transaction(operation, build) {
         if (this.closing) return Promise.reject(new Error('Mailbox writer unavailable'));
@@ -208,8 +242,30 @@ class MailStore extends EventEmitter {
             return Promise.reject(new Error('Invalid operation id'));
         const pending = this.tail.then(async () => {
             if (this.failed || !this.lock) throw new Error('Mailbox writer unavailable');
+            const context = this.context.getStore();
+            if (context?.auth) {
+                const auth = context.auth,
+                    box = this.get('mailboxes', auth.mailbox.id);
+                if (!box?.enabled || box.owner !== auth.mailbox.owner) throw new Error('Mailbox unavailable');
+                if (!auth.device.id.startsWith('web:')) {
+                    const device = this.get('devices', auth.device.id);
+                    if (
+                        !device ||
+                        device.revoked ||
+                        device.mailbox !== box.id ||
+                        device.wipe?.status === 'pending'
+                    )
+                        throw new Error('Device unavailable');
+                }
+            }
             if (this.operations.has(operation)) return this.operations.get(operation);
             const changes = await build(this);
+            if (context?.audit && changes.length)
+                changes.push({
+                    collection: 'audit',
+                    id: id(),
+                    value: { ...context.audit, at: new Date().toISOString() }
+                });
             const record = {
                 version: 1,
                 sequence: this.sequence + 1,
@@ -241,6 +297,9 @@ class MailStore extends EventEmitter {
         this.tail = pending.catch(() => {});
         return pending;
     }
+    withContext(context, work) {
+        return this.context.run({ ...this.context.getStore(), ...context }, work);
+    }
     putBlob(bytes) {
         if (this.failed || !this.lock || this.closing)
             return Promise.reject(new Error('Mailbox writer unavailable'));
@@ -254,28 +313,57 @@ class MailStore extends EventEmitter {
         const blobId = id();
         const chunks = Math.ceil(bytes.length / CHUNK);
         const sha256 = digest(bytes);
+        // Register before writing any chunks so crashes and rejected uploads can be collected.
+        await require('./blob-catalog').change(this, blobId, {
+            chunks,
+            size: bytes.length,
+            createdAt: new Date().toISOString()
+        });
         // Base64 preserves binary through KV's JSON API; KV handles compression/encryption once.
-        await batch(chunks, index => this.kv.set(blobKey(blobId, `chunk:${index}`), {
-            version: 1, blobId, index,
-            data: bytes.subarray(index * CHUNK, (index + 1) * CHUNK).toString('base64')
-        }));
+        await batch(chunks, (index) =>
+            this.kv.set(blobKey(blobId, `chunk:${index}`), {
+                version: 1,
+                blobId,
+                index,
+                data: bytes.subarray(index * CHUNK, (index + 1) * CHUNK).toString('base64')
+            })
+        );
         // Publish only after every chunk has been acknowledged.
-        await this.kv.set(blobKey(blobId, 'manifest'), { version: 1, blobId, chunks, size: bytes.length, sha256 });
+        await this.kv.set(blobKey(blobId, 'manifest'), {
+            version: 1,
+            blobId,
+            chunks,
+            size: bytes.length,
+            sha256
+        });
         return blobId;
     }
     async getBlob(blobId) {
         validId(blobId);
         const manifest = await this.kv.get(blobKey(blobId, 'manifest'));
-        if (!manifest || manifest.version !== 1 || manifest.blobId !== blobId ||
-            !Number.isSafeInteger(manifest.size) || manifest.size < 0 || manifest.size > LIMIT ||
+        if (
+            !manifest ||
+            manifest.version !== 1 ||
+            manifest.blobId !== blobId ||
+            !Number.isSafeInteger(manifest.size) ||
+            manifest.size < 0 ||
+            manifest.size > LIMIT ||
             manifest.chunks !== Math.ceil(manifest.size / CHUNK) ||
-            typeof manifest.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.sha256))
+            typeof manifest.sha256 !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(manifest.sha256)
+        )
             throw new Error('Invalid blob manifest');
         // One output allocation, plus at most four decoded chunks, instead of concatenating all chunks.
         const bytes = Buffer.allocUnsafe(manifest.size);
-        await batch(manifest.chunks, async index => {
+        await batch(manifest.chunks, async (index) => {
             const item = await this.kv.get(blobKey(blobId, `chunk:${index}`));
-            if (!item || item.version !== 1 || item.blobId !== blobId || item.index !== index || typeof item.data !== 'string')
+            if (
+                !item ||
+                item.version !== 1 ||
+                item.blobId !== blobId ||
+                item.index !== index ||
+                typeof item.data !== 'string'
+            )
                 throw new Error('Blob chunk identity mismatch');
             const expected = Math.min(CHUNK, manifest.size - index * CHUNK);
             if (item.data.length !== Math.ceil(expected / 3) * 4) throw new Error('Invalid blob chunk');
@@ -296,6 +384,70 @@ class MailStore extends EventEmitter {
             this.lock = null;
             await fs.unlink(this.lockPath);
         }
+    }
+    checkpoint() {
+        if (this.closing) return Promise.reject(new Error('Mailbox writer unavailable'));
+        const pending = this.tail.then(async () => {
+            if (this.failed || !this.lock) throw new Error('Mailbox writer unavailable');
+            try {
+                return await require('./blob-catalog').serialize(this, () =>
+                    require('./checkpoint').save(this)
+                );
+            } catch (error) {
+                this.failed = true;
+                this.emit('unavailable');
+                throw error;
+            }
+        });
+        this.tail = pending.catch(() => {});
+        return pending;
+    }
+    async collectBlobs({ before = Date.now() - 86400000 } = {}) {
+        if (this.failed || !this.lock || this.closing) throw new Error('Mailbox writer unavailable');
+        // Run during startup/offline maintenance, before exposing any request handlers.
+        if (this.blobWrites.size || this.serving)
+            throw new Error('Blob collection requires offline maintenance');
+        const referenced = new Set();
+        const visit = (value) => {
+            if (!value || typeof value !== 'object') return;
+            if (typeof value.blob === 'string') referenced.add(value.blob);
+            for (const child of Object.values(value)) visit(child);
+        };
+        for (const [collection, records] of this.records) {
+            for (const record of records.values()) visit(record);
+        }
+        let deleted = 0;
+        for (const [blobId, info] of this.blobCatalog) {
+            if (Date.parse(info.createdAt) >= before || referenced.has(blobId)) continue;
+            const blob = { ...info, id: blobId };
+            for (let index = 0; index < blob.chunks; index++)
+                await this.kv.del(blobKey(blob.id, 'chunk:' + index));
+            await this.kv.del(blobKey(blob.id, 'manifest'));
+            await require('./blob-catalog').change(this, blob.id, null);
+            deleted++;
+        }
+        return { deleted };
+    }
+    async pruneRecords(now = Date.now()) {
+        if (this.failed || !this.lock || this.closing) throw new Error('Mailbox writer unavailable');
+        if (this.serving || this.blobWrites.size)
+            throw new Error('Record pruning requires offline maintenance');
+        const cacheKinds = new Set(['sync', 'syncReplies', 'hierarchy', 'searches', 'pimOperations']);
+        const changes = [];
+        for (const [collection, records] of this.records)
+            for (const item of records.values()) {
+                const age = now - Date.parse(item.recordedAt);
+                if (
+                    (item.kind === 'uploads' && item.expires < now) ||
+                    (age > 30 * 86400000 &&
+                        (cacheKinds.has(item.kind) ||
+                            (item.kind === 'outbox' && ['queued', 'cancelled'].includes(item.status))))
+                )
+                    changes.push({ collection, id: item.id, value: null });
+            }
+        for (let i = 0; i < changes.length; i += 500)
+            await this.transaction('prune:' + id(), () => changes.slice(i, i + 500));
+        return { deleted: changes.length };
     }
 }
 module.exports = { MailStore, validId, LIMIT };
