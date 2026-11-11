@@ -10,7 +10,7 @@ function startHealth(mail, transport, interval = 30000) {
         const results = await Promise.allSettled([
             (async () => {
                 if (mail.store.failed || mail.store.closing) throw new Error('Storage unavailable');
-                await mail.store.kv.set('coremx:v2:health', { probe });
+                await mail.store.kv.setDurable('coremx:v2:health', { probe });
                 if ((await mail.store.kv.get('coremx:v2:health'))?.probe !== probe)
                     throw new Error('Storage probe mismatch');
             })(),

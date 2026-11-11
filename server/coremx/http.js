@@ -227,9 +227,14 @@ function createHttpHandler(common, mail, config) {
             command = protocol.query(url).command;
         } catch {}
         const ping = url.pathname.toLowerCase() === '/microsoft-server-activesync' && command === 'Ping';
-        if (held >= 128 || (!ping && heavy >= 4)) return { status: 503, body: '' };
+        const pathname = url.pathname.toLowerCase();
+        const staticRequest = ['GET', 'HEAD'].includes(request.method) &&
+            !['/healthz', '/api/v1', '/microsoft-server-activesync', '/autodiscover/autodiscover.xml'].includes(pathname) &&
+            !pathname.startsWith('/mapi/');
+        const needsHeavySlot = !ping && !staticRequest;
+        if (held >= 128 || (needsHeavySlot && heavy >= 4)) return { status: 503, body: '' };
         held++;
-        let counted = !ping;
+        let counted = needsHeavySlot;
         if (counted) heavy++;
         const releaseHeavy = () => {
             if (counted) {

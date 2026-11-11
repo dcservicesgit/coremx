@@ -35,7 +35,11 @@ test('MailStore recovers encrypted mail through the packaged native KV connector
         let value = null;
         if (request.key !== '__keepalive__') {
             if (request.action === 'get') value = backend.get(request.key) ?? null;
-            else if (request.action === 'set') { backend.set(request.key, request.value); value = true; }
+            else if (request.action === 'setDurable') {
+                assert.equal(request.index, false);
+                assert.match(request.value, /^ce2\./);
+                backend.set(request.key, request.value); value = true;
+            }
             else if (request.action === 'del') { backend.delete(request.key); value = true; }
             else throw new Error('Unexpected native KV operation: ' + request.action);
         }

@@ -267,7 +267,15 @@ test('readiness checks KV round trips and SMTP availability and expires stale re
     assert.equal(status(f.mail).storage, true);
     assert.equal(status(f.mail).submission, false);
     available = true;
+    const durable = f.store.kv.setDurable.bind(f.store.kv);
+    f.store.kv.setDurable = async () => { throw new Error('Durable writes unsupported'); };
     await health.check();
+    assert.equal(status(f.mail).ready, false);
+    assert.equal(status(f.mail).storage, false);
+    assert.equal(status(f.mail).submission, true);
+    f.store.kv.setDurable = durable;
+    await health.check();
+    assert.equal(status(f.mail).ready, true);
     f.mail.health.checkedAt -= 100000;
     assert.equal(status(f.mail).ready, false);
 });

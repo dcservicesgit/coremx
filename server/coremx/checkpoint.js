@@ -79,7 +79,7 @@ async function save(store) {
         pages: 0,
         previous: previous ? { id: previous.id, pages: previous.pages.length } : null
     };
-    await store.kv.set(PENDING, pending);
+    await store.kv.setDurable(PENDING, pending);
     let entries = [],
         size = 0;
     const flush = async () => {
@@ -87,8 +87,8 @@ async function save(store) {
         const index = checkpoint.pages.length,
             page = { id: checkpoint.id, index, entries };
         pending.pages = index + 1;
-        await store.kv.set(PENDING, pending);
-        await store.kv.set(key(checkpoint.id, index), page);
+        await store.kv.setDurable(PENDING, pending);
+        await store.kv.setDurable(key(checkpoint.id, index), page);
         checkpoint.pages.push(hash(page));
         entries = [];
         size = 0;
@@ -112,7 +112,7 @@ async function save(store) {
         }
     }
     await flush();
-    await store.kv.set(POINTER, checkpoint);
+    await store.kv.setDurable(POINTER, checkpoint);
     store.checkpointInfo = checkpoint;
     store.operations = retained;
     for (const operation of store.operationTimes.keys())
@@ -122,14 +122,14 @@ async function save(store) {
     for (let sequence = checkpoint.prunedThrough + 1; sequence <= checkpoint.sequence; sequence++) {
         await store.kv.del(PREFIX + 'journal:' + sequence);
         checkpoint.prunedThrough = sequence;
-        if (sequence % 256 === 0) await store.kv.set(POINTER, checkpoint);
+        if (sequence % 256 === 0) await store.kv.setDurable(POINTER, checkpoint);
     }
     for (let sequence = checkpoint.blobsPrunedThrough + 1; sequence <= checkpoint.blobSequence; sequence++) {
         await store.kv.del(PREFIX + 'blobCatalog:' + sequence);
         checkpoint.blobsPrunedThrough = sequence;
-        if (sequence % 256 === 0) await store.kv.set(POINTER, checkpoint);
+        if (sequence % 256 === 0) await store.kv.setDurable(POINTER, checkpoint);
     }
-    await store.kv.set(POINTER, checkpoint);
+    await store.kv.setDurable(POINTER, checkpoint);
     await cleanup(store);
     return { sequence: checkpoint.sequence, pages: checkpoint.pages.length };
 }

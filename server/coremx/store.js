@@ -105,8 +105,8 @@ async function batch(count, work) {
 class MailStore extends EventEmitter {
     constructor({ runDirectory, kv }) {
         super();
-        if (!kv || typeof kv.get !== 'function' || typeof kv.set !== 'function' || kv.ekvserver)
-            throw new Error('CoreMX requires an encryptedkv client');
+        if (!kv || typeof kv.get !== 'function' || typeof kv.setDurable !== 'function' || kv.ekvserver)
+            throw new Error('CoreMX requires an encryptedkv client with setDurable');
         this.runDirectory = path.resolve(runDirectory);
         this.kv = kv;
         this.records = new Map();
@@ -227,7 +227,7 @@ class MailStore extends EventEmitter {
             if (project) {
                 const key = `${PREFIX}${change.collection}:${change.id}`;
                 if (value === null) await this.kv.del(key);
-                else await this.kv.set(key, value);
+                else await this.kv.setDurable(key, value);
             }
             if (value === null) this.records.get(change.collection).delete(change.id);
             else this.records.get(change.collection).set(change.id, value);
@@ -280,9 +280,9 @@ class MailStore extends EventEmitter {
             const committed = JSON.parse(serialized);
             const hash = digest(serialized);
             try {
-                await this.kv.set(journalKey(record.sequence), committed);
+                await this.kv.setDurable(journalKey(record.sequence), committed);
                 // The head is the commit point. Uncommitted journal tails are ignored on restart.
-                await this.kv.set(HEAD, { version: 1, sequence: record.sequence, digest: hash });
+                await this.kv.setDurable(HEAD, { version: 1, sequence: record.sequence, digest: hash });
                 await this.apply(committed);
                 this.previous = hash;
             } catch (error) {
@@ -321,7 +321,7 @@ class MailStore extends EventEmitter {
         });
         // Base64 preserves binary through KV's JSON API; KV handles compression/encryption once.
         await batch(chunks, (index) =>
-            this.kv.set(blobKey(blobId, `chunk:${index}`), {
+            this.kv.setDurable(blobKey(blobId, `chunk:${index}`), {
                 version: 1,
                 blobId,
                 index,
@@ -329,7 +329,7 @@ class MailStore extends EventEmitter {
             })
         );
         // Publish only after every chunk has been acknowledged.
-        await this.kv.set(blobKey(blobId, 'manifest'), {
+        await this.kv.setDurable(blobKey(blobId, 'manifest'), {
             version: 1,
             blobId,
             chunks,

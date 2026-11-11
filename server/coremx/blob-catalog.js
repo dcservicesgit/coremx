@@ -45,8 +45,8 @@ function change(store, id, value) {
         if (store.failed || !store.lock) throw new Error('Mailbox writer unavailable');
         const entry = { sequence: store.blobSequence + 1, previous: store.blobDigest || '', id, value };
         try {
-            await store.kv.set(PREFIX + entry.sequence, entry);
-            await store.kv.set(PREFIX + 'head', { sequence: entry.sequence, digest: hash(entry) });
+            await store.kv.setDurable(PREFIX + entry.sequence, entry);
+            await store.kv.setDurable(PREFIX + 'head', { sequence: entry.sequence, digest: hash(entry) });
             apply(store, entry);
         } catch (error) {
             store.failed = true;

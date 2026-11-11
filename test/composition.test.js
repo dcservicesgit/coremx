@@ -46,6 +46,8 @@ async function fixture(t) {
     await write('central/server/modules/applicationProfile.js', 'inherited profile');
     await write('central/server/modules/httpWorker.js', 'inherited http');
     await write('central/server/core.js', 'underlay');
+    await write('central/server/darksys/darkapihandler.js', 'required shared module');
+    await write('central/server/executer/executer_server.js', 'required shared module');
     await write('coremx/server/core.js', 'overlay');
     await write('coremx/portal/coremx.txt', 'mail portal');
     await write('central/server/config.json', 'secret');
@@ -80,6 +82,8 @@ test('composition preserves underlay, overlay precedence, endpoint and provenanc
     const output = path.join(f.overlay, 'composite_server');
     assert.equal(await fs.readFile(path.join(output, 'core.js'), 'utf8'), 'overlay');
     assert.equal(await fs.readFile(path.join(output, 'modules/httpWorker.js'), 'utf8'), 'inherited http');
+    for (const module of ['darksys/darkapihandler.js', 'executer/executer_server.js'])
+        assert.equal(await fs.readFile(path.join(output, module), 'utf8'), 'required shared module');
     for (const file of ['config.json', '.env', 'sample.key'])
         await assert.rejects(fs.access(path.join(output, file)));
     const plugin = await fs.readFile(path.join(f.overlay, 'composite_portal/plugins/dcsajaxv3.js'), 'utf8');

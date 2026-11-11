@@ -26,7 +26,7 @@ Central's default supervisor profile remains unchanged. CoreMX selects one socke
 
 All CoreMX mail data is persisted through Central's `encryptedkv` client: original MIME messages and attachments, uploaded files, mailbox records, sync state, transaction journal and commit head. CoreMX does not write mail data to filesystem blobs or journal files. `coremx.runDirectory` holds only runtime sockets and the process lock; there is no `coremx.dataDirectory` setting.
 
-The client compresses JSON values, encrypts them using Central's AES-256-GCM envelopes and HMACs their keys. CoreMX uses the normal `get`/`set` API without plaintext indexes, raw writes or a second encryption layer. Identity and keychain handling remain owned by Central. Native mail protocols use standard TLS; they cannot use Central's proprietary browser message envelopes.
+The client compresses JSON values, encrypts them using Central's AES-256-GCM envelopes and HMACs their keys. CoreMX reads through `get` and writes mail data through the explicit encrypted `setDurable` API, without plaintext indexes, raw writes or a second encryption layer. Ordinary encrypted `set` uses ephemeral backend storage and must never carry mail journals, blobs or checkpoints. Both Central/ CentralFW and the datastore must support `setDurable`; deploying the CoreMX overlay alone is insufficient. Identity and keychain handling remain owned by Central. Native mail protocols use standard TLS; they cannot use Central's proprietary browser message envelopes.
 
 ## Message and attachment storage
 

@@ -4,6 +4,14 @@
 
 This checkout is suitable for further isolated staging validation. It is not approved here for production Outlook service. The [MAPI gaps](mapi.md) are implementation blockers, and deployed mail delivery, client compatibility, restore and capacity tests still need evidence. Native protocols remain disabled by default.
 
+## Proxmox acceptance campaign — 11 November 2026
+
+The initial CoreMX integration was committed as `c3336ae`. Subsequent isolated Proxmox testing found and fixed a real persistence mismatch: ordinary encrypted `set` is ephemeral, so mail data now requires the explicit checked `setDurable` API in matching Central/CentralFW/datastore builds. See [the acceptance plan and evidence ledger](live-acceptance.md) for the selected upstream patches, exact limits and remaining release gates.
+
+The campaign passes 124 CoreMX tests locally/on Proxmox, 122 selected Central JavaScript regressions on Proxmox, 121 CentralFW Rust tests, two focused datastore durability tests and 29 Secrets UI-method regressions. Real datastore crash recovery, checkpoint/cold-copy restore and I/O-error rejection pass with synthetic records/blobs. Verified HTTPS readiness and actual guarded-browser password/PIN/MFA plus passkey enrollment/recovery acknowledgement/PRF unlock/logout/passkey-only mail authorization pass with an emulated authenticator. Startup module packaging, static asset concurrency and controller-casing integration defects were corrected.
+
+This remains staging qualification. Physical clients, actual mail-flow receipts/PIM workflows, complete service restore, VM reboot/load, migration and public delivery remain open; native Outlook implementation gaps remain release blockers.
+
 ## Latest Central integration — 11 November 2026
 
 Composed CoreMX `81b56f1` plus the working-tree changes in this update against GitHub-verified Central main `c464ee6c5b5e5c92419140e244958fc7de531771`. Central also has a local shared codec fix; neither repository's changes have been committed or pushed. The generated `composite_server/composition.json` records the dirty flags and executable checksum.

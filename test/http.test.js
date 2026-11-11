@@ -121,3 +121,30 @@ test('HTTP ActiveSync negotiates multipart fetch and advertises only supported c
         /* Release the response slot. */
     }
 });
+
+test('parallel static assets do not consume bounded mail-operation slots', async (t) => {
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const directory = await fs.mkdtemp(path.resolve('.cache/http-static-'));
+    await fs.mkdir(path.join(directory, '_nuxt'));
+    await fs.writeFile(path.join(directory, '_nuxt/app.js'), 'export const boot = true;');
+    const controllers = [];
+    t.after(async () => { controllers.forEach(c => c.abort()); await fs.rm(directory, { recursive: true, force: true }); });
+    const handler = createHttpHandler({}, { store: { failed: false } }, {
+        publicOrigin: 'https://mail.test', portalDirectory: directory
+    });
+    function request(target) {
+        const controller = new AbortController(); controllers.push(controller);
+        return { method: 'GET', target, headers: [], body: Readable.from([]), signal: controller.signal };
+    }
+    const assets = await Promise.all(Array.from({ length: 16 }, () => handler(request('/_nuxt/app.js'))));
+    assert.ok(assets.every(result => result.status === 200));
+    const operations = [];
+    for (let i = 0; i < 4; i++) operations.push(await handler(request('/healthz')));
+    assert.ok(operations.every(result => result.status === 200));
+    assert.equal((await handler(request('/healthz'))).status, 503);
+    for (const result of [...assets, ...operations]) for await (const chunk of result.body) assert.ok(chunk.length);
+    const next = await handler(request('/healthz'));
+    assert.equal(next.status, 200);
+    for await (const chunk of next.body) assert.ok(chunk.length);
+});

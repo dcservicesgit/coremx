@@ -9,3 +9,5 @@ node_modules/
 config.json
 coremx-mx/target/
 releases/
+
+scripts/lab/__pycache__/

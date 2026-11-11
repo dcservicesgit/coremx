@@ -10,6 +10,7 @@ class TestKV extends EncryptedKV {
         super({ connector: false, gek: key || { key: crypto.randomBytes(32).toString('base64'), method: 'aes-256-gcm' } });
         this.backend = backend;
     }
+    async setDurable(key, value) { return this.set(key, value); }
     _ensureWSClient() {}
     _initReadPool() {}
     _getReadSocketState() { return null; }

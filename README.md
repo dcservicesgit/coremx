@@ -4,7 +4,7 @@ A Central-based mail application with CentralFW as its only web ingress. This re
 
 **Status:** Central-based encrypted mail storage, a webmail portal and an experimental ActiveSync 14.1/16.0/16.1 implementation. There is also an experimental MAPI/HTTP implementation with mailbox reads and basic draft submission. Both native protocols remain disabled by default pending client acceptance; see the [implementation and compatibility matrix](docs/conformance.md).
 
-All mail data is stored in Central’s `encryptedkv`: message bodies and attachments use encrypted chunk records; metadata, folders, outbox records, uploads, contacts, calendar and device sync state use one collection per mailbox. Recovery journals also live in `encryptedkv`, with no separate mail data files. The ActiveSync service includes smart replies/forwards, invitation workflows, recurrence and timezone validation, mailbox/GAL search, recipient resolution, provisioning enforcement, account-only wipe, draft attachments and additional Sync variants.
+All mail data is stored in Central’s `encryptedkv` using explicit durable writes (ordinary encrypted `set()` is cache storage): message bodies and attachments use encrypted chunk records; metadata, folders, outbox records, uploads, contacts, calendar and device sync state use one collection per mailbox. Recovery journals also live in `encryptedkv`, with no separate mail data files. The ActiveSync service includes smart replies/forwards, invitation workflows, recurrence and timezone validation, mailbox/GAL search, recipient resolution, provisioning enforcement, account-only wipe, draft attachments and additional Sync variants.
 
 Open `/mail` for the responsive webmail, calendar and contacts workspace; `/coremx` manages domains, mailbox assignments, aliases, device passwords and policies. See [the portal guide](docs/webmail.md).
 
@@ -14,7 +14,7 @@ The optional Rust [native MX interface](docs/native-mx.md) follows CentralFW's w
 
 ## Build
 
-Use Node.js 24 and the updated Central checkout, including `applicationProfile`, HTTP worker support, byte encryption helpers, and the corresponding CentralFW binary. Central's `build.sh` accepts `CENTRAL_BUILD_TARGETS` and emits a capability manifest with the binary checksum. Rebuild the required target before composing. The default binary is Linux musl for the build host; set `CENTRALFW_BINARY` to select another packaged target.
+Use Node.js 24 and the updated Central checkout, including `applicationProfile`, HTTP worker support, the explicit encrypted `setDurable` API, byte encryption helpers, and the corresponding CentralFW binary. Central's `build.sh` accepts `CENTRAL_BUILD_TARGETS` and emits a capability manifest with the binary checksum. Rebuild the required target before composing. The default binary is Linux musl for the build host; set `CENTRALFW_BINARY` to select another packaged target.
 
 ```sh
 export COREMX_WEBSOCKET_ENDPOINT=wss://mail.yourdomain.com/ws

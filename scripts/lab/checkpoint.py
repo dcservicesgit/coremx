@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Record reproducible public release inputs; never include local runtime secrets."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+RELEASE = ROOT / '.cache/live-acceptance/release'
+def git(repo, *args):
+    return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+central = ROOT / '.cache/live-acceptance/central-source'
+files = ['centralfw/Cargo.toml', 'centralfw/Cargo.lock', 'centralfw/src/ekv_connector/codec.rs',
+    'centralfw/src/ekv_connector/mod.rs', 'server/modules/encryptedkv.js', 'server/modules/ekvConnector.js',
+    'server/modules/encryptedkv_cluster.js', 'server/test/ekv-connector.test.js', 'server/modules/applicationProfile.js',
+    'portal/components/authRegisterAuthenticator.vue', 'portal/pages/admin/auth/logout.vue', 'portal/layouts/default.vue',
+    'portal/components/E2EEUnlock.vue', 'portal/utils/secretsUnlockFlow.test.js']
+runtime = ROOT / '.cache/live-acceptance/runtime-source/dccore-coreengine/dccengine'
+product_files = ['server/coremx/store.js', 'server/coremx/checkpoint.js', 'server/coremx/blob-catalog.js', 'server/coremx/health.js', 'server/coremx/http.js', 'portal/pages/admin/auth/passkeysetup.vue']
+manifest = {'coremx_revision': git(ROOT, 'rev-parse', 'HEAD'),
+    'central_revision': git(central, 'rev-parse', 'HEAD'),
+    'central_patch_sha256': digest(RELEASE / 'central-integration.patch'),
+    'central_patched_sources': {name: digest(central / name) for name in files},
+    'coremx_product_sources': {name: digest(ROOT / name) for name in product_files},
+    'runtime_revision': (RELEASE / 'runtime-revision.txt').read_text().strip(),
+    'runtime_patch_sha256': digest(RELEASE / 'runtime-durable.patch'),
+    'runtime_sources': {name: digest(runtime / name) for name in ['Cargo.toml', 'Cargo.lock', 'src/kvstore.rs', 'src/kvstore/kv_wshandling.rs', 'src/kvstore/kv_writer.rs', 'src/kvstore/atomic_set.rs']},
+    'artifact_sha256': {
+        'centralfw': digest(central / 'releases/centralfw-x86_64-unknown-linux-musl'),
+        'coremx-mx': digest(ROOT / 'releases/coremx-mx-x86_64-unknown-linux-musl'),
+        'dccengine': digest(RELEASE / 'bin/dccengine')},
+    'artifact_target': 'x86_64-unknown-linux-musl',
+    'qualification': 'Inputs frozen; release and deployed acceptance results recorded separately'}
+RELEASE.mkdir(parents=True, exist_ok=True)
+(RELEASE / 'inputs.json').write_text(json.dumps(manifest, indent=2) + '\n')
+print(json.dumps(manifest, indent=2))
