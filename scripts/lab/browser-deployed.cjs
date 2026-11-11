@@ -121,6 +121,14 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
                 assert.equal(mailState.status, 100);
                 await fs.writeFile(path.join(evidence, 'deployed-passkey-browser.json'), JSON.stringify({ synthetic: true, authenticator: 'emulated', passwordSessionDenied: before, mailState }, null, 2));
                 console.log('Actual deployed passkey enrollment, logout and passkey-only mail access passed (emulated authenticator)');
+                if (process.argv.includes('--mailflow'))
+                    await require('./mailflow-deployed.cjs')(page, evidence);
+                if (process.argv.includes('--verify-mailflow'))
+                    await require('./mailflow-deployed.cjs').verify(page, evidence);
+                if (process.argv.includes('--load'))
+                    await require('./mailflow-deployed.cjs').load(page, evidence);
+                if (process.argv.includes('--protocol'))
+                    await require('./protocol-deployed.cjs')(page, evidence);
             }
 
         }

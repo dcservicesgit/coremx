@@ -34,6 +34,14 @@ manifest = {'coremx_revision': git(ROOT, 'rev-parse', 'HEAD'),
         'dccengine': digest(RELEASE / 'bin/dccengine')},
     'artifact_target': 'x86_64-unknown-linux-musl',
     'qualification': 'Inputs frozen; release and deployed acceptance results recorded separately'}
+for component in ['central', 'runtime']:
+    revision_file = RELEASE / (component + '-integration-revision.txt')
+    if revision_file.exists():
+        manifest[component + '_integration_revision'] = revision_file.read_text().strip()
+reports = ['deployed-mailflow.json', 'deployed-bounded-load.json', 'deployed-protocol.json',
+    'deployed-mapi.json', 'deployed-recovery-readback.json', 'reboot-template-readiness.json']
+manifest['acceptance_report_sha256'] = {name: digest(RELEASE.parent / name)
+    for name in reports if (RELEASE.parent / name).exists()}
 RELEASE.mkdir(parents=True, exist_ok=True)
 (RELEASE / 'inputs.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(json.dumps(manifest, indent=2))

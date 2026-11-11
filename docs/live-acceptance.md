@@ -2,7 +2,7 @@
 
 The integration milestone is committed as `c3336ae`. It passed 121 CoreMX tests, 121 selected Central JavaScript regressions, 119 CentralFW Rust tests, the source-level webmail browser fixture and static portal generation. Those results qualify local integration, not a deployed service or Outlook interoperability.
 
-The next release includes the shared Central native-KV JSON-order fix. Pin its patch and source/binary hashes until it is committed in Central; CoreMX's commit alone does not contain that upstream fix. Preserve unrelated Central/runtime work.
+The qualified lab follow-up is committed as `7edee7b`. Shared fixes are now committed locally in Central `9acca48b46f9031c0b8604f59b4fe91032567172` and runtime `28611dfad672d909c6ac49f64ea7eb4373603fd6`. Their source matches the isolated tested snapshots; unrelated Central/runtime work remains untouched. CoreMX alone cannot provide the new backend operation. Coordinate publication and matching release artifacts before deployment; no repository has been pushed.
 
 ## Campaign order and acceptance gates
 
@@ -41,10 +41,10 @@ python3 scripts/lab/proxmox.py finish
 | Gate | State | Evidence / next step |
 | --- | --- | --- |
 | Local Central integration | Passed | `c3336ae`; detailed counts and limitations in deployment.md. |
-| Shared fix release provenance | Pinned lab build | Selected Central/runtime patches and x86_64 binary hashes are recorded in the private campaign manifest; upstream fixes still require their own repository commits before release. |
+| Shared fix release provenance | Committed locally / pinned lab artifacts | Central `9acca48b`, runtime `28611dfa`; selected patches, source hashes, equivalent integration revisions and x86_64 binary hashes in the campaign manifest. Publication/release packaging remains open. |
 | Proxmox provisioning | Passed | VM 991101 booted; cloud-init reports no errors; SSH identity pinned through the guest agent; firewall verified; Windows VM configuration unchanged. |
-| Deployed browser/mail | Partial | Verified HTTPS, password/PIN/MFA and guarded browser startup pass. Passkey enrollment/recovery acknowledgement/PRF unlock/logout and passkey-only authorization pass with a browser authenticator emulator; mail transport receipts/PIM workflows remain open. |
-| Failure/restore/load | Partial | Real datastore SIGKILL, checkpoint/cold restore and checked I/O-error rejection pass for synthetic MailStore records/blobs. Full deployed identity/mail restore, VM reboot and sustained load remain open. |
+| Deployed browser/mail | Partial, core synthetic path passed | HTTPS, password/PIN/MFA, emulated passkey/recovery/PRF/logout, SMTP receipts, deduplicated send, inbound review/approval, attachments and contacts/calendar pass. EAS policy/fetch/revocation and MAPI session/Inbox property/revocation pass via simulators. Cross-user/invitation and broader client scenarios remain open. |
+| Failure/restore/load | Partial, cold restore/reboot and smoke load passed | Real datastore crash/I/O-error rejection; full identity/configuration/key/mail cold restore on the same guest; reboot/login/data readback; 40-message bounded load with reconciliation. Separate-host restore, delivery interruption, disk exhaustion, representative capacity and sustained soak remain open. |
 | Outlook/mobile | Blocked by implementation and acceptance gaps | See mapi.md/conformance.md; physical mobile devices require operator participation. |
 | Migration/public pilot | Awaiting estate inputs and prior gates | No production DNS/service change performed. |
 
@@ -74,4 +74,30 @@ The shared manager initially hid the recovery key as soon as the saved keychain 
 
 The earlier synthetic service is preserved at `/var/lib/coremx-lab-checkpoints/20261111T223550` in the guest, including its original datastore, application state and restricted configuration. Browser credential material is retained separately in restricted ignored campaign state. Current configuration/keys were preserved for the fresh bootstrap. No production namespace or foreign guest was reset. The guarded `archive-service-fixture.sh` is a lab-only checkpoint operation, not a production migration tool.
 
-These results qualify the tested synthetic path with an emulated authenticator. They do not establish physical passkey-device compatibility, internet delivery, mailbox migration, whole-service restore, production capacity or Outlook interoperability.
+At that checkpoint, the results qualified the synthetic path with an emulated authenticator. The later transport/restore campaign below extends that evidence; physical passkey-device compatibility, internet delivery, mailbox migration, production capacity and Outlook interoperability remain unqualified.
+
+### Deployed transport, PIM and recovery checkpoint
+
+The subsequent guarded-browser campaign creates a synthetic domain/mailbox, uploads an attachment and submits the same message ID twice. The native MX worker relays only to the owned loopback SMTP capture peer. Exactly one captured MIME message matches the envelope, subject, body and attachment; Sent readback and attachment download match. A separate MIME message enters the native inbound SMTP listener, appears in Mail review, is approved through the authenticated API, and appears once in Inbox with matching body/attachment. Contacts and a calendar event are saved and read back through HTTPS. This extends the earlier UI/fixture evidence; no internet delivery is involved.
+
+`scripts/lab/smtp-capture.py` binds only loopback port 2526, fsyncs synthetic message/receipt files and their directory, and runs under its own bounded service. `install-capture.sh` validates ownership and redirects only this guest's native outbound relay. Public SMTP egress remains blocked. The deployed harness is invoked with:
+
+```sh
+node scripts/lab/browser-deployed.cjs --login --passkey --mailflow
+node scripts/lab/browser-deployed.cjs --login --passkey --verify-mailflow --load
+node scripts/lab/browser-deployed.cjs --login --passkey --verify-mailflow --protocol
+```
+
+These commands require the owned guest, pinned SSH/SOCKS connection, trusted leaf SPKI and private synthetic browser credential files prepared by the campaign. They are not general production scripts. Device credentials used by the protocol runner travel only through authenticated SSH stdin and are revoked in cleanup; they are never written to the public reports.
+
+Two complete cold backup/restore cycles preserve `/etc/coremx-lab`, `/var/lib/coremxkv` and `/var/lib/coremx`, including the encryption keys and identity state. Services are stopped before archiving; archive and executable checksums are checked before restore. Restores use fresh original paths and retain replaced directories, with root-only backups at `/var/lib/coremx-lab-checkpoints/whole-service` and `/var/lib/coremx-lab-checkpoints/whole-service-strict`. The second includes the corrected strict-TLS CA and accepted load state. The pinned executable/source inputs remain separate from private state. This is same-guest cold restore, not separate-host disaster recovery.
+
+Guest boot services are enabled while Proxmox VM host-start remains disabled. Reboot testing exposed cloud-init regenerating `/etc/hosts`: the original seed's `manage_etc_hosts: true` overrides a later cloud.cfg.d setting. The permanent fixture correction updates `/etc/cloud/templates/hosts.debian.tmpl`; the final reboot verifies the hostname resolves without a repair command. Strict Python TLS validation also exposed the generated CA's missing signing key-usage extension. The CA was reissued with the same private key and explicit CA/signing extensions; the leaf certificate was preserved and strict verification passes. Initial failures remain in the ignored campaign logs alongside successful reruns.
+
+The final recovery readback verifies passkey login, the original Inbox/Sent messages, both attachments, contact, calendar event and all 40 acknowledged smoke-load messages after cold restore and reboot. The load uses at most two SMTP sessions from the same peer and concurrent strict-TLS readiness checks: 40 accepted/reconciled messages, 20 successful health checks, zero errors, 4.184 seconds total, SMTP p95 0.242 seconds and health p95 0.006 seconds on this fixture. A prior four-session attempt exceeded the worker's two-session per-peer limit and was refused; a later attempt exposed the CA issue. These results establish a bounded smoke test, not capacity, sustained soak or arbitrary overload handling.
+
+The deployed EAS simulator additionally verifies authenticated Autodiscover, temporary/final policy acknowledgement, FolderSync, ItemOperations fetching the existing message body and actual HTTP 401 after credential revocation, through strict certificate-verified nginx/CentralFW/native handlers. Physical device policy enforcement, push, offline/reconnect and wipe remain separate acceptance gates.
+
+The same strict-TLS runner exercises the existing bounded MAPI implementation through actual HTTPS: Connect returns the expected mailbox identity, Logon succeeds, opening Inbox and reading its display-name property returns `Inbox`, Disconnect succeeds, and revoking the independently issued MAPI credential causes HTTP 401. Cookies and request sequencing cross the real proxy/gateway path. This proves only these implemented wire operations; it does not close the cached synchronization, notifications, property/directory/PIM gaps in [mapi.md](mapi.md), or establish Outlook account compatibility.
+
+The lab and restricted evidence are intentionally retained. Existing Windows VM 100's configuration checksum remains `33001d956dc29106883a3097aa4dc21eebc3b633f4ad3e572a352ac810c5cff5`. No production mail namespace, public DNS, external SMTP destination or foreign VM was modified.

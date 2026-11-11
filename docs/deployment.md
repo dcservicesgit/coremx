@@ -2,7 +2,7 @@
 
 ## Release status
 
-This checkout is suitable for further isolated staging validation. It is not approved here for production Outlook service. The [MAPI gaps](mapi.md) are implementation blockers, and deployed mail delivery, client compatibility, restore and capacity tests still need evidence. Native protocols remain disabled by default.
+This checkout is qualified for the documented synthetic staging scenarios. It is not approved here for production Outlook service. The [MAPI gaps](mapi.md) are implementation blockers; physical clients, migration, internet delivery and production capacity remain open. Native protocols remain disabled by default.
 
 ## Proxmox acceptance campaign — 11 November 2026
 
@@ -10,11 +10,15 @@ The initial CoreMX integration was committed as `c3336ae`. Subsequent isolated P
 
 The campaign passes 124 CoreMX tests locally/on Proxmox, 122 selected Central JavaScript regressions on Proxmox, 121 CentralFW Rust tests, two focused datastore durability tests and 29 Secrets UI-method regressions. Real datastore crash recovery, checkpoint/cold-copy restore and I/O-error rejection pass with synthetic records/blobs. Verified HTTPS readiness and actual guarded-browser password/PIN/MFA plus passkey enrollment/recovery acknowledgement/PRF unlock/logout/passkey-only mail authorization pass with an emulated authenticator. Startup module packaging, static asset concurrency and controller-casing integration defects were corrected.
 
-This remains staging qualification. Physical clients, actual mail-flow receipts/PIM workflows, complete service restore, VM reboot/load, migration and public delivery remain open; native Outlook implementation gaps remain release blockers.
+Actual deployed send/retry and inbound review/approval now pass, including SMTP capture receipts, body/attachment comparison and contacts/calendar readback. Cold backup/restore covers identity, keys/configuration and mail state on the same owned VM; passkey login and existing data readback pass after restore and reboot. A bounded two-session smoke load accepted/reconciled 40 messages with 20 successful strict-TLS health checks. These results do not establish separate-host disaster recovery, production capacity, soak duration or physical-client interoperability.
 
-## Latest Central integration — 11 November 2026
+Strict-TLS protocol simulators also pass EAS discovery/policy acknowledgement/FolderSync/message fetch/revocation and MAPI Connect/Logon/Inbox property read/Disconnect/revocation through the deployed proxy/gateway. These are bounded protocol checks, not real-client acceptance.
 
-Composed CoreMX `81b56f1` plus the working-tree changes in this update against GitHub-verified Central main `c464ee6c5b5e5c92419140e244958fc7de531771`. Central also has a local shared codec fix; neither repository's changes have been committed or pushed. The generated `composite_server/composition.json` records the dirty flags and executable checksum.
+Shared integration fixes are committed locally in Central `9acca48b46f9031c0b8604f59b4fe91032567172` and runtime `28611dfad672d909c6ac49f64ea7eb4373603fd6`; unrelated repository changes were preserved. The tested runtime executable was built from the isolated committed-base snapshot plus this exact source patch, rather than the adjacent dirty runtime release tree. Upstream publication/release packaging remains to be coordinated. Nothing has been pushed or publicly deployed.
+
+## Initial integration record — 11 November 2026 (superseded by campaign above)
+
+At this earlier checkpoint, CoreMX `81b56f1` plus then-uncommitted changes was composed against GitHub-verified Central main `c464ee6c5b5e5c92419140e244958fc7de531771` plus the codec fix. It was subsequently committed as `c3336ae`; the later durable-write and deployed findings above supersede its acceptance limits. The generated `composite_server/composition.json` records build-time dirty flags and executable checksum.
 
 - **121 CoreMX tests passed**, with no skips, against the composed ARM64 CentralFW executable. This includes a new real native-KV connector test for encrypted journal recovery, binary blobs, deduplication and checkpoint recovery.
 - **121 selected Central JavaScript regressions passed**, with no skips: encryption envelopes, keychain recovery, atomic operations, native connector, buffering, retry queues and node readiness.
@@ -37,7 +41,7 @@ The implemented webmail, encrypted mail storage, SMTP transports, contacts/calen
 | Required Exchange features | Define the estate's requirements for shared/delegated mailboxes, public folders, EWS integrations, out-of-office and compliance/retention. These are not currently implemented equivalents. |
 | Public mail delivery | Live inbound/outbound/provider acceptance; outbound DKIM signing via a relay or implementation; DMARC policy and automatic DSN/bounce handling; operational spam/malware controls. |
 | Migration and cutover | Build and rehearse import of the actual mailboxes, calendars, contacts, addresses and permissions; compare counts/content; plan coexistence, DNS changes and rollback. No Exchange migration acceptance is claimed. |
-| Production operation | Provision and verify the full HTTPS/passkey/guarded-worker path; restore the complete encrypted data/config/key set; measure load, memory, restart and recovery times; establish monitoring and the availability design. CoreMX still supports only one application writer per namespace. |
+| Production operation | Extend the verified lab HTTPS/passkey path and same-guest restore to separate-host disaster recovery, disk exhaustion and delivery interruption; measure representative capacity/soak and establish monitoring/availability. CoreMX still supports only one application writer per namespace. |
 
 An isolated pilot using webmail and controlled mail flow is the next practical milestone. Seamless Outlook desktop service and a complete Exchange cutover require substantial further implementation and acceptance; the local test counts do not establish either.
 

@@ -7,6 +7,15 @@ for config_file in config.json kv.json mx.json admin.json; do
 done
 export PATH=/opt/coremx-lab/node/bin:$PATH
 lab_root=/opt/coremx-lab
+# Keep the private TLS/RP hostname resolvable across cloud-init guest reboots.
+# The original seed explicitly enables hosts management, overriding cloud.cfg.d.
+# Update its Debian source template as well as the current generated hosts file.
+if ! grep -Fq '127.0.0.1 mail.coremx.test' /etc/cloud/templates/hosts.debian.tmpl; then
+    printf '127.0.0.1 mail.coremx.test\n' >> /etc/cloud/templates/hosts.debian.tmpl
+fi
+if ! getent hosts mail.coremx.test >/dev/null; then
+    printf '127.0.0.1 mail.coremx.test\n' >> /etc/hosts
+fi
 # Config files enforce their separate service groups; permit path traversal only.
 chmod 0711 /etc/coremx-lab
 [[ -f /home/coremxlab/incoming/application/composite_server/composition.json ]] || exit 1
@@ -44,7 +53,10 @@ write('mx.json',{'bind':'127.0.0.1:2525','hostname':'mail.coremx.test','workerSo
 write('admin.json',{'email':'admin@mail.coremx.test','password':secrets.token_urlsafe(32)})
 PY
 install -d -m 700 /etc/coremx-lab/tls
-openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj '/CN=CoreMX isolated lab CA' -keyout /etc/coremx-lab/tls/ca.key -out /etc/coremx-lab/tls/ca.pem
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj '/CN=CoreMX isolated lab CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -keyout /etc/coremx-lab/tls/ca.key -out /etc/coremx-lab/tls/ca.pem
 openssl req -newkey rsa:3072 -nodes -subj '/CN=mail.coremx.test' -keyout /etc/coremx-lab/tls/mail.key -out /etc/coremx-lab/tls/mail.csr
 printf '%s\n' 'subjectAltName=DNS:mail.coremx.test' 'extendedKeyUsage=serverAuth' > /etc/coremx-lab/tls/mail.ext
 openssl x509 -req -days 30 -in /etc/coremx-lab/tls/mail.csr -CA /etc/coremx-lab/tls/ca.pem -CAkey /etc/coremx-lab/tls/ca.key -CAcreateserial -extfile /etc/coremx-lab/tls/mail.ext -out /etc/coremx-lab/tls/mail.pem
@@ -66,6 +78,8 @@ NoNewPrivileges=true
 ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/coremxkv
+[Install]
+WantedBy=multi-user.target
 UNIT
 cat > /etc/systemd/system/coremx-lab.service <<'UNIT'
 [Unit]
@@ -88,6 +102,8 @@ NoNewPrivileges=true
 ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/coremx /run/coremx-lab
+[Install]
+WantedBy=multi-user.target
 UNIT
 cat > /etc/systemd/system/coremx-lab-mx.service <<'UNIT'
 [Unit]
@@ -107,6 +123,8 @@ NoNewPrivileges=true
 ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/run/coremx-lab
+[Install]
+WantedBy=multi-user.target
 UNIT
 cat > /etc/nginx/sites-available/coremx-lab <<'NGINX'
 server {
@@ -130,4 +148,5 @@ rm -f /etc/nginx/sites-enabled/default
 ln -sfn /etc/nginx/sites-available/coremx-lab /etc/nginx/sites-enabled/coremx-lab
 nginx -t
 systemctl daemon-reload
+systemctl enable coremx-lab-kv coremx-lab coremx-lab-mx nginx
 printf '%s\n' 'Lab services/configuration installed; bootstrap and acceptance still required'

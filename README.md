@@ -16,6 +16,8 @@ The optional Rust [native MX interface](docs/native-mx.md) follows CentralFW's w
 
 Use Node.js 24 and the updated Central checkout, including `applicationProfile`, HTTP worker support, the explicit encrypted `setDurable` API, byte encryption helpers, and the corresponding CentralFW binary. Central's `build.sh` accepts `CENTRAL_BUILD_TARGETS` and emits a capability manifest with the binary checksum. Rebuild the required target before composing. The default binary is Linux musl for the build host; set `CENTRALFW_BINARY` to select another packaged target.
 
+The qualified lab uses shared source fixes committed as Central `9acca48b` and datastore runtime `28611dfa`. Both are required for checked mail durability; see the [acceptance plan and evidence](docs/live-acceptance.md) before choosing release artifacts.
+
 ```sh
 export COREMX_WEBSOCKET_ENDPOINT=wss://mail.yourdomain.com/ws
 ./build_compositeserver.sh --no-install
