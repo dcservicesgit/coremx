@@ -1,7 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
-const central = require('./central');
-const { simpleParser } = central('node_modules/mailparser');
+const { simpleParser } = require('mailparser');
 const id = () => crypto.randomUUID();
 const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const quota = require('./quota');

@@ -1,5 +1,5 @@
 'use strict';
-const ICAL = require('./central')('node_modules/ical.js').default;
+const ICAL = require('ical.js');
 const { base64 } = require('./mime');
 const DAY = 86400000;
 function date(value) {

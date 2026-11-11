@@ -6,5 +6,11 @@
     "test:mx": "CARGO_TARGET_DIR=.cache/cargo-mx cargo build --locked --manifest-path coremx-mx/Cargo.toml && node --test test/mx.test.js test/mx-public.test.js test/inbound-policy.test.js",
     "compose": "bash build_compositeserver.sh --no-install",
     "test:browser": "node test/browser-webmail.cjs"
+  },
+  "dependencies": {
+    "mailparser": "3.9.26",
+    "ical.js": "2.2.1",
+    "sanitize-html": "2.17.7",
+    "fast-xml-parser": "5.11.1"
   }
 }

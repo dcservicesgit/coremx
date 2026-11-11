@@ -32,6 +32,8 @@ async function fixture(t) {
     }
     await fs.cp('build_compositeserver.sh', path.join(overlay, 'build_compositeserver.sh'));
     await fs.cp('scripts', path.join(overlay, 'scripts'), { recursive: true });
+    await write('coremx/package.json', JSON.stringify({ dependencies: {} }));
+    await write('central/server/package.json', JSON.stringify({ name: 'fixture', version: '1.0.0' }));
     await write('central/portal/package.json', '{"name":"fixture","version":"1.0.0"}');
     await write(
         'central/portal/package-lock.json',
@@ -142,4 +144,17 @@ test('composition packages native MX provenance and rejects mismatched artifacts
     await fs.appendFile(path.join(f.overlay, 'releases/coremx-mx-test'), '# changed\n');
     await assert.rejects(f.run({ COREMX_MX_BINARY: 'coremx-mx-test' }));
     assert.equal(await fs.readFile(path.join(output, 'marker'), 'utf8'), 'keep');
+});
+
+test('composition uses current Central endpoint defaults without replacing its guarded client', async (t) => {
+    const f = await fixture(t);
+    await f.write('central/portal/utils/centralEndpoints.js',
+        "export const DEFAULT_CENTRAL_ENDPOINTS = Object.freeze(['wss://central.test/sysapi']);");
+    await f.write('central/portal/plugins/dcsajaxv3.js', 'inherited guarded client');
+    await f.run({ COREMX_WEBSOCKET_ENDPOINT: 'wss://mail.example.test/ws' });
+    const portal = path.join(f.overlay, 'composite_portal');
+    assert.equal(await fs.readFile(path.join(portal, 'plugins/dcsajaxv3.js'), 'utf8'), 'inherited guarded client');
+    assert.match(await fs.readFile(path.join(portal, 'utils/centralEndpoints.js'), 'utf8'), /wss:\/\/mail.example.test\/ws/);
+    await assert.rejects(f.run());
+    await assert.rejects(f.run({ COREMX_WEBSOCKET_ENDPOINT: 'ws://mail.example.test/ws' }));
 });

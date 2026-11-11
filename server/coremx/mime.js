@@ -1,7 +1,7 @@
 'use strict';
 const central = require('./central');
 const MailComposer = central('node_modules/nodemailer/lib/mail-composer');
-const sanitize = central('node_modules/sanitize-html');
+const sanitize = require('sanitize-html');
 const { LIMIT } = require('./store');
 function base64(text, limit = LIMIT) {
     if (

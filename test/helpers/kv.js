@@ -7,7 +7,7 @@ const EncryptedKV = require('../../server/coremx/central')('modules/encryptedkv'
 // Only its transport is replaced with an in-memory server holding ciphertext.
 class TestKV extends EncryptedKV {
     constructor({ backend = new Map(), key } = {}) {
-        super({ gek: key || { key: crypto.randomBytes(32).toString('base64'), method: 'aes-256-gcm' } });
+        super({ connector: false, gek: key || { key: crypto.randomBytes(32).toString('base64'), method: 'aes-256-gcm' } });
         this.backend = backend;
     }
     _ensureWSClient() {}

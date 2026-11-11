@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const { ActiveSync, commands } = require('./activesync');
-const { XMLParser, XMLValidator } = require('./central')('node_modules/fast-xml-parser');
+const { XMLParser, XMLValidator } = require('fast-xml-parser');
 const { LIMIT } = require('./store');
 const protocol = require('./protocol');
 const xml = (s) =>

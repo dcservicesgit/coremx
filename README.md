@@ -17,13 +17,14 @@ The optional Rust [native MX interface](docs/native-mx.md) follows CentralFW's w
 Use Node.js 24 and the updated Central checkout, including `applicationProfile`, HTTP worker support, byte encryption helpers, and the corresponding CentralFW binary. Central's `build.sh` accepts `CENTRAL_BUILD_TARGETS` and emits a capability manifest with the binary checksum. Rebuild the required target before composing. The default binary is Linux musl for the build host; set `CENTRALFW_BINARY` to select another packaged target.
 
 ```sh
+export COREMX_WEBSOCKET_ENDPOINT=wss://mail.yourdomain.com/ws
 ./build_compositeserver.sh --no-install
 npm ci --prefix composite_server
 npm ci --prefix composite_portal
 npm run generate --prefix composite_portal
 ```
 
-Without `--no-install`, the composer also installs portal dependencies. `CENTRAL_DIR` defaults to `../central`. `COREMX_WEBSOCKET_ENDPOINT` optionally overrides the browser endpoint; otherwise it uses same-origin `/ws`. Generated directories are disposable and excluded from Git. The build records source revisions, dirty flags and the CentralFW binary checksum in `composite_server/composition.json`.
+Without `--no-install`, the composer also installs portal dependencies. `CENTRAL_DIR` defaults to `../central`. `COREMX_WEBSOCKET_ENDPOINT` is required with current Central: set it to your public mail hostname and `/ws`. The composer provisions the same endpoint into Central’s guarded browser client and build defaults. Older Central checkouts retain the same-origin `/ws` fallback. Generated directories are disposable and excluded from Git. The build records source revisions, dirty flags and the CentralFW binary checksum in `composite_server/composition.json`.
 
 ## Configure
 
@@ -33,13 +34,14 @@ Use [deploy/coremx.service](deploy/coremx.service) as the service template. Prov
 
 Choose the [native MX configuration](docs/native-mx.md), or merge the supplied Postfix main/master fragments for the legacy path. Configure Rspamd, domain DKIM keys, SMTP hostname certificates, MX/A/AAAA/PTR and SPF/DKIM/DMARC DNS records. The existing upstream gateway terminates web TLS and forwards all web traffic to CentralFW. Certificate sync/issuance is not implemented here.
 
-The underlay supplies the `ical.js` and `sanitize-html` dependencies as well as Central's existing mail libraries. CoreMX imports Central's encryption helpers directly.
+CoreMX declares its own MIME, calendar, HTML sanitization and XML dependencies. Composition merges these into Central’s server manifest and resolves the composed lockfile. CoreMX imports Central's encryption helpers directly.
 
 Bootstrap users and passkeys using Central's existing workflow. Sign in with a passkey, open `/coremx`, add mail domains and mailboxes, and issue separately revocable device passwords. No production services are installed or started by the composition script.
 
 ## Test
 
 ```sh
+npm ci
 npm test
 ```
 

@@ -82,8 +82,18 @@ if [[ -f "$ROOT_DIR/releases/$COREMX_MX_BINARY" ]]; then
 fi
 [[ -f "$CENTRAL_DIR/server/modules/applicationProfile.js" ]] || fail "Central application profiles are required"
 [[ -f "$CENTRAL_DIR/server/modules/httpWorker.js" ]] || fail "Central HTTP workers are required"
+# Validate the guarded-client endpoint before replacing either generated tree.
+if [[ -f "$CENTRAL_DIR/portal/utils/centralEndpoints.js" ]]; then
+    node - "$COREMX_WEBSOCKET_ENDPOINT" <<'NODE'
+const endpoint = process.argv[2];
+if (!endpoint) throw new Error('Current Central browser guard requires COREMX_WEBSOCKET_ENDPOINT=wss://your-mail-host/ws');
+const url = new URL(endpoint);
+if (url.protocol !== 'wss:' || url.username || url.password || url.search || url.hash)
+    throw new Error('CoreMX websocket endpoint must be an absolute WSS URL without credentials, query or fragment');
+NODE
+fi
 for source in "$CENTRAL_DIR/portal" "$CENTRAL_DIR/server" "$ROOT_DIR/portal" "$ROOT_DIR/server"; do
-    [[ -z "$(find "$source" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -type l -print -quit)" ]] || fail "symlink found in source: $source"
+    [[ -z "$(find "$source" -path '*/node_modules' -prune -o -path '*/.git' -prune -o -name dist -prune -o -type l -print -quit)" ]] || fail "symlink found in source: $source"
 done
 
 ROOT_REAL="$(realpath "$ROOT_DIR")"
@@ -137,6 +147,7 @@ PORTAL_EXCLUDES=(
     --exclude='/README.md'
     --exclude='/components/E2EEUnlock_Original.vue'
     --exclude='/pages/__old_cloudops/'
+    --exclude='/public/_guard/'
     --exclude='/public/build.html'
     --exclude='/public/build.json'
     --exclude='/pnpm-lock.yaml'
@@ -212,21 +223,37 @@ for (const filename of [packageFilename, lockFilename]) {
     fs.writeFileSync(filename, `${JSON.stringify(manifest, null, 2)}\n`)
 }
 
-let socketPlugin = fs.readFileSync(socketPluginFilename, 'utf8')
-const endpointBlock = /  const WEBSOCKET_ENDPOINTS = \[[\s\S]*?\n  \];/
-const endpointMatches = socketPlugin.match(new RegExp(endpointBlock.source, 'g')) || []
-if (endpointMatches.length !== 1) {
-    throw new Error(`expected one WEBSOCKET_ENDPOINTS block in ${socketPluginFilename}`)
+const endpointsFilename = require('node:path').join(require('node:path').dirname(socketPluginFilename), '../utils/centralEndpoints.js');
+if (fs.existsSync(endpointsFilename)) {
+    if (!websocketEndpoint) throw new Error('Current Central browser guard requires COREMX_WEBSOCKET_ENDPOINT=wss://your-mail-host/ws');
+    const endpointsSource = fs.readFileSync(endpointsFilename, 'utf8');
+    const defaults = /export const DEFAULT_CENTRAL_ENDPOINTS = Object\.freeze\(\[[\s\S]*?\]\);/;
+    if (!defaults.test(endpointsSource)) throw new Error('Unrecognized Central endpoint defaults');
+    fs.writeFileSync(endpointsFilename, endpointsSource.replace(defaults,
+        `export const DEFAULT_CENTRAL_ENDPOINTS = Object.freeze([${JSON.stringify(websocketEndpoint)}]);`));
+} else {
+    let socketPlugin = fs.readFileSync(socketPluginFilename, 'utf8');
+    const endpointBlock = /  const WEBSOCKET_ENDPOINTS = \[[\s\S]*?\n  \];/;
+    const endpointMatches = socketPlugin.match(new RegExp(endpointBlock.source, 'g')) || [];
+    if (endpointMatches.length !== 1) throw new Error(`expected one WEBSOCKET_ENDPOINTS block in ${socketPluginFilename}`);
+    socketPlugin = socketPlugin.replace(endpointBlock,
+        `  const WEBSOCKET_ENDPOINTS = [\n    ${websocketEndpoint ? JSON.stringify(websocketEndpoint) : "((window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws')"},\n  ];`);
+    fs.writeFileSync(socketPluginFilename, socketPlugin);
 }
-socketPlugin = socketPlugin.replace(
-    endpointBlock,
-    `  const WEBSOCKET_ENDPOINTS = [\n    ${websocketEndpoint ? JSON.stringify(websocketEndpoint) : "((window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws')"},\n  ];`
-)
-fs.writeFileSync(socketPluginFilename, socketPlugin)
 NODE
 
 printf 'Composing server from %s with CoreMX overrides...\n' "$CENTRAL_DIR/server"
 compose_tree "$CENTRAL_DIR/server" "$ROOT_DIR/server" "$SERVER_OUTPUT" "${SERVER_EXCLUDES[@]}"
+
+# Mail dependencies belong to the overlay; Central no longer supplies all of them.
+node - "$ROOT_DIR/package.json" "$SERVER_OUTPUT/package.json" <<'NODE'
+const fs = require('node:fs');
+const [overlay, target] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(target));
+manifest.dependencies = { ...manifest.dependencies, ...JSON.parse(fs.readFileSync(overlay)).dependencies };
+fs.writeFileSync(target, JSON.stringify(manifest, null, 2) + '\n');
+NODE
+npm install --prefix "$SERVER_OUTPUT" --package-lock-only --ignore-scripts --no-audit --no-fund
 
 # Runtime selection is inherited from Central's applicationProfile hook.
 [[ -f "$SERVER_OUTPUT/modules/applicationProfile.js" ]] || fail "Central application profiles are required"

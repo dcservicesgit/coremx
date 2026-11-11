@@ -4,6 +4,35 @@
 
 This checkout is suitable for further isolated staging validation. It is not approved here for production Outlook service. The [MAPI gaps](mapi.md) are implementation blockers, and deployed mail delivery, client compatibility, restore and capacity tests still need evidence. Native protocols remain disabled by default.
 
+## Latest Central integration — 11 November 2026
+
+Composed CoreMX `81b56f1` plus the working-tree changes in this update against GitHub-verified Central main `c464ee6c5b5e5c92419140e244958fc7de531771`. Central also has a local shared codec fix; neither repository's changes have been committed or pushed. The generated `composite_server/composition.json` records the dirty flags and executable checksum.
+
+- **121 CoreMX tests passed**, with no skips, against the composed ARM64 CentralFW executable. This includes a new real native-KV connector test for encrypted journal recovery, binary blobs, deduplication and checkpoint recovery.
+- **121 selected Central JavaScript regressions passed**, with no skips: encryption envelopes, keychain recovery, atomic operations, native connector, buffering, retry queues and node readiness.
+- **119 CentralFW Rust tests passed** (23 library and 96 binary tests), including a regression for encrypted JSON field order. The ARM64 Linux musl release was rebuilt and its checksum manifest updated. Other Central platform binaries were not rebuilt.
+- The locked CoreMX native SMTP worker builds successfully. Webmail browser acceptance and production static portal generation pass. Inherited large client chunks remain a build warning.
+- CoreMX now owns and locks its MIME/calendar/XML/sanitization dependencies instead of relying on undeclared packages in Central. The current guarded browser client is inherited, with an explicit `COREMX_WEBSOCKET_ENDPOINT` provisioned into its defaults. Generated guard assets from the Central checkout are excluded and regenerated for CoreMX.
+
+The real connector test exposed a restart failure: native JSON serialization sorted object fields while the application hashes the original serialized journal/checkpoint/catalog records. CentralFW now enables `serde_json` field-order preservation, keeping the existing CoreMX storage format and integrity checks intact. Deploy the fixed source and matching binary together; the previous binary must not be reused for this integration.
+
+Verification used `wss://mail.example.test/ws` as a build-only test hostname. Recompose with the intended public hostname before deployment. Browser acceptance exercises the real Vue page and encrypted MailStore APIs; it does not validate the complete deployed guarded login/worker/proxy path. No production service was started and no internet mail was sent.
+
+### Path to replacing an Exchange server
+
+The implemented webmail, encrypted mail storage, SMTP transports, contacts/calendar, administration and experimental ActiveSync provide a staging foundation. A whole-server replacement still has these release gates:
+
+| Gate | Remaining work / evidence |
+| --- | --- |
+| Outlook desktop | MAPI FastTransfer/incremental sync, notifications, richer property/folder/directory operations, calendar/contact/task mappings and real Outlook profile/offline/reconnect acceptance. See [MAPI](mapi.md). |
+| Mobile clients | Physical-device acceptance for the intended Apple, Android and Outlook clients: setup, policy, push, invitations, attachments, offline edits and account wipe. ActiveSync remains disabled by default. |
+| Required Exchange features | Define the estate's requirements for shared/delegated mailboxes, public folders, EWS integrations, out-of-office and compliance/retention. These are not currently implemented equivalents. |
+| Public mail delivery | Live inbound/outbound/provider acceptance; outbound DKIM signing via a relay or implementation; DMARC policy and automatic DSN/bounce handling; operational spam/malware controls. |
+| Migration and cutover | Build and rehearse import of the actual mailboxes, calendars, contacts, addresses and permissions; compare counts/content; plan coexistence, DNS changes and rollback. No Exchange migration acceptance is claimed. |
+| Production operation | Provision and verify the full HTTPS/passkey/guarded-worker path; restore the complete encrypted data/config/key set; measure load, memory, restart and recovery times; establish monitoring and the availability design. CoreMX still supports only one application writer per namespace. |
+
+An isolated pilot using webmail and controlled mail flow is the next practical milestone. Seamless Outlook desktop service and a complete Exchange cutover require substantial further implementation and acceptance; the local test counts do not establish either.
+
 ## Local verification — 18 September 2026
 
 - CoreMX: 87 automated tests passed, including CentralFW/LMTP integration, transaction failure recovery, quota/address races, device revocation, outbox recovery and MAPI wire tests.
