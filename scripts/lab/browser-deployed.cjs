@@ -129,6 +129,8 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
                     await require('./mailflow-deployed.cjs').load(page, evidence);
                 if (process.argv.includes('--protocol'))
                     await require('./protocol-deployed.cjs')(page, evidence);
+                if (process.argv.includes('--domains'))
+                    await require('./domains-deployed.cjs')(page, evidence);
             }
 
         }

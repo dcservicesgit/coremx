@@ -56,7 +56,7 @@ module.exports = async (page, evidence) => {
     }, marker);
 
     // The SMTP peer fsyncs message + receipt before acknowledging DATA. Check actual MIME delivery.
-    const capture = JSON.parse(await ssh(`python3 -c 'import json,pathlib; p=pathlib.Path("/var/lib/coremx-lab-capture"); print(json.dumps([{**json.loads(l),"mime":(p/(json.loads(l)["id"]+".eml")).read_text()} for l in (p/"receipts.jsonl").read_text().splitlines()]))'`));
+    const capture = JSON.parse(await ssh(`python3 -c 'import json,pathlib; print(json.dumps([{**json.loads(l),"mime":(p/(json.loads(l)["id"]+".eml")).read_text()} for p in [pathlib.Path("/var/lib/coremx-lab-capture"),pathlib.Path("/var/lib/coremx-lab-domain-peer")] if (p/"receipts.jsonl").exists() for l in (p/"receipts.jsonl").read_text().splitlines()]))'`));
     const received = [];
     for (const receipt of capture) {
         const parsed = await simpleParser(receipt.mime);
@@ -70,7 +70,18 @@ module.exports = async (page, evidence) => {
     }
     assert.equal(received.length, 1, 'Exactly one SMTP receipt for retried submission');
     // Submit a separate MIME message to the actual inbound worker, then review/approve through HTTPS.
-    await ssh(`python3 -c 'import smtplib; from email.message import EmailMessage; m=EmailMessage(); m["From"]="sender@inbound.coremx.test"; m["To"]="admin@mail.coremx.test"; m["Subject"]="inbound-${marker}"; m.set_content("Synthetic inbound body ${marker}"); m.add_attachment(b"Synthetic inbound attachment ${marker}",maintype="application",subtype="octet-stream",filename="inbound.txt"); s=smtplib.SMTP("127.0.0.1",2525,timeout=30); s.send_message(m); s.quit()'`);
+    await ssh(`python3 - <<'PY'
+import smtplib,socket,ssl
+from email.message import EmailMessage
+try:socket.gethostbyname('mx.alpha.coremx.test');host,port='mx.alpha.coremx.test',25
+except socket.gaierror:host,port='127.0.0.1',2525
+m=EmailMessage();m['From']='sender@inbound.coremx.test';m['To']='admin@mail.coremx.test';m['Subject']='inbound-${marker}'
+m.set_content('Synthetic inbound body ${marker}');m.add_attachment(b'Synthetic inbound attachment ${marker}',maintype='application',subtype='octet-stream',filename='inbound.txt')
+with smtplib.SMTP(host,port,timeout=30) as client:
+ client.ehlo()
+ if client.has_extn('starttls'):client.starttls(context=ssl.create_default_context(cafile='/home/coremxlab/incoming/lab-ca.pem'));client.ehlo()
+ client.send_message(m)
+PY`);
     const inbound = await page.evaluate(async ({ marker, mailbox }) => {
         const app = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$nuxt;
         const mail = async (handle, data = {}) => {
@@ -147,13 +158,18 @@ module.exports.load = async (page, evidence) => {
     const prior = JSON.parse(await fs.readFile(path.join(evidence, 'deployed-mailflow.json'), 'utf8'));
     const marker = 'coremx-load-' + Date.now();
     const measured = JSON.parse(await ssh(`python3 - <<'PY'
-import concurrent.futures,json,smtplib,ssl,time,urllib.request
+import concurrent.futures,json,smtplib,socket,ssl,time,urllib.request
 from email.message import EmailMessage
 assert __import__('socket').gethostname()=='coremx-lab'
 context=ssl.create_default_context(cafile='/home/coremxlab/incoming/lab-ca.pem')
+try:socket.gethostbyname('mx.alpha.coremx.test');host,port='mx.alpha.coremx.test',25
+except socket.gaierror:host,port='127.0.0.1',2525
 def submit(i):
  start=time.monotonic();m=EmailMessage();m['From']='sender@load.coremx.test';m['To']='admin@mail.coremx.test';m['Subject']='${marker}-'+str(i);m.set_content('Synthetic bounded load message '+str(i))
- with smtplib.SMTP('127.0.0.1',2525,timeout=30) as client:client.send_message(m)
+ with smtplib.SMTP(host,port,timeout=30) as client:
+  client.ehlo()
+  if client.has_extn('starttls'):client.starttls(context=context);client.ehlo()
+  client.send_message(m)
  return time.monotonic()-start
 def health():
  values=[]

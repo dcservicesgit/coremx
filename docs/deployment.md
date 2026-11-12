@@ -14,6 +14,8 @@ Actual deployed send/retry and inbound review/approval now pass, including SMTP 
 
 Strict-TLS protocol simulators also pass EAS discovery/policy acknowledgement/FolderSync/message fetch/revocation and MAPI Connect/Logon/Inbox property read/Disconnect/revocation through the deployed proxy/gateway. These are bounded protocol checks, not real-client acceptance.
 
+The 12 November private-domain campaign adds actual DNS MX/SRV/A/PTR/TXT, direct STARTTLS delivery/fallback, negative MX/certificate routes, SPF/DKIM verification, tamper rejection and DNS-hostname Autodiscover. It needs no production domain; see [the lab setup and limits](live-acceptance.md#private-domain-simulation--12-november-2026). All endpoints remain confined to the owned VM.
+
 Shared integration fixes are committed locally in Central `9acca48b46f9031c0b8604f59b4fe91032567172` and runtime `28611dfad672d909c6ac49f64ea7eb4373603fd6`; unrelated repository changes were preserved. The tested runtime executable was built from the isolated committed-base snapshot plus this exact source patch, rather than the adjacent dirty runtime release tree. Upstream publication/release packaging remains to be coordinated. Nothing has been pushed or publicly deployed.
 
 ## Initial integration record — 11 November 2026 (superseded by campaign above)

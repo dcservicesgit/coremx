@@ -18,6 +18,8 @@ The qualified lab follow-up is committed as `7edee7b`. Shared fixes are now comm
 
 Unknown estate inputs: required desktop/mobile clients, public mail domain/hostname, Exchange topology, mailbox/storage scale, shared mailboxes/delegation, public folders and EWS dependencies. Webmail-first pilot scope is provisional until confirmed. No date or whole-Exchange parity claim is justified yet.
 
+Production domain details are not needed for isolated simulation. The private-domain campaign below exercises real DNS records and SMTP/TLS routing using synthetic names; public provider acceptance and exact client/estate requirements remain separate gates.
+
 ## Lab ownership
 
 The dedicated node is `root@192.168.11.101`, pinned SSH host identity, hostname `testserver`. CoreMX owns only VM **991101**, `coremx-lab-20261111`, tag `coremx-lab`, and `/root/central-lab/coremx-20261111`. Provisioning refuses an occupied VMID, validates existing ownership, checks capacity and records VM 100's configuration checksum before/after. The guest has four vCPUs, 6 GiB memory, a 40 GiB thin disk and no automatic host-boot start.
@@ -43,7 +45,7 @@ python3 scripts/lab/proxmox.py finish
 | Local Central integration | Passed | `c3336ae`; detailed counts and limitations in deployment.md. |
 | Shared fix release provenance | Committed locally / pinned lab artifacts | Central `9acca48b`, runtime `28611dfa`; selected patches, source hashes, equivalent integration revisions and x86_64 binary hashes in the campaign manifest. Publication/release packaging remains open. |
 | Proxmox provisioning | Passed | VM 991101 booted; cloud-init reports no errors; SSH identity pinned through the guest agent; firewall verified; Windows VM configuration unchanged. |
-| Deployed browser/mail | Partial, core synthetic path passed | HTTPS, password/PIN/MFA, emulated passkey/recovery/PRF/logout, SMTP receipts, deduplicated send, inbound review/approval, attachments and contacts/calendar pass. EAS policy/fetch/revocation and MAPI session/Inbox property/revocation pass via simulators. Cross-user/invitation and broader client scenarios remain open. |
+| Deployed browser/mail | Partial, core synthetic path passed | HTTPS, emulated passkey, SMTP receipts, PIM, EAS policy/fetch/revocation and MAPI session/property checks pass. Private DNS/MX/SRV, direct STARTTLS/fallback, SPF/DKIM and tamper checks also pass. Cross-user/invitation and broader client scenarios remain open. |
 | Failure/restore/load | Partial, cold restore/reboot and smoke load passed | Real datastore crash/I/O-error rejection; full identity/configuration/key/mail cold restore on the same guest; reboot/login/data readback; 40-message bounded load with reconciliation. Separate-host restore, delivery interruption, disk exhaustion, representative capacity and sustained soak remain open. |
 | Outlook/mobile | Blocked by implementation and acceptance gaps | See mapi.md/conformance.md; physical mobile devices require operator participation. |
 | Migration/public pilot | Awaiting estate inputs and prior gates | No production DNS/service change performed. |
@@ -101,3 +103,39 @@ The deployed EAS simulator additionally verifies authenticated Autodiscover, tem
 The same strict-TLS runner exercises the existing bounded MAPI implementation through actual HTTPS: Connect returns the expected mailbox identity, Logon succeeds, opening Inbox and reading its display-name property returns `Inbox`, Disconnect succeeds, and revoking the independently issued MAPI credential causes HTTP 401. Cookies and request sequencing cross the real proxy/gateway path. This proves only these implemented wire operations; it does not close the cached synchronization, notifications, property/directory/PIM gaps in [mapi.md](mapi.md), or establish Outlook account compatibility.
 
 The lab and restricted evidence are intentionally retained. Existing Windows VM 100's configuration checksum remains `33001d956dc29106883a3097aa4dc21eebc3b633f4ad3e572a352ac810c5cff5`. No production mail namespace, public DNS, external SMTP destination or foreign VM was modified.
+
+### Private-domain simulation — 12 November 2026
+
+The owned VM now runs private DNS and independent SMTP endpoints. These are real DNS/SMTP/TLS services confined to loopback, not hosts-file substitutions or mocked mail results. They simulate mail-domain deployment without registering a public domain or changing the surrounding network's DNS.
+
+| Name / role | Private records and endpoint |
+| --- | --- |
+| `alpha.coremx.test` / CoreMX mailbox domain | MX → `mx.alpha.coremx.test`, A → `127.0.0.1`; port 25 forwards to the existing native listener on 2525. A real `admin@alpha.coremx.test` mailbox belongs to the synthetic passkey user. |
+| `beta.coremx.test` / independent SMTP peer | MX priority 10 → `offline.beta.coremx.test` (`127.0.0.4`, logs an attempt and returns 421); priority 20 → `mx.beta.coremx.test` (`127.0.0.3`, port 25, certificate-verified STARTTLS and durable receipts). |
+| Discovery | `_autodiscover._tcp.alpha.coremx.test` SRV → `mail.coremx.test:443`; `autodiscover.alpha.coremx.test` has its own DNS address and is included in the lab web certificate. Authenticated HTTPS discovery returns EAS or mailbox-specific MAPI endpoints using separate protocol credentials. |
+| Authentication records | SPF, a private synthetic DKIM selector/key and DMARC TXT records. DMARC publication/lookup is checked; DMARC policy enforcement/reporting is not implemented. |
+| Negative fixtures | Null MX, NXDOMAIN, implicit MX and an MX whose hostname does not match the peer certificate. |
+
+`dnsmasq-base` provides the DNS executable without installing its distribution service. The owned `coremx-lab-dns` unit listens on `127.0.0.2:53`, accepts UDP/TCP, has no upstream DNS and serves only locally known records. A readable systemd-resolved drop-in routes `coremx.test`/loopback reverse lookups there; other system DNS routing is preserved. Native MX uses this resolver explicitly. Public SMTP egress restrictions remain in place and no DNS/SMTP lab listener is exposed to the LAN.
+
+`install-domain-lab.sh` validates guest ownership, preserves the earlier MX configuration/web certificate, creates private TLS certificates and switches only this guest to direct MX delivery with TLS required. The web key/SPKI is preserved. Beta's signing private key stays in restricted ignored workstation state; only its public DNS record is uploaded. Prepare and run the fixture using the existing pinned SSH configuration:
+
+```sh
+node scripts/lab/prepare-domain-keys.cjs
+ssh -F .cache/live-acceptance/ssh_config coremx-lab 'sudo -n apt-get install -y --no-install-recommends dnsmasq-base && mkdir -p incoming/domain-lab'
+scp -F .cache/live-acceptance/ssh_config scripts/lab/install-domain-lab.sh scripts/lab/smtp-capture.py coremx-lab:incoming/
+scp -F .cache/live-acceptance/ssh_config .cache/live-acceptance/domain-lab/dkim-public.txt coremx-lab:incoming/domain-lab/
+ssh -F .cache/live-acceptance/ssh_config coremx-lab 'sudo -n bash /home/coremxlab/incoming/install-domain-lab.sh'
+# With the private browser SOCKS tunnel active:
+node scripts/lab/browser-deployed.cjs --login --passkey --domains
+```
+
+The deployed domain campaign passes actual DNS MX/A/PTR/TXT/SRV lookups, direct and implicit-MX delivery, first-priority 421/fallback, exactly one receipt for a repeated submission ID, null-MX 556, NXDOMAIN 550, certificate-mismatch deferral and no DATA received for the failed routes. Incoming mail requires STARTTLS (plaintext MAIL returns 530), passes SPF and DKIM, is reviewed and approved into Inbox. After saving that sender rule, a body-tampered signature with a forged `Authentication-Results: ... pass` header and failing SPF remains held and absent from Inbox. EAS and MAPI HTTPS Autodiscover through the new DNS hostname and its matching certificate succeed; both temporary device credentials are revoked afterward. Failed/deferred synthetic outbox entries are cancelled after their observed results, rather than left retrying.
+
+The earlier attachment/contact/calendar and 40-message smoke-load campaigns also pass in this DNS/STARTTLS configuration. Switching back with the guarded `disable-domain-lab.sh`, verifying the earlier relay service, and re-enabling domain simulation has been exercised; stored mail and identity are retained. The initial private-resolver installation failure was an unreadable drop-in caused by restrictive file creation permissions; the permanent installer sets that public DNS configuration to mode 0644, and its successful rerun is retained separately.
+
+The first reboot after rollback exposed another fixture error: Python's backup copy preserved mode but not group ownership, and restoring it made the live MX configuration root-only. The corrected installer and rollback explicitly assign `root:coremx`/0640, verify readability as the service user and wait for an active native service plus HTTPS readiness. The original failed boot is retained as evidence; a subsequent successful rollback/re-enable cycle precedes the final reboot rerun.
+
+Domain configuration remains on the guest; the source commit and report hashes are recorded in the ignored campaign manifest. `verify-domain-boot.py` checks a changed boot ID, system resolution of the beta MX, active DNS/SMTP services and verified HTTPS readiness without repairing anything, before mail/protocol acceptance is rerun. The services represent independent endpoints on one VM; this does not establish separate-host availability, internet reputation/delivery or real Outlook/mobile interoperability. DNS setup cannot supply the missing MAPI, delegation, migration or other Exchange features.
+
+The corrected reboot passes with 90.26 seconds of readiness observation. The post-boot guarded browser then verifies the existing messages/attachments/contact/event and all 40 acknowledged load records, reruns the EAS/MAPI protocol subsets, and passes the complete domain/DNS/TLS/signature campaign including both discovery schemas. Public report files are `deployed-domains.json`, `domain-dns-reboot.json` and `deployed-recovery-readback.json` under ignored `.cache/live-acceptance/`; private credentials and keys are separate and never included in those reports.

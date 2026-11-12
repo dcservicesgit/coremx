@@ -39,7 +39,8 @@ for component in ['central', 'runtime']:
     if revision_file.exists():
         manifest[component + '_integration_revision'] = revision_file.read_text().strip()
 reports = ['deployed-mailflow.json', 'deployed-bounded-load.json', 'deployed-protocol.json',
-    'deployed-mapi.json', 'deployed-recovery-readback.json', 'reboot-template-readiness.json']
+    'deployed-mapi.json', 'deployed-recovery-readback.json', 'reboot-template-readiness.json',
+    'deployed-domains.json', 'domain-dns-reboot.json']
 manifest['acceptance_report_sha256'] = {name: digest(RELEASE.parent / name)
     for name in reports if (RELEASE.parent / name).exists()}
 RELEASE.mkdir(parents=True, exist_ok=True)
