@@ -10,7 +10,7 @@ const { certificates } = require('./mx-public');
 const S3 = require('../../server/coremx/central')('modules/s3');
 const image = 'rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff';
 
-module.exports = async function fixture(t, { live = process.env.RUN_COREMX_S3_LIVE === '1' } = {}) {
+module.exports = async function fixture(t, { live = process.env.RUN_COREMX_S3_LIVE === '1', plaintext = process.env.COREMX_S3_TEST_HTTP === '1' } = {}) {
     const cert = await certificates(t);
     const access = 'coremx' + crypto.randomBytes(10).toString('hex'), secret = crypto.randomBytes(24).toString('hex');
     const objects = new Map(), requests = [], faults = {};
@@ -44,7 +44,8 @@ module.exports = async function fixture(t, { live = process.env.RUN_COREMX_S3_LI
         const expected = hmac(key, ['AWS4-HMAC-SHA256', req.headers['x-amz-date'], match[2], crypto.createHash('sha256').update(canonical).digest('hex')].join('\n'), 'hex');
         return match[4] === expected;
     }
-    const proxy = https.createServer({ cert: await fs.readFile(cert.certificate), key: await fs.readFile(cert.privateKey) }, async (req, res) => {
+    const transport = plaintext ? http : https;
+    const proxy = transport.createServer(plaintext ? {} : { cert: await fs.readFile(cert.certificate), key: await fs.readFile(cert.privateKey) }, async (req, res) => {
         try {
             const parts = []; for await (const part of req) parts.push(part);
             const body = Buffer.concat(parts);
@@ -77,15 +78,15 @@ module.exports = async function fixture(t, { live = process.env.RUN_COREMX_S3_LI
     });
     proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
     t.after(() => { proxy.closeAllConnections(); proxy.close(); });
-    const endpoint = 'https://127.0.0.1:' + proxy.address().port;
+    const endpoint = (plaintext ? 'http' : 'https') + '://127.0.0.1:' + proxy.address().port;
     const key = { key: crypto.randomBytes(32).toString('base64'), method: 'aes-256-gcm' };
     const credentialsFile = path.join(cert.dir, 'credentials.json'), encryptionKeyFile = path.join(cert.dir, 'blob-key.json');
     await fs.writeFile(credentialsFile, JSON.stringify({ accessKeyId: access, secretAccessKey: secret }), { mode: 0o600 });
     await fs.writeFile(encryptionKeyFile, JSON.stringify(key), { mode: 0o600 });
-    const agent = new https.Agent({ ca: await fs.readFile(cert.ca) });
+    const agent = plaintext ? new http.Agent() : new https.Agent({ ca: await fs.readFile(cert.ca) });
     t.after(() => agent.destroy());
-    const client = new S3({ region: 'us-east-1', host: new URL(endpoint).host, endpoint, id: access, key: secret, agent });
-    const config = { type: 's3', endpoint, region: 'us-east-1', bucket: 'coremx-test', prefix: 'acceptance/mail/', caFile: cert.ca,
+    const client = new S3({ region: 'us-east-1', host: new URL(endpoint).host, endpoint, id: access, key: secret, agent, allowHttpLoopback: plaintext });
+    const config = { type: 's3', endpoint, allowHttpLoopback: plaintext, region: 'us-east-1', bucket: 'coremx-test', prefix: 'acceptance/mail/', caFile: plaintext ? undefined : cert.ca,
         credentialsFile, encryptionKeyFile, timeoutMs: 5000 };
     let ready = false;
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -93,7 +94,7 @@ module.exports = async function fixture(t, { live = process.env.RUN_COREMX_S3_LI
         catch { await new Promise(resolve => setTimeout(resolve, 200)); }
     }
     if (!ready) throw new Error('Disposable S3 fixture did not start');
-    return { config, key, client, faults, requests, cert, live, container, image,
+    return { config, key, client, faults, requests, cert, live, plaintext, container, image,
         restart() {
             if (!live) throw new Error('A process restart requires the real backend');
             execFileSync('docker', ['restart', container], { stdio: 'ignore' });

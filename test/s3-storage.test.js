@@ -132,9 +132,16 @@ test('encrypted S3 blobs, mixed recovery, failures and cleanup', { timeout: 1800
         await assert.rejects(open(), /does not match/);
         await fs.writeFile(f.config.encryptionKeyFile, previous);
         await open();
-        const untrusted = await createBlobStorage({ ...f.config, caFile: undefined });
-        await assert.rejects(untrusted.get(blob, await kv.get(manifestKey(blob)))); untrusted.close();
-        await assert.rejects(createBlobStorage({ ...f.config, endpoint: 'http://127.0.0.1:9000' }), /HTTPS/);
+        if (!f.plaintext) {
+            const untrusted = await createBlobStorage({ ...f.config, caFile: undefined });
+            await assert.rejects(untrusted.get(blob, await kv.get(manifestKey(blob)))); untrusted.close();
+        }
+        await assert.rejects(createBlobStorage({ ...f.config, endpoint: 'http://127.0.0.1:9000', allowHttpLoopback: false }), /HTTPS/);
+        await assert.rejects(createBlobStorage({ ...f.config, endpoint: 'http://192.168.11.198:9000', allowHttpLoopback: true }), /HTTPS/);
+        if (f.plaintext) {
+            const local = await createBlobStorage({ ...f.config, endpoint: f.config.endpoint.replace('127.0.0.1', 'localhost') });
+            try { await local.verify(); } finally { local.close(); }
+        }
         await assert.rejects(createBlobStorage({ ...f.config, prefix: '../' }), /dedicated prefix/);
     });
     await t.test('key rotation retains reads using previous keys', async () => {

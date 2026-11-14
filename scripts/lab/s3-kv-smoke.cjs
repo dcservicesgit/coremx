@@ -28,13 +28,14 @@ module.exports = async fixture => {
             tunnel.stderr.on('data', bytes => { text += bytes; const match = /Allocated port (\d+)/.exec(text);
                 if (match) { clearTimeout(timer); resolve(Number(match[1])); } });
         });
-        const config = { ...fixture.config, endpoint: 'https://127.0.0.1:' + port, prefix: 'acceptance/' + name + '/',
-            caFile: guestDirectory + '/ca.pem', credentialsFile: guestDirectory + '/credentials.json', encryptionKeyFile: guestDirectory + '/key.json' };
+        const config = { ...fixture.config, endpoint: new URL(fixture.config.endpoint).protocol + '//127.0.0.1:' + port, prefix: 'acceptance/' + name + '/',
+            caFile: fixture.config.caFile ? guestDirectory + '/ca.pem' : undefined,
+            credentialsFile: guestDirectory + '/credentials.json', encryptionKeyFile: guestDirectory + '/key.json' };
         const localConfig = path.join(fixture.cert.dir, 'guest-config.json');
         await fs.writeFile(localConfig, JSON.stringify(config), { mode: 0o600 });
         await exec('scp', [...sshArgs, localConfig, 'coremx-lab:' + guestDirectory + '/config.json']);
         for (const [local, remote] of [[fixture.config.caFile, 'ca.pem'], [fixture.config.credentialsFile, 'credentials.json'], [fixture.config.encryptionKeyFile, 'key.json']])
-            await exec('scp', [...sshArgs, local, 'coremx-lab:' + guestDirectory + '/' + remote]);
+            if (local) await exec('scp', [...sshArgs, local, 'coremx-lab:' + guestDirectory + '/' + remote]);
         await exec('rsync', ['-a', '-e', 'ssh -F ' + quote(sshArgs[1]), path.join(root, 'server/coremx/'), 'coremx-lab:/home/coremxlab/acceptance/coremx/server/coremx/']);
         await exec('scp', [...sshArgs, path.join(root, 'scripts/lab/real-kv-smoke.cjs'), 'coremx-lab:/home/coremxlab/acceptance/coremx/scripts/lab/real-kv-smoke.cjs']);
         const shared = path.join(root, '.cache/live-acceptance/central-source/server/modules/s3.js');

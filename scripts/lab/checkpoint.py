@@ -49,7 +49,8 @@ manifest['acceptance_report_sha256'] = {name: digest(RELEASE.parent / name)
     for name in reports if (RELEASE.parent / name).exists()}
 manifest['s3_qualification_sha256'] = {name: digest(RELEASE.parent / name) for name in [
     's3-all-final.log', 's3-live-all-final.log', 's3-central-regressions.log', 's3-real-kv-smoke.log',
-    's3-composition-final.log'] if (RELEASE.parent / name).exists()}
+    's3-composition-final.log', 's3-http-central.log', 's3-http-coremx.log', 's3-http-real.log',
+    's3-http-compose.log'] if (RELEASE.parent / name).exists()}
 RELEASE.mkdir(parents=True, exist_ok=True)
 (RELEASE / 'inputs.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(json.dumps(manifest, indent=2))

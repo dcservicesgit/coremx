@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const https = require('node:https');
+const http = require('node:http');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const zlib = require('node:zlib');
@@ -13,9 +14,13 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const binding = id => Buffer.from('coremx-s3-blob-v1\0' + id + '\0');
 
 function settings(config) {
-    const url = new URL(config.endpoint);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
-        throw new Error('S3 blob endpoint must be an HTTPS origin');
+    if (config.allowHttpLoopback !== undefined && typeof config.allowHttpLoopback !== 'boolean')
+        throw new Error('allowHttpLoopback must be a boolean');
+    if (typeof S3.validateEndpoint !== 'function') throw new Error('Central S3 transport upgrade required');
+    const url = S3.validateEndpoint(config.endpoint, config.allowHttpLoopback);
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash)
+        throw new Error('S3 blob endpoint must be an origin without credentials or path');
+    if (url.protocol === 'http:' && config.caFile) throw new Error('S3 caFile applies only to HTTPS endpoints');
     if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(config.bucket || '') ||
         config.bucket.includes('..') || /^\d+\.\d+\.\d+\.\d+$/.test(config.bucket))
         throw new Error('Invalid S3 blob bucket');
@@ -115,12 +120,13 @@ async function createBlobStorage(config) {
         (typeof credentials.sessionToken !== 'string' || !credentials.sessionToken || /[\x00-\x1f]/.test(credentials.sessionToken)))
         throw new Error('Invalid S3 session token');
     const keys = Array.isArray(configuredKeys) ? configuredKeys : [configuredKeys];
-    const agent = new https.Agent({ keepAlive: true, maxSockets: 4, maxFreeSockets: 2,
+    const Agent = new URL(c.endpoint).protocol === 'http:' ? http.Agent : https.Agent;
+    const agent = new Agent({ keepAlive: true, maxSockets: 4, maxFreeSockets: 2,
         ...(c.caFile ? { ca: await fs.readFile(c.caFile) } : {}) });
     try {
         const client = new S3({ region: c.region, endpoint: c.endpoint, host: c.host,
             id: credentials.accessKeyId, key: credentials.secretAccessKey,
-            sessionToken: credentials.sessionToken, timeoutMs: c.timeoutMs, agent });
+            sessionToken: credentials.sessionToken, timeoutMs: c.timeoutMs, agent, allowHttpLoopback: c.allowHttpLoopback });
         if (client.agent !== agent) throw new Error('Central S3 transport upgrade required');
         return new S3Blobs({ config: c, encryptionKeys: keys, agent, client });
     } catch (error) { agent.destroy(); throw error; }
