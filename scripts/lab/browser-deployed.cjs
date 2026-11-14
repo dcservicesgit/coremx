@@ -47,10 +47,10 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
             assert.equal(await page.locator('.mx-signin').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 250, 250)');
             assert.equal(await page.locator('.central-auth-brand, .central-auth-product, img[src*="/brand/"]').count(), 0);
             assert.equal(await page.getByText('Your infrastructure.', { exact: false }).count(), 0);
-            await page.screenshot({ path: path.join(evidence, 'minimal-signin.png'), fullPage: true });
+            await page.screenshot({ path: path.join(evidence, 'minimal-signin.png'), fullPage: true, animations: 'disabled' });
             await page.emulateMedia({ colorScheme: 'dark' });
             await page.waitForFunction(() => getComputedStyle(document.querySelector('.mx-signin')).backgroundColor === 'rgb(27, 27, 27)');
-            await page.screenshot({ path: path.join(evidence, 'minimal-signin-dark.png'), fullPage: true });
+            await page.screenshot({ path: path.join(evidence, 'minimal-signin-dark.png'), fullPage: true, animations: 'disabled' });
             await page.emulateMedia({ colorScheme: 'light' });
             await page.waitForFunction(() => getComputedStyle(document.querySelector('.mx-signin')).backgroundColor === 'rgb(250, 250, 250)');
         }
@@ -146,8 +146,9 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
                     await page.setViewportSize({ width: 390, height: 844 });
                     const back = page.getByRole('button', { name: 'Back to messages', exact: true });
                     if (await back.isVisible()) await back.click();
+                    await page.waitForFunction(() => document.querySelector('.mx-sidebar').getBoundingClientRect().right <= 0);
                     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-                    await page.screenshot({ path: path.join(evidence, 'minimal-deployed-mobile.png'), fullPage: true });
+                    await page.screenshot({ path: path.join(evidence, 'minimal-deployed-mobile.png'), fullPage: true, animations: 'disabled' });
                     await page.setViewportSize({ width: 1365, height: 1000 });
                     await page.getByRole('link', { name: 'Administration', exact: true }).click();
                     await page.getByRole('heading', { name: 'Mail administration', exact: true }).waitFor();
