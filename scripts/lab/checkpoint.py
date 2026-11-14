@@ -17,9 +17,10 @@ files = ['centralfw/Cargo.toml', 'centralfw/Cargo.lock', 'centralfw/src/ekv_conn
     'centralfw/src/ekv_connector/mod.rs', 'server/modules/encryptedkv.js', 'server/modules/ekvConnector.js',
     'server/modules/encryptedkv_cluster.js', 'server/test/ekv-connector.test.js', 'server/modules/applicationProfile.js',
     'portal/components/authRegisterAuthenticator.vue', 'portal/pages/admin/auth/logout.vue', 'portal/layouts/default.vue',
-    'portal/components/E2EEUnlock.vue', 'portal/utils/secretsUnlockFlow.test.js']
+    'portal/components/E2EEUnlock.vue', 'portal/utils/secretsUnlockFlow.test.js',
+    'server/modules/s3.js', 'server/test/s3-cancellation.test.js']
 runtime = ROOT / '.cache/live-acceptance/runtime-source/dccore-coreengine/dccengine'
-product_files = ['server/coremx/store.js', 'server/coremx/checkpoint.js', 'server/coremx/blob-catalog.js', 'server/coremx/health.js', 'server/coremx/http.js', 'portal/pages/admin/auth/passkeysetup.vue']
+product_files = ['server/coremx/store.js', 'server/coremx/checkpoint.js', 'server/coremx/blob-catalog.js', 'server/coremx/health.js', 'server/coremx/http.js', 'server/coremx/s3-blobs.js', 'server/applications/coremx.js', 'portal/pages/admin/auth/passkeysetup.vue']
 manifest = {'coremx_revision': git(ROOT, 'rev-parse', 'HEAD'),
     'central_revision': git(central, 'rev-parse', 'HEAD'),
     'central_patch_sha256': digest(RELEASE / 'central-integration.patch'),
@@ -38,11 +39,17 @@ for component in ['central', 'runtime']:
     revision_file = RELEASE / (component + '-integration-revision.txt')
     if revision_file.exists():
         manifest[component + '_integration_revision'] = revision_file.read_text().strip()
+s3_revision = RELEASE / 'central-s3-revision.txt'
+if s3_revision.exists():
+    manifest['central_s3_integration_revision'] = s3_revision.read_text().strip()
 reports = ['deployed-mailflow.json', 'deployed-bounded-load.json', 'deployed-protocol.json',
     'deployed-mapi.json', 'deployed-recovery-readback.json', 'reboot-template-readiness.json',
     'deployed-domains.json', 'domain-dns-reboot.json']
 manifest['acceptance_report_sha256'] = {name: digest(RELEASE.parent / name)
     for name in reports if (RELEASE.parent / name).exists()}
+manifest['s3_qualification_sha256'] = {name: digest(RELEASE.parent / name) for name in [
+    's3-all-final.log', 's3-live-all-final.log', 's3-central-regressions.log', 's3-real-kv-smoke.log',
+    's3-composition-final.log'] if (RELEASE.parent / name).exists()}
 RELEASE.mkdir(parents=True, exist_ok=True)
 (RELEASE / 'inputs.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(json.dumps(manifest, indent=2))

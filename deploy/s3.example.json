@@ -1,0 +1,15 @@
+{
+  "coremx": {
+    "blobStorage": {
+      "type": "s3",
+      "endpoint": "https://s3.example.internal:9000",
+      "region": "us-east-1",
+      "bucket": "coremx-mail",
+      "prefix": "coremx/replace-with-deployment-id/",
+      "credentialsFile": "/etc/coremx/s3-credentials.json",
+      "encryptionKeyFile": "/etc/coremx/blob-key.json",
+      "caFile": "/etc/coremx/s3-ca.pem",
+      "timeoutMs": 15000
+    }
+  }
+}

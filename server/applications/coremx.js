@@ -52,7 +52,8 @@ module.exports = {
         await fs.mkdir(config.runDirectory, { recursive: true, mode: 0o750 });
         const store = await new MailStore({
             runDirectory: config.runDirectory,
-            kv: common.encryptedkv
+            kv: common.encryptedkv,
+            blobStorage: await require('../coremx/s3-blobs').createBlobStorage(config.blobStorage)
         }).open();
         if (config.maintenanceOnStartup) {
             await store.pruneRecords();

@@ -13,6 +13,7 @@ function startHealth(mail, transport, interval = 30000) {
                 await mail.store.kv.setDurable('coremx:v2:health', { probe });
                 if ((await mail.store.kv.get('coremx:v2:health'))?.probe !== probe)
                     throw new Error('Storage probe mismatch');
+                await mail.store.verifyBlobStorage?.();
             })(),
             transport.verify()
         ]);

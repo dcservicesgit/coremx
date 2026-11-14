@@ -10,10 +10,13 @@ const { once } = require('node:events');
 const { MailStore } = require(path.resolve('server/coremx/store'));
 const central = require(path.resolve('server/coremx/central'));
 const { NativeKV } = central('modules/ekvConnector');
+const { createBlobStorage } = require(path.resolve('server/coremx/s3-blobs'));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const key = () => ({ key: crypto.randomBytes(32).toString('base64'), method: 'aes-256-gcm' });
 (async () => {
     assert.equal(require('node:os').hostname(), 'coremx-lab', 'Only the owned lab guest');
+    const blobConfig = process.env.COREMX_S3_TEST_CONFIG
+        ? JSON.parse(await fs.readFile(process.env.COREMX_S3_TEST_CONFIG, 'utf8')) : undefined;
     const directory = await fs.mkdtemp(path.resolve('.cache/real-kv-'));
     await fs.chmod(directory, 0o700);
     const data = path.join(directory, 'data'), restored = path.join(directory, 'restored');
@@ -23,8 +26,8 @@ const key = () => ({ key: crypto.randomBytes(32).toString('base64'), method: 'ae
     await fs.writeFile(path.join(directory, 'keys.json'), JSON.stringify({ gek, transport }), { mode: 0o600 });
     let child, kv, store;
     const report = { directory, phases: [], synthetic: true, cleanup: false, node: process.version,
-        uid: process.getuid(), source_sha256: {} };
-    for (const source of ['server/coremx/store.js', 'server/coremx/checkpoint.js', 'server/coremx/blob-catalog.js'])
+        uid: process.getuid(), blobBackend: blobConfig?.type || 'kv', source_sha256: {} };
+    for (const source of ['server/coremx/store.js', 'server/coremx/checkpoint.js', 'server/coremx/blob-catalog.js', 'server/coremx/s3-blobs.js'])
         report.source_sha256[source] = crypto.createHash('sha256').update(await fs.readFile(path.resolve(source))).digest('hex');
     report.engine_sha256 = crypto.createHash('sha256').update(await fs.readFile('/home/coremxlab/incoming/bin/dccengine')).digest('hex');
     report.connector_sha256 = crypto.createHash('sha256').update(await fs.readFile(process.env.ENCRYPTEDKV_CONNECTOR_PATH)).digest('hex');
@@ -54,7 +57,8 @@ const key = () => ({ key: crypto.randomBytes(32).toString('base64'), method: 'ae
         kv = new NativeKV({ url: `ws://127.0.0.1:${port}`, gek, ekvkey: transport, readPoolSize: 0 });
         for (let attempt = 0; attempt < 100 && !kv.wsClientReady; attempt++) await pause(100);
         assert.ok(kv.wsClientReady, 'Authenticated native connector admission');
-        store = await new MailStore({ runDirectory: path.join(directory, 'run'), kv }).open();
+        store = await new MailStore({ runDirectory: path.join(directory, 'run'), kv,
+            blobStorage: await createBlobStorage(blobConfig) }).open();
     }
     async function stop(signal = 'SIGTERM') {
         await store?.close(); store = null;

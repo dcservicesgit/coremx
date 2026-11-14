@@ -103,12 +103,13 @@ async function batch(count, work) {
     }
 }
 class MailStore extends EventEmitter {
-    constructor({ runDirectory, kv }) {
+    constructor({ runDirectory, kv, blobStorage = null }) {
         super();
         if (!kv || typeof kv.get !== 'function' || typeof kv.setDurable !== 'function' || kv.ekvserver)
             throw new Error('CoreMX requires an encryptedkv client with setDurable');
         this.runDirectory = path.resolve(runDirectory);
         this.kv = kv;
+        this.blobStorage = blobStorage;
         this.records = new Map();
         this.operations = new Map();
         this.operationTimes = new Map();
@@ -124,7 +125,7 @@ class MailStore extends EventEmitter {
         this.context = new AsyncLocalStorage();
     }
     async open() {
-        // Only process coordination lives on disk; every mail record is in encryptedkv.
+        // Only process coordination lives here; authoritative records remain in encryptedkv.
         // The deployment runs one application worker against this KV namespace.
         await fs.mkdir(this.runDirectory, { recursive: true, mode: 0o700 });
         this.lockPath = path.join(this.runDirectory, 'coremx-writer.lock');
@@ -174,6 +175,10 @@ class MailStore extends EventEmitter {
             // Only the final committed transaction can have an incomplete projection.
             if (last) await this.apply(last);
             await require('./blob-catalog').load(this);
+            for (const info of this.blobCatalog.values()) {
+                if (info.backend === 's3') this.requireS3(info);
+                else if (info.backend) throw new Error('Unknown blob catalog backend');
+            }
             await require('./checkpoint').cleanup(this);
         } catch (error) {
             await this.close();
@@ -313,6 +318,20 @@ class MailStore extends EventEmitter {
         const blobId = id();
         const chunks = Math.ceil(bytes.length / CHUNK);
         const sha256 = digest(bytes);
+        if (this.blobStorage) {
+            const location = { backend: 's3', storeId: this.blobStorage.id, keyId: this.blobStorage.keyId };
+            await require('./blob-catalog').change(this, blobId, {
+                ...location, chunks: 0, size: bytes.length, createdAt: new Date().toISOString()
+            });
+            const uploaded = await this.blobStorage.put(blobId, bytes);
+            // Verify the encrypted object before publishing a reference or acknowledging mail.
+            const readback = await this.blobStorage.get(blobId, uploaded);
+            if (readback.length !== bytes.length || digest(readback) !== sha256) throw new Error('S3 upload integrity failure');
+            await this.kv.setDurable(blobKey(blobId, 'manifest'), {
+                version: 2, blobId, ...location, ...uploaded, size: bytes.length, sha256
+            });
+            return blobId;
+        }
         // Register before writing any chunks so crashes and rejected uploads can be collected.
         await require('./blob-catalog').change(this, blobId, {
             chunks,
@@ -341,6 +360,15 @@ class MailStore extends EventEmitter {
     async getBlob(blobId) {
         validId(blobId);
         const manifest = await this.kv.get(blobKey(blobId, 'manifest'));
+        if (manifest?.version === 2) {
+            if (manifest.backend !== 's3' || manifest.blobId !== blobId ||
+                !Number.isSafeInteger(manifest.size) || manifest.size < 0 || manifest.size > LIMIT ||
+                typeof manifest.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.sha256))
+                throw new Error('Invalid S3 blob manifest');
+            const bytes = await this.requireS3(manifest).get(blobId, manifest);
+            if (bytes.length !== manifest.size || digest(bytes) !== manifest.sha256) throw new Error('S3 blob integrity failure');
+            return bytes;
+        }
         if (
             !manifest ||
             manifest.version !== 1 ||
@@ -375,10 +403,17 @@ class MailStore extends EventEmitter {
         if (digest(bytes) !== manifest.sha256) throw new Error('Blob integrity failure');
         return bytes;
     }
+    requireS3(info) {
+        if (!this.blobStorage || this.blobStorage.type !== 's3') throw new Error('S3 blob storage configuration required');
+        this.blobStorage.assertLocation(info);
+        return this.blobStorage;
+    }
+    async verifyBlobStorage() { await this.blobStorage?.verify(); }
     async close() {
         this.closing = true;
         await this.tail;
         await Promise.allSettled([...this.blobWrites]);
+        this.blobStorage?.close();
         if (this.lock) {
             await this.lock.close();
             this.lock = null;
@@ -420,6 +455,7 @@ class MailStore extends EventEmitter {
         for (const [blobId, info] of this.blobCatalog) {
             if (Date.parse(info.createdAt) >= before || referenced.has(blobId)) continue;
             const blob = { ...info, id: blobId };
+            if (blob.backend === 's3') await this.requireS3(blob).delete(blob.id, blob);
             for (let index = 0; index < blob.chunks; index++)
                 await this.kv.del(blobKey(blob.id, 'chunk:' + index));
             await this.kv.del(blobKey(blob.id, 'manifest'));

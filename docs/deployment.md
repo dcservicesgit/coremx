@@ -4,6 +4,29 @@
 
 This checkout is qualified for the documented synthetic staging scenarios. It is not approved here for production Outlook service. The [MAPI gaps](mapi.md) are implementation blockers; physical clients, migration, internet delivery and production capacity remain open. Native protocols remain disabled by default.
 
+## Optional local S3 blob storage
+
+The default remains KV blob storage. Merge [the optional S3 overlay](../deploy/s3.example.json) into the existing configuration to select S3 for **new** MIME/attachment/upload blobs. Existing version-1 KV blobs remain readable. Mailbox records, outbox state, sync data, integrity manifests and recovery journals remain in durable encrypted KV. There is no automatic bulk migration and no silent write/read fallback when S3 fails.
+
+Create a dedicated bucket/prefix in the intended S3 service and grant GetObject, PutObject and DeleteObject only for that prefix (including `blobs/` and `health/`). Normal runtime operations do not list buckets, create buckets, change bucket policy or enumerate unrelated objects. The service must support path-style SigV4 requests and [conditional PUT](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) (`If-None-Match: *`). Use an HTTPS origin; provide `caFile` for a private CA. Certificate verification cannot be disabled. Endpoint/prefix/region and protected file paths are explicit; credentials are never stored in mailbox records. This backend also requires Central's S3 transport extension committed as `8cfbdb59`.
+
+`credentialsFile` is a JSON object with `accessKeyId`, `secretAccessKey` and an optional `sessionToken`. `encryptionKeyFile` contains a Central AES-256-GCM key object (`key`: canonical padded base64 of 32 random bytes, `method`: `aes-256-gcm`), or an array of these with the active key first. Use a dedicated blob-encryption key. Keep credential/key files outside the repository and composition, readable only by the service identity/group. Do not overwrite an existing encryption key when preparing deployment. Retain old keys until no retained object/catalog entry needs them; startup rejects missing retained key IDs and mismatched storage locations.
+
+The S3 body is compressed when beneficial and encrypted before upload. A new object is registered in the durable orphan catalog, uploaded, read back/decrypted/hashed and then referenced by an encrypted manifest. Mail is committed/acknowledged afterward. Offline maintenance deletes unreferenced catalogued S3 objects and retries failed deletes without forgetting their references. In a versioned bucket, DeleteObject normally creates a delete marker; reclaiming historical bytes requires retention/lifecycle handling for those versions. The live fixture qualifies an unversioned bucket. Readiness includes S3 PUT/read/decrypt/delete. The bounded health key is overwritten/deleted regularly: configure appropriate non-current-version/delete-marker retention for the **health prefix** if bucket versioning is enabled. Do not apply destructive expiry to live message objects.
+
+Backups must preserve KV, all referenced S3 objects/versions, configuration and both KV/blob encryption keys together. S3 alone does not constitute a coordinated backup. A rollback must keep the S3 backend/keys available for existing S3 manifests, or restore a complete pre-S3 state set; disabling the option alone is rejected once S3 catalog entries exist. Full-message buffers, metadata RAM, mailbox scans, the 32 MiB MIME limit and the single-writer requirement remain.
+
+Qualification uses a disposable pinned RustFS backend (`rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff`) behind trusted loopback TLS, with fresh random credentials. Tests cover mixed KV/S3 reads, message/attachment send/read, compression, corruption/object substitution, uncertain uploads and manifest acknowledgement, outage/deadline/CA failures, key rotation, garbage collection and actual S3-process restart. The opt-in Proxmox campaign also exercises 100 durable records and a 700000-byte S3 blob through the real datastore/connector, SIGKILL, cold-copy restore and checked binlog I/O rejection. All fixtures use separate namespaces and leave the existing lab mail service/configuration unchanged.
+
+```sh
+node --test test/s3-storage.test.js
+RUN_COREMX_S3_LIVE=1 node --test test/s3-storage.test.js
+# Requires the owned Proxmox guest and pinned SSH configuration:
+RUN_COREMX_S3_LIVE=1 RUN_COREMX_S3_PROXMOX=1 node --test test/s3-storage.test.js
+```
+
+The live fixture removes only its owned container, local temporary credentials and copied guest S3 credentials; private KV crash evidence is retained. It never connects to production storage. Qualification against the user's existing local S3 server still requires its HTTPS endpoint, allowed test bucket/prefix and credential-file location. No existing mailbox data has been migrated and no production storage configuration has changed. Performance/capacity and complete cross-backend operational restore remain separate acceptance gates.
+
 ## Proxmox acceptance campaign — 11 November 2026
 
 The initial CoreMX integration was committed as `c3336ae`. Subsequent isolated Proxmox testing found and fixed a real persistence mismatch: ordinary encrypted `set` is ephemeral, so mail data now requires the explicit checked `setDurable` API in matching Central/CentralFW/datastore builds. See [the acceptance plan and evidence ledger](live-acceptance.md) for the selected upstream patches, exact limits and remaining release gates.
