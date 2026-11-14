@@ -123,6 +123,8 @@ const { compose } = require('../server/coremx/mime');
         });
         await page.goto('https://coremx.test/mail');
         await page.getByText('A few ideas for the autumn launch', { exact: true }).waitFor();
+        assert.equal(await page.locator('.mx-brand, .mx-brand-mark').count(), 0);
+        assert.equal(await page.getByRole('navigation', { name: 'Applications' }).count(), 1);
         await page.getByText('A few ideas for the autumn launch', { exact: true }).click();
         await page.getByText('Autumn launch brief.txt', { exact: true }).waitFor();
         await fs.mkdir('.cache/screenshots', { recursive: true });
@@ -175,7 +177,7 @@ const { compose } = require('../server/coremx/mime');
         await page.getByText('No pending or failed submissions.', { exact: true }).waitFor();
         assert.equal(x.scope.list('outbox')[0].status, 'cancelled');
         assert.ok(x.scope.list('messages', (m) => m.draft && m.subject === 'Re: Autumn launch').length);
-        await page.getByRole('button', { name: 'Compose', exact: true }).click();
+        await page.getByRole('button', { name: 'New mail', exact: true }).click();
         await page.getByLabel('To', { exact: true }).fill('oliver@example.test');
         await page.getByLabel('Subject', { exact: true }).fill('Browser saved draft');
         await page.getByLabel('Message body', { exact: true }).fill('Draft saved through the real API.');
@@ -237,6 +239,10 @@ const { compose } = require('../server/coremx/mime');
         });
         await page.getByRole('button', { name: /^Mail/ }).first().click();
         await page.setViewportSize({ width: 390, height: 844 });
+        await page.getByRole('button', { name: 'Toggle navigation', exact: true }).click();
+        await page.locator('.mx-nav-open').waitFor();
+        await page.getByRole('button', { name: 'Close navigation', exact: true }).click({ position: { x: 320, y: 200 } });
+        await page.locator('.mx-nav-open').waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'Back to messages', exact: true }).click();
         await page.screenshot({ animations: 'disabled', path: '.cache/screenshots/webmail-mobile.png' });
         await page.screenshot({ animations: 'disabled', path: '.cache/screenshots/webmail-dark-mobile.png' });
@@ -277,7 +283,7 @@ const { compose } = require('../server/coremx/mime');
         await htmlBody.getByText('Readable message', { exact: true }).waitFor();
         assert.equal(
             await htmlBody.locator('p').evaluate((el) => getComputedStyle(el).color),
-            'rgb(209, 196, 224)'
+            'rgb(224, 224, 224)'
         );
         await page.getByRole('button', { name: 'Show original colours', exact: true }).click();
         await page.waitForFunction(() =>

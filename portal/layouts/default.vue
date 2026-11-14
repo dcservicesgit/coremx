@@ -1,15 +1,14 @@
 <template>
   <v-app>
     <alert />
-    <v-app-bar v-if="!isMail" flat border>
-      <v-app-bar-title>CoreMX</v-app-bar-title>
-      <v-btn to="/mail">Webmail</v-btn>
+    <v-app-bar v-if="!isMail" flat border density="compact">
+      <v-btn to="/mail">Mail</v-btn>
       <v-btn to="/coremx">Mail administration</v-btn>
       <v-btn to="/admin/auth/passkeysetup">Passkeys</v-btn>
       <v-btn to="/admin/auth/logout">Sign out</v-btn>
     </v-app-bar>
     <v-main>
-      <v-progress-linear v-if="!store.websocketConnected" indeterminate aria-label="Connecting to CoreMX" />
+      <v-progress-linear v-if="!store.websocketConnected" indeterminate aria-label="Connecting" />
       <NuxtPage />
     </v-main>
   </v-app>

@@ -18,7 +18,7 @@ const manager = ref(null);
 // The shared manager teleports into the header, which must already be in the DOM.
 const mounted = ref(false);
 onMounted(() => { mounted.value = true; });
-useHead({ title: 'Passkeys & security · CoreMX' });
+useHead({ title: 'Passkeys & security' });
 </script>
 
 <style scoped>

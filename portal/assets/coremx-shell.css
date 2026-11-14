@@ -1,0 +1,62 @@
+html[data-house-theme='coremx'] {
+  --ui-bg-rgb: 250, 250, 250;
+  --ui-surface-rgb: 255, 255, 255;
+  --ui-raised-rgb: 243, 242, 241;
+  --ui-copy-rgb: 36, 36, 36;
+  --ui-brand-copy-rgb: 66, 66, 66;
+  --ui-muted-rgb: 97, 97, 97;
+  --ui-accent-rgb: 0, 120, 212;
+  --ui-on-accent-rgb: 255, 255, 255;
+  --ui-on-status-rgb: 255, 255, 255;
+  --ui-success-rgb: 54, 116, 83;
+  --ui-warning-rgb: 138, 101, 12;
+  --ui-error-rgb: 164, 38, 44;
+  --ui-info-rgb: 0, 120, 212;
+  --ui-line-rgb: 36, 36, 36;
+  --ui-line-opacity: .16;
+  --ui-font: 'Segoe UI', system-ui, sans-serif;
+  --ui-color-scheme: light;
+  --ui-radius-control: 2px;
+  --ui-radius-field: 2px;
+  --ui-radius-panel: 3px;
+  --ui-radius-dialog: 4px;
+  --ui-control-height: 36px;
+  --ui-control-small-height: 32px;
+  --ui-shadow: none;
+  --ui-dialog-shadow: 0 8px 24px rgb(0 0 0 / .15);
+  --ui-scrim: rgb(0 0 0 / .4);
+  --ui-glass-blur: 0px;
+  --ui-glass-saturation: 100%;
+  --ui-glass-shadow: none;
+}
+html[data-house-theme='coremx'][data-mail-appearance='dark'] {
+  --ui-bg-rgb: 27, 27, 27;
+  --ui-surface-rgb: 36, 36, 36;
+  --ui-raised-rgb: 48, 48, 48;
+  --ui-copy-rgb: 245, 245, 245;
+  --ui-brand-copy-rgb: 224, 224, 224;
+  --ui-muted-rgb: 184, 184, 184;
+  --ui-accent-rgb: 108, 184, 246;
+  --ui-on-accent-rgb: 16, 32, 44;
+  --ui-on-status-rgb: 16, 32, 44;
+  --ui-success-rgb: 133, 206, 164;
+  --ui-warning-rgb: 233, 192, 106;
+  --ui-error-rgb: 255, 179, 186;
+  --ui-info-rgb: 117, 182, 231;
+  --ui-line-rgb: 245, 245, 245;
+  --ui-color-scheme: dark;
+}
+.v-application {
+  font-family: 'Segoe UI', system-ui, sans-serif;
+}
+.v-btn {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.v-card-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+.mx-admin h1 { font-size: 22px; font-weight: 600; }
+.mx-admin h2 { font-size: 18px; font-weight: 600; }
+.mx-admin p { font-size: 13px; }

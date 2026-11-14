@@ -2,9 +2,11 @@
 
 `/mail` is the default signed-in workspace. It uses Central's existing passkey session, API transport and CentralFW ingress. The generated Nuxt application is static; there is no Node/Nitro listening port. `/coremx` manages domains, mailbox assignment/quota, aliases, device credentials, provisioning policies and account-only wipe requests. Central's passkey enrollment and recovery pages remain available.
 
-The mail view has a folder sidebar, paged message list, reading pane, conversation links, unread/starred filters, archive/move/trash actions and labels. Search supports phrases and mail properties, for example `from:maya@example.com`, `subject:launch`, `has:attachment`, `after:2026-09-01`, and `(launch OR review) NOT draft`. `/` focuses search; `C` opens the composer.
+The interface follows the familiar OWA arrangement: a narrow application rail, folder sidebar, paged message list and reading pane, with search across the top and a **New mail** action. Mail, Calendar, Contacts, Mail review and Delivery queue have labelled navigation icons. Sign-in, mail, administration and security omit product logos, wordmarks and promotional copy. The mobile folder drawer opens from the menu and closes through its backdrop.
 
-Appearance supports lavender light mode and purple dark mode on desktop and mobile. The sun/moon button switches modes and saves the mailbox preference. Settings → Appearance also offers “Use device setting”, which follows system changes automatically. Preferences are stored in the encrypted mailbox collection; a browser cache applies the choice to the administration and passkey pages and restores it while the mailbox loads.
+The mail view includes conversation links, unread/starred filters, archive/move/trash actions and labels. Search supports phrases and mail properties, for example `from:maya@example.com`, `subject:launch`, `has:attachment`, `after:2026-09-01`, and `(launch OR review) NOT draft`. `/` focuses search; `C` opens the composer.
+
+Appearance uses white/grey light mode, charcoal dark mode and blue actions on desktop and mobile. Controls have compact spacing, small corners and system typography. The sun/moon button switches modes and saves the mailbox preference. Settings → Appearance also offers “Use device setting”, which follows system changes automatically. Preferences are stored in the encrypted mailbox collection; a browser cache applies the choice to the administration and passkey pages and restores it while the mailbox loads. CoreMX supplies neutral house-theme tokens so shared components use the same palette.
 
 HTML messages use matching dark reading colours in dark mode. “Show original colours” restores the message's own colours without changing the surrounding interface or relaxing the iframe sandbox and remote-image restrictions.
 
@@ -37,7 +39,9 @@ TMPDIR="$PWD/.cache/browser/tmp" node .cache/browser/node_modules/playwright/cli
 TMPDIR="$PWD/.cache/browser/tmp" npm run test:browser
 ```
 
-The browser test compiles the real Vue page and connects it to a temporary encrypted MailStore through Playwright bindings. Assets are fulfilled in memory. It verifies desktop reading, reply/send, delivery-queue cancellation and draft restoration, draft save, contact creation, calendar creation, mobile layouts, both colour modes, system appearance changes, saved preferences after reload and HTML reading colours. Test mail is synthetic; SMTP is not connected. Screenshots are written to `.cache/screenshots/`. This checks the workspace interface and service integration; real passkey enrollment and a deployed CentralFW/TLS endpoint still need environment acceptance tests.
+The browser test compiles the real Vue page and connects it to a temporary encrypted MailStore through Playwright bindings. Assets are fulfilled in memory. It verifies desktop reading, reply/send, delivery-queue cancellation and draft restoration, draft save, contact creation, calendar creation, mobile layouts and drawer dismissal, both colour modes, system appearance changes, saved preferences after reload and HTML reading colours. Test mail is synthetic; SMTP is not connected. Screenshots are written to `.cache/screenshots/`.
+
+The separate owned Proxmox lab campaign runs `node scripts/lab/browser-deployed.cjs --login --passkey --minimal-ui` through the actual TLS/CentralFW endpoint. It checks unbranded sign-in, mail with existing message content, mobile overflow, administration and security, together with password/MFA denial of mailbox access and passkey acceptance. Its authenticator is emulated; physical-device acceptance remains open. See [live acceptance](live-acceptance.md) for setup and limits. Screenshots and logs remain in ignored `.cache/live-acceptance/`.
 
 ## Inbound mail review
 

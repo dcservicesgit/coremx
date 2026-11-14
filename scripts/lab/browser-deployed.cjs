@@ -11,7 +11,7 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
     assert.ok(pin, 'Trusted guest certificate SPKI pin required');
     const browser = await chromium.launch({ headless: true, proxy: { server: 'socks5://127.0.0.1:10991' },
         args: ['--no-sandbox', '--disable-dev-shm-usage', `--ignore-certificate-errors-spki-list=${pin}`] });
-    const context = await browser.newContext({ viewport: { width: 1365, height: 1000 } });
+    const context = await browser.newContext({ viewport: { width: 1365, height: 1000 }, colorScheme: 'light' });
     const page = await context.newPage();
     let authenticator;
     const errors = [];
@@ -42,6 +42,18 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
         const state = await page.evaluate(() => ({ title: document.title,
             body: document.body?.innerText.slice(0, 2000), html: document.documentElement.outerHTML.slice(-2500), secure: window.isSecureContext,
             guard: globalThis.centralBrowserGuard?.snapshot() }));
+        if (process.argv.includes('--minimal-ui')) {
+            await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+            assert.equal(await page.locator('.mx-signin').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 250, 250)');
+            assert.equal(await page.locator('.central-auth-brand, .central-auth-product, img[src*="/brand/"]').count(), 0);
+            assert.equal(await page.getByText('Your infrastructure.', { exact: false }).count(), 0);
+            await page.screenshot({ path: path.join(evidence, 'minimal-signin.png'), fullPage: true });
+            await page.emulateMedia({ colorScheme: 'dark' });
+            await page.waitForFunction(() => getComputedStyle(document.querySelector('.mx-signin')).backgroundColor === 'rgb(27, 27, 27)');
+            await page.screenshot({ path: path.join(evidence, 'minimal-signin-dark.png'), fullPage: true });
+            await page.emulateMedia({ colorScheme: 'light' });
+            await page.waitForFunction(() => getComputedStyle(document.querySelector('.mx-signin')).backgroundColor === 'rgb(250, 250, 250)');
+        }
         if (process.argv.includes('--login')) {
             const credentials = JSON.parse(await fs.readFile(path.join(evidence, 'browser-admin.json'), 'utf8'));
             await page.locator('input[type=email]').fill(credentials.email);
@@ -121,6 +133,31 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
                 assert.equal(mailState.status, 100);
                 await fs.writeFile(path.join(evidence, 'deployed-passkey-browser.json'), JSON.stringify({ synthetic: true, authenticator: 'emulated', passwordSessionDenied: before, mailState }, null, 2));
                 console.log('Actual deployed passkey enrollment, logout and passkey-only mail access passed (emulated authenticator)');
+                if (process.argv.includes('--minimal-ui')) {
+                    await page.getByRole('navigation', { name: 'Applications' }).waitFor();
+                    assert.equal(await page.locator('.mx-brand, .mx-brand-mark').count(), 0);
+                    await page.getByRole('button', { name: 'New mail', exact: true }).waitFor();
+                    const row = page.locator('.mx-mail-row').first();
+                    await row.waitFor({ timeout: 60000 });
+                    await page.locator('.mx-loading').waitFor({ state: 'hidden' });
+                    await row.click();
+                    await page.locator('.mx-message-title h1').waitFor({ timeout: 30000 });
+                    await page.screenshot({ path: path.join(evidence, 'minimal-deployed-mail.png'), fullPage: true });
+                    await page.setViewportSize({ width: 390, height: 844 });
+                    const back = page.getByRole('button', { name: 'Back to messages', exact: true });
+                    if (await back.isVisible()) await back.click();
+                    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+                    await page.screenshot({ path: path.join(evidence, 'minimal-deployed-mobile.png'), fullPage: true });
+                    await page.setViewportSize({ width: 1365, height: 1000 });
+                    await page.getByRole('link', { name: 'Administration', exact: true }).click();
+                    await page.getByRole('heading', { name: 'Mail administration', exact: true }).waitFor();
+                    await page.screenshot({ path: path.join(evidence, 'minimal-deployed-administration.png'), fullPage: true });
+                    await page.getByRole('link', { name: 'Passkeys', exact: true }).click();
+                    await page.getByRole('heading', { name: 'Passkeys & security', exact: true }).waitFor();
+                    await page.screenshot({ path: path.join(evidence, 'minimal-deployed-security.png'), fullPage: true });
+                    await page.getByRole('link', { name: 'Back to mail', exact: true }).click();
+                    console.log('Deployed unbranded sign-in, mail, mobile, administration and security views passed');
+                }
                 if (process.argv.includes('--mailflow'))
                     await require('./mailflow-deployed.cjs')(page, evidence);
                 if (process.argv.includes('--verify-mailflow'))

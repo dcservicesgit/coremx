@@ -8,28 +8,56 @@
       'mx-nav-open': mobileNav
     }"
   >
-    <aside class="mx-sidebar">
-      <NuxtLink class="mx-brand" to="/mail"
-        ><span class="mx-brand-mark"><v-icon size="21">mdi-email-fast-outline</v-icon></span
-        >Core<span>MX</span></NuxtLink
-      >
-      <button class="mx-compose-button" @click="newMessage">
-        <v-icon size="21">mdi-pencil-outline</v-icon> Compose
+      <header class="mx-topbar">
+        <button
+          class="mx-mobile-menu mx-icon-button"
+          aria-label="Toggle navigation"
+          @click="mobileNav = !mobileNav"
+        >
+          <v-icon>mdi-menu</v-icon>
+        </button>
+        <form class="mx-search" @submit.prevent="searchMail">
+          <v-icon size="20">mdi-magnify</v-icon
+          ><input v-model="query" aria-label="Search mail" placeholder="Search mail" /><kbd>/</kbd
+          ><button
+            v-if="query"
+            class="mx-icon-button"
+            type="button"
+            aria-label="Clear search"
+            @click="
+              query = '';
+              searchMail();
+            "
+          >
+            <v-icon size="18">mdi-close</v-icon>
+          </button>
+        </form>
+        <button
+          class="mx-icon-button"
+          :aria-label="resolvedAppearance === 'dark' ? 'Use light appearance' : 'Use dark appearance'"
+          @click="toggleAppearance"
+        >
+          <v-icon size="20">{{
+            resolvedAppearance === 'dark' ? 'mdi-weather-sunny' : 'mdi-weather-night'
+          }}</v-icon></button
+        ><button class="mx-icon-button" :disabled="loading" aria-label="Refresh" @click="refresh">
+          <v-icon size="21">mdi-refresh</v-icon>
+        </button>
+      </header>
+    <nav class="mx-app-nav" aria-label="Applications">
+      <button v-for="tab in tabs" :key="tab.id" class="mx-nav-item"
+        :class="{ active: view === tab.id }" :aria-label="tab.label" :title="tab.label"
+        :aria-current="view === tab.id ? 'page' : undefined" @click="switchView(tab.id)">
+        <v-icon size="21">{{ tab.icon }}</v-icon><span class="mx-visually-hidden">{{ tab.label }}</span>
       </button>
-      <div class="mx-section-label">WORKSPACE</div>
-      <button
-        v-for="tab in tabs"
-        :key="tab.id"
-        class="mx-nav-item"
-        :class="{ active: view === tab.id }"
-        @click="switchView(tab.id)"
-      >
-        <v-icon size="20">{{ tab.icon }}</v-icon
-        >{{ tab.label }}<span v-if="tab.id === 'mail'" class="mx-count">{{ inboxUnread || '' }}</span>
+    </nav>
+    <aside class="mx-sidebar">
+      <button class="mx-compose-button" @click="newMessage">
+        <v-icon size="21">mdi-pencil-outline</v-icon> New mail
       </button>
       <template v-if="view === 'mail'">
         <div class="mx-section-label mx-folders-title">
-          YOUR MAIL
+          Folders
           <button title="New folder" aria-label="New folder" @click="folderDialog = { name: '' }">
             <v-icon size="17">mdi-plus</v-icon>
           </button>
@@ -94,53 +122,16 @@
         </div>
       </div>
     </aside>
+    <button v-if="mobileNav" class="mx-nav-backdrop" aria-label="Close navigation" @click="mobileNav = false" />
     <main class="mx-main">
-      <header class="mx-topbar">
-        <button
-          class="mx-mobile-menu mx-icon-button"
-          aria-label="Toggle navigation"
-          @click="mobileNav = !mobileNav"
-        >
-          <v-icon>mdi-menu</v-icon>
-        </button>
-        <form class="mx-search" @submit.prevent="searchMail">
-          <v-icon size="20">mdi-magnify</v-icon
-          ><input v-model="query" aria-label="Search mail" placeholder="Search your mail" /><kbd>/</kbd
-          ><button
-            v-if="query"
-            class="mx-icon-button"
-            type="button"
-            aria-label="Clear search"
-            @click="
-              query = '';
-              searchMail();
-            "
-          >
-            <v-icon size="18">mdi-close</v-icon>
-          </button>
-        </form>
-        <span class="mx-secure"
-          ><v-icon size="16">mdi-shield-check-outline</v-icon> Your private workspace</span
-        ><button
-          class="mx-icon-button"
-          :aria-label="resolvedAppearance === 'dark' ? 'Use light appearance' : 'Use dark appearance'"
-          @click="toggleAppearance"
-        >
-          <v-icon size="20">{{
-            resolvedAppearance === 'dark' ? 'mdi-weather-sunny' : 'mdi-weather-night'
-          }}</v-icon></button
-        ><button class="mx-icon-button" :disabled="loading" aria-label="Refresh" @click="refresh">
-          <v-icon size="21">mdi-refresh</v-icon>
-        </button>
-      </header>
+
       <div v-if="error" class="mx-error" role="alert">
         <v-icon size="20">mdi-alert-circle-outline</v-icon>{{ error
         }}<button aria-label="Dismiss error" @click="error = ''">×</button>
       </div>
       <div v-if="notice" class="mx-toast" role="status">{{ notice }}</div>
       <div v-if="!boxes.length && !loading" class="mx-empty mx-welcome">
-        <span class="mx-empty-icon"><v-icon size="40">mdi-email-outline</v-icon></span>
-        <h1>Your workspace is ready.</h1>
+        <h1>No mailbox assigned</h1>
         <p>A mailbox needs to be assigned to your account.</p>
         <NuxtLink class="mx-primary" to="/coremx">Manage mailboxes</NuxtLink>
       </div>
@@ -387,8 +378,7 @@
                 <div v-for="i in 6" :key="i" class="mx-skeleton" />
               </div>
               <div v-else-if="!items.length" class="mx-empty">
-                <v-icon size="38">{{ searchActive ? 'mdi-magnify' : 'mdi-check-circle-outline' }}</v-icon>
-                <h2>{{ searchActive ? 'No matching mail' : 'All clear here' }}</h2>
+                <h2>{{ searchActive ? 'No matching mail' : 'No messages' }}</h2>
                 <p>
                   {{
                     searchActive
@@ -609,9 +599,8 @@
               </div></template
             >
             <div v-else class="mx-empty mx-reader-empty">
-              <span class="mx-empty-icon"><v-icon size="42">mdi-email-open-outline</v-icon></span>
-              <h2>A little room to focus.</h2>
-              <p>Select a message to read it here.</p>
+              <h2>Select a message</h2>
+              <p>Choose a message from the list to read it here.</p>
               <span class="mx-key-hint"><kbd>C</kbd> compose <kbd>/</kbd> search</span>
             </div>
           </section>
@@ -979,8 +968,8 @@
         <label
           >Appearance<select v-model="preferences.appearance" class="mx-input" aria-label="Appearance">
             <option value="system">Use device setting</option>
-            <option value="light">Light · lavender</option>
-            <option value="dark">Dark · purple</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
           </select></label
         >
         <label
@@ -1023,10 +1012,10 @@ export default {
     view: 'mail',
     tabs: [
       { id: 'mail', label: 'Mail', icon: 'mdi-email-outline' },
-      { id: 'review', label: 'Mail review', icon: 'mdi-email-lock-outline' },
-      { id: 'outbox', label: 'Delivery queue', icon: 'mdi-email-fast-outline' },
       { id: 'calendar', label: 'Calendar', icon: 'mdi-calendar-blank-outline' },
-      { id: 'contacts', label: 'Contacts', icon: 'mdi-account-multiple-outline' }
+      { id: 'contacts', label: 'Contacts', icon: 'mdi-account-multiple-outline' },
+      { id: 'review', label: 'Mail review', icon: 'mdi-email-lock-outline' },
+      { id: 'outbox', label: 'Delivery queue', icon: 'mdi-email-fast-outline' }
     ],
     folderId: '',
     starred: false,
@@ -1103,8 +1092,8 @@ export default {
     htmlDocument() {
       const dark = this.resolvedAppearance === 'dark' && !this.originalMessageColours;
       const colours = dark
-        ? 'body{background:#211a2c;color:#d1c4e0}body *{color:inherit!important;background-color:transparent!important;border-color:#44364f!important}a,a *{color:#c19af2!important}'
-        : 'body{background:#ffffff;color:#2e203c}a{color:#7241ac}';
+        ? 'body{background:#242424;color:#e0e0e0}body *{color:inherit!important;background-color:transparent!important;border-color:#424242!important}a,a *{color:#75b6e7!important}'
+        : 'body{background:#ffffff;color:#242424}a{color:#005a9e}';
       return (
         '<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><style>body{font:15px/1.65 system-ui,sans-serif;margin:0;padding:16px;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}' +
         colours +
@@ -1865,7 +1854,7 @@ export default {
       }
     },
     folderLabel(folder) {
-      return { 2: 'Inbox', 3: 'Drafts', 4: 'Trash', 5: 'Sent' }[folder?.type] || folder?.name || 'Mail';
+      return { 2: 'Inbox', 3: 'Drafts', 4: 'Deleted Items', 5: 'Sent Items' }[folder?.type] || folder?.name || 'Mail';
     },
     folderIcon(folder) {
       return (
@@ -1956,5 +1945,8 @@ export default {
     }
   }
 };
+</script>
+<script setup>
+useHead({ title: 'Mail' });
 </script>
 <style src="~/assets/coremx-webmail.css"></style>

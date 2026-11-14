@@ -1,5 +1,5 @@
 <template>
-  <v-container style="max-width: 1100px">
+  <v-container class="mx-admin" style="max-width: 1100px">
     <div class="d-flex align-center justify-space-between my-6">
       <div>
         <h1>Mail administration</h1>
@@ -152,7 +152,7 @@
       ><v-card v-if="wipeDevice" title="Remove this mail account from the device"
         ><v-card-text
           ><p>
-            CoreMX will ask {{ wipeDevice.label }} to remove this account's mail and calendar data on its next
+            The server will ask {{ wipeDevice.label }} to remove this account's mail and calendar data on its next
             connection, then revoke its device password.
           </p>
           <p class="mt-3">
@@ -181,7 +181,7 @@
             spellcheck="false"
           />
           <p>
-            Password and hardware restrictions are applied by the device. CoreMX enforces policy keys, expiry,
+            Password and hardware restrictions are applied by the device. The server enforces policy keys, expiry,
             attachment access, mail format and sync limits.
           </p>
           <v-alert v-if="error" type="error" class="mt-3">{{ error }}</v-alert></v-card-text

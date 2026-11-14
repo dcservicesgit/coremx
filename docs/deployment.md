@@ -4,6 +4,14 @@
 
 This checkout is qualified for the documented synthetic staging scenarios. It is not approved here for production Outlook service. The [MAPI gaps](mapi.md) are implementation blockers; physical clients, migration, internet delivery and production capacity remain open. Native protocols remain disabled by default.
 
+## Backup and inbound availability
+
+Preserve the complete KV data directory, including binlogs, binary payload files and snapshots, with application/identity state, configuration and all retained encryption keys. With S3 enabled, include every referenced object/version in the same recoverable state set. Retaining binlogs alone is insufficient. Stop all writers for a cold backup, or use a datastore-supported consistent snapshot procedure; copying changing files independently is not the tested procedure.
+
+The owned lab's `whole-service-checkpoint.sh` cold archive covers `/var/lib/coremxkv`, `/var/lib/coremx` and `/etc/coremx-lab`, including the KV binlogs and payloads. Same-guest restore has passed. Scheduled off-host backups, retention, a separate-host restore and coordinated S3 restore still need deployment acceptance.
+
+An inbound relay/catcher must persist the full envelope and message before replying SMTP 250, queue through a CoreMX outage, and retry temporary failures. CoreMX's native listener returns a temporary failure when the application worker is unavailable; the configured outbound relay is a separate function. Before relying on this design, test an outage with multiple messages and attachments, restart the catcher while mail remains queued, recover CoreMX, and reconcile content and receipts for loss or duplicates. This relay outage/restart campaign has not yet passed.
+
 ## Optional local S3 blob storage
 
 The default remains KV blob storage. Merge [the optional S3 overlay](../deploy/s3.example.json) into the existing configuration to select S3 for **new** MIME/attachment/upload blobs. Existing version-1 KV blobs remain readable. Mailbox records, outbox state, sync data, integrity manifests and recovery journals remain in durable encrypted KV. There is no automatic bulk migration and no silent write/read fallback when S3 fails.
