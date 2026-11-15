@@ -2460,6 +2460,15 @@ test('received source metadata stages, copies and saves without changing MIME, d
     await c.f.restart();current=c.f.scope.get('messages',message.id);assert.equal(current.blob,message.blob);assert.equal(current.mapiProperties[named],undefined);assert.equal(current.mapiProperties[0x1080].value,261);
 });
 
+test('complete CopyTo retains destination-only MIME properties absent from the source',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{});await c.rop(3,0,openMessageFields(c,message));
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(10,3,setProperties([[0x1042001f,'<destination-only@example.test>']]));
+    await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0));await c.rop(12,0,new Writer().u8(3).u8(2));
+    const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(copy.blob));
+    assert.equal(parsed.inReplyTo,'<destination-only@example.test>');assert.equal(copy.draft,false);assert.notEqual(copy.blob,message.blob);
+});
+
 test('received metadata save rejects stale or deleted messages instead of overwriting acknowledged changes',async t=>{
     const c=await mailboxSession(t),message=await c.f.deliver('Received stale test',new Date(),'Preserve body');
     await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));

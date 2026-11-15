@@ -20,7 +20,9 @@ async function copy(mail,auth,source,destination,op,objects,parent,property) {
     }
     const original=source.type==='message'&&!source.associated&&(!source.dirty||source.receivedOnly)
         ?require('./mapi-message-record').get(scope,source):undefined;
-    const complete=original&&op.id===0x39&&op.subobjects&&!(op.flags&2)&&
+    const pristine=![...destination.values||[]].some(([id])=>require('./mapi-message-content').MIME_IDS.has(id))&&
+        !destination.streamValues?.size&&!destination.recipients?.size&&!destination.attachments?.size&&!destination.removedMetadata?.size;
+    const complete=original&&pristine&&op.id===0x39&&op.subobjects&&!(op.flags&2)&&
         !scope.get('messages',destination.id)&&tags.every(tag=>selected.some(value=>value>>>16===tag>>>16));
     const snapshot=await download.source(mail,auth,source,{id:0x69,tags:selected,level:op.id===0x39&&!op.subobjects?1:0,flags:0,sendOptions:8},property);
     const context={...await upload.configure(mail,auth,destination,{sourceOperation:2,flags:0},objects,parent),logon:source.logon};

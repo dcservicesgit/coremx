@@ -133,7 +133,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
                 sha256: crypto.createHash('sha256').update(file.content).digest('hex'),
                 filenamePreserved: file.filename === 'CoreMX attachment proof — café.bin' }));
             const headerMatches = (header, roles) => JSON.stringify(addresses(header)) === JSON.stringify(roles.map(expected).sort());
-            items.push({ fixture: definition.key, folderType, sent, draft: item.draft,
+            items.push({ fixture: definition.key, folderType, sent, draft: item.draft,read:item.read,date:item.date,
                 itemIdSha256: crypto.createHash('sha256').update(item.id).digest('hex'),
                 mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),
                 fromMatches: headerMatches(parsed.from, [definition.sender]),
