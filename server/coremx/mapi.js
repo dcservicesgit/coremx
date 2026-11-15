@@ -5,6 +5,10 @@ const rops = require('./mapi-rops');
 const directory = require('./mapi-directory');
 const notifications = require('./mapi-notifications');
 const TTL = 15 * 60000;
+// Outlook can retain mailbox/directory contexts across several normal restarts
+// without sending Disconnect. Keep room for those contexts until idle expiry.
+const MAX_SESSIONS = 32;
+const MAX_DEVICE_SESSIONS = 16;
 const token = () => crypto.randomBytes(24).toString('base64url');
 const auxiliary = (reader) => {
     reader.sized(4104);
@@ -182,11 +186,11 @@ class Mapi {
                 session.mailbox === auth.mailbox.id && session.owner === auth.mailbox.owner &&
                 session.device === auth.device.id ? session : null;
             if (replacing?.busy) return this.reply(headers, null, 15);
-            if (
-                this.sessions.size - (replacing ? 1 : 0) >= 32 ||
-                [...this.sessions.values()].filter((s) => s.device === auth.device.id && s !== replacing).length >= 4
-            )
+            const deviceSessions=[...this.sessions.values()].filter(s=>s.device===auth.device.id&&s!==replacing).length;
+            if (this.sessions.size - (replacing ? 1 : 0) >= MAX_SESSIONS || deviceSessions >= MAX_DEVICE_SESSIONS) {
+                this.diagnostic('session-capacity',{endpoint,total:this.sessions.size,deviceSessions});
                 return { status: 503, headers: [['retry-after', '60']], body: '' };
+            }
             try {
                 let body;
                 if (type === 'Connect') {

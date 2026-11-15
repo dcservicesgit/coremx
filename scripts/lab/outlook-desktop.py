@@ -47,6 +47,7 @@ def main():
     script = r'''
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 if ($env:COMPUTERNAME -ne 'CENTRAL-WIN25') { throw 'Wrong Windows guest' }
 if ((Get-Content 'C:\CoreMXLab\Outlook\.owner') -ne 'coremx-outlook-20261115') { throw 'Wrong owner' }
 $root='C:\CoreMXLab\OutlookClient'
@@ -60,7 +61,7 @@ for ($i=0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
     if (Test-Path "$root\result.json") {
         try {
-            $result=Get-Content "$root\result.json" -Raw | ConvertFrom-Json
+            $result=Get-Content "$root\result.json" -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($result.RequestId -eq $action.RequestId -and (Get-ScheduledTask -TaskName $task.TaskName).State -ne 'Running') { $result | ConvertTo-Json -Depth 8; exit 0 }
         } catch {}
     }

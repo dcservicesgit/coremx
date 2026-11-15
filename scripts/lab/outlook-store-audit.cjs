@@ -6,7 +6,8 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     assert.equal(new URL(page.url()).hostname,'mail.coremx.test');
     const fixtures=[
         {key:'plain',subject:'CoreMX Outlook desktop acceptance 20261115',text:'CoreMX classic Outlook local delivery proof. Unicode: café — Zoë 🌍.'},
-        {key:'html',subject:'CoreMX Outlook HTML acceptance 20261115',text:'CoreMX formatted HTML proof: café — Zoë 🌍.'}
+        {key:'html',subject:'CoreMX Outlook HTML acceptance 20261115',text:'CoreMX formatted HTML proof: café — Zoë 🌍.'},
+        {key:'attachment',subject:'CoreMX Outlook attachment acceptance 20261115',text:'CoreMX attachment proof: café — Zoë 🌍.'}
     ];
     const credential=JSON.parse(await fs.readFile(path.join(evidence,'windows/outlook-device.json'),'utf8'));
     assert.equal(credential.email,'admin@alpha.coremx.test');assert.equal(credential.synthetic,true);
@@ -44,10 +45,17 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     const items=[];
     for(const item of list.items.filter(item=>fixtures.some(fixture=>fixture.subject===item.subject))) {
         const read=await api('read',{id:item.id,peek:true});
+        const attachmentProof=[];
+        if(item.subject===fixtures[2].subject)for(const file of read.attachments) {
+            const download=await api('attachment',{id:item.id,index:file.index,offset:0});
+            const bytes=Buffer.from(download.base64,'base64');assert.equal(bytes.length,download.total,'Complete bounded synthetic attachment');
+            attachmentProof.push({bytes:bytes.length,filenamePreserved:download.filename==='CoreMX attachment proof — café.bin',
+                sha256:crypto.createHash('sha256').update(bytes).digest('hex')});
+        }
         items.push({id:item.id,fixture:fixtures.find(fixture=>fixture.subject===item.subject).key,folderType:overview.folders.find(folder=>folder.id===item.folder)?.type,draft:item.draft,
             htmlBytes:Buffer.byteLength(read.html||''),textBytes:Buffer.byteLength(read.text||''),
             unicodePreserved:read.text.includes('café — Zoë 🌍'),
-            textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length});
+            textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length,attachmentProof});
     }
     const report={at:new Date().toISOString(),synthetic:true,total:list.total,items,approvedSelfCount,wireMetrics,
         inboundCount:inbound.total??inbound.held?.length??inbound.items?.length??null,

@@ -8,6 +8,7 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class CoreMXWindow {
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
@@ -16,7 +17,7 @@ public static class CoreMXWindow {
 '@
 $result=@{ Completed=$false; User=$env:USERNAME; Session=(Get-Process -Id $PID).SessionId; At=[DateTime]::UtcNow.ToString('o') }
 try {
-    $action=Get-Content "$root\action.json" -Raw | ConvertFrom-Json
+    $action=Get-Content "$root\action.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $result.RequestId=$action.RequestId
     $result.Action=$action.Type
     $desktop=[Windows.Automation.AutomationElement]::RootElement
@@ -32,18 +33,38 @@ try {
         $exe='C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE'
         if (-not (Test-Path $exe)) { throw 'Classic Outlook not installed' }
         Start-Process $exe -ArgumentList '/profiles'
+    } elseif ($action.Type -eq 'attachmentFixtureInfo') {
+        $path="$root\Fixtures\CoreMX attachment proof "+[char]0x2014+' caf'+[char]0x00e9+'.bin'
+        $result.FixtureExists=Test-Path -LiteralPath $path -PathType Leaf
+        if ($result.FixtureExists) {
+            $result.FixtureSha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            $result.FixtureBytes=(Get-Item -LiteralPath $path).Length
+        }
+    } elseif ($action.Type -eq 'outlookCapabilities') {
+        $outlook=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+        $session=$outlook.Session
+        if ($session.CurrentProfileName -ne 'CoreMX-Online-20261115') { throw 'Wrong Outlook profile' }
+        $stores=@($session.Stores | Where-Object { $_.DisplayName -eq 'admin@alpha.coremx.test' })
+        if ($stores.Count -ne 1) { throw 'Wrong Outlook store' }
+        try { $result.StoreSupportMask=$stores[0].PropertyAccessor.GetProperty('http://schemas.microsoft.com/mapi/proptag/0x340D0003') }
+        catch { $result.StoreSupportMaskError=$_.Exception.InnerException.HResult }
+        $item=$outlook.ActiveInspector().CurrentItem
+        if ($item.Subject -ne 'CoreMX Outlook attachment acceptance 20261115') { throw 'Wrong attachment fixture' }
+        $result.AttachmentCount=$item.Attachments.Count
+        $path='C:\CoreMXLab\OutlookClient\Fixtures\CoreMX attachment proof '+[char]0x2014+' caf'+[char]0x00e9+'.bin'
+        $result.FixtureSha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     } elseif ($action.Type -eq 'keys') {
         if ($action.Window) {
             $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -match $action.Window })
             if ($windows.Count -ne 1) { throw 'Expected one keyboard target window' }
-            [CoreMXWindow]::SetForegroundWindow([IntPtr]$windows[0].Current.NativeWindowHandle) | Out-Null
+            if ([CoreMXWindow]::GetForegroundWindow() -ne [IntPtr]$windows[0].Current.NativeWindowHandle) { [CoreMXWindow]::SetForegroundWindow([IntPtr]$windows[0].Current.NativeWindowHandle) | Out-Null }
         }
         [Windows.Forms.SendKeys]::SendWait($action.Keys)
     } elseif ($action.Type -in @('invoke','set')) {
         $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition))
         $window=@($windows | Where-Object { $_.Current.Name -match $action.Window })
         if ($window.Count -ne 1) { throw "Expected one target window; found $($window.Count)" }
-        [CoreMXWindow]::SetForegroundWindow([IntPtr]$window[0].Current.NativeWindowHandle) | Out-Null
+        if ([CoreMXWindow]::GetForegroundWindow() -ne [IntPtr]$window[0].Current.NativeWindowHandle) { [CoreMXWindow]::SetForegroundWindow([IntPtr]$window[0].Current.NativeWindowHandle) | Out-Null }
         $controls=@($window[0].FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition))
         $target=@($controls | Where-Object {
             (-not $_.Current.IsOffscreen) -and

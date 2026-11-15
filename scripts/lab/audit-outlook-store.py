@@ -13,7 +13,7 @@ STATE = ROOT / '.cache/live-acceptance/windows'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True)
-    parser.add_argument('--approve', choices=['plain', 'html'])
+    parser.add_argument('--approve', choices=['plain', 'html', 'attachment'])
     parser.add_argument('--recover-html-queue', action='store_true')
     args = parser.parse_args()
     assert not (args.approve and args.recover_html_queue), 'Run approvals and queue recovery separately'
@@ -26,7 +26,7 @@ def main():
     ssh = ['ssh', '-S', str(control), '-F', str(config)]
     command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-store-audit']
     if args.approve:
-        command.append('--outlook-approve-self' if args.approve == 'plain' else '--outlook-approve-html-self')
+        command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self'}[args.approve])
     if args.recover_html_queue: command.append('--outlook-recover-html-queue')
     target = STATE / (args.label + '-browser.log')
     descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

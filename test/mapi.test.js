@@ -1058,6 +1058,40 @@ test('MAPI reconnect replaces only its authenticated endpoint context without ex
     assert.equal((await c.call('DNToMId', new Writer().u32(0).u8(0).u32(0).finish(), { target: '/mapi/nspi/' })).headers['x-responsecode'], '0');
 });
 
+test('Outlook restart contexts remain usable within bounded per-device and global capacity', async t => {
+    const f=await fixture(t),{Mapi}=require('../server/coremx/mapi'),mapi=new Mapi(f.mail);
+    const devices=await Promise.all(['first','second','third'].map(name=>f.mail.issueDevice(f.box,name,'mapi')));
+    let serial=0;
+    const call=async(device,type='Connect',cookie='',endpoint='mail')=>{
+        const bytes=type==='PING'?Buffer.alloc(0):endpoint==='mail'
+            ?new Writer().string(dn(f.box)).u32(0).u32(1252).u32(1033).u32(1033).u32(0).finish()
+            :new Writer().u32(0).u8(0).u32(0).finish();
+        return mapi.handle({method:'POST',target:'/mapi/'+(endpoint==='mail'?'emsmdb':'nspi')+'/',peer:'local-test'},
+            {authorization:'Basic '+Buffer.from(f.box.email+':'+device.secret).toString('base64'),
+                'content-type':'application/mapi-http','x-requesttype':type,'x-requestid':'capacity:'+ ++serial,cookie},bytes);
+    };
+    const cookie=response=>response.headers.filter(([name])=>name==='set-cookie').map(([,value])=>value.split(';')[0]).join('; ');
+    const first=[];
+    for(let i=0;i<16;i++) {
+        const response=await call(devices[0],i%2?'Bind':'Connect','',i%2?'directory':'mail');
+        assert.equal(response.status,200);assert.equal(Object.fromEntries(response.headers)['x-responsecode'],'0');first.push(response);
+    }
+    assert.equal(mapi.sessions.size,16);
+    assert.equal((await call(devices[0])).status,503,'Do not evict live contexts to admit another');
+    assert.equal(Object.fromEntries((await call(devices[0],'PING',cookie(first[0]))).headers)['x-responsecode'],'0');
+    const replacement=await call(devices[0],'Connect',cookie(first[0]));
+    assert.equal(replacement.status,200);assert.equal(mapi.sessions.size,16,'Authenticated replacement needs no extra slot');
+    assert.equal(Object.fromEntries((await call(devices[0],'PING',cookie(first[0]))).headers)['x-responsecode'],'10');
+    assert.equal(Object.fromEntries((await call(devices[0],'PING',cookie(first[1]),'directory')).headers)['x-responsecode'],'0');
+    for(let i=0;i<16;i++)assert.equal((await call(devices[1])).status,200);
+    assert.equal(mapi.sessions.size,32);assert.equal((await call(devices[2])).status,503,'Global bound remains enforced');
+    const expired=[...mapi.sessions.values()].find(session=>session.device===devices[0].id&&session.endpoint==='mail');
+    expired.expires=Date.now()-1;
+    assert.equal((await call(devices[2])).status,200,'Only expired idle contexts are reclaimed');
+    assert.equal(mapi.sessions.size,32);assert.equal(mapi.sessions.has(expired.id),false);
+    for(const session of [...mapi.sessions.values()])mapi.drop(session);
+});
+
 test('MAPI retries replay exact responses and changed bodies cannot reuse old sequence cookies', async (t) => {
     const c = await client(t);
     await c.connect();
