@@ -13,10 +13,11 @@ STATE = ROOT / '.cache/live-acceptance/windows'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True)
-    parser.add_argument('--approve', choices=['plain', 'html', 'attachment', 'cold-attachment', 'direct-attachment'])
+    parser.add_argument('--approve', choices=['plain', 'html', 'attachment', 'cold-attachment', 'direct-attachment', 'forward-attachment'])
     parser.add_argument('--recover-html-queue', action='store_true')
+    parser.add_argument('--recipients', choices=['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count'])
     args = parser.parse_args()
-    assert not (args.approve and args.recover_html_queue), 'Run approvals and queue recovery separately'
+    assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients)]) <= 1, 'Run separate fixture mutation modes'
     assert args.label.replace('-', '').replace('_', '').isalnum(), 'Simple evidence label required'
     control = STATE / 'outlook-audit-socks.sock'
     with socket.socket() as probe:
@@ -24,10 +25,11 @@ def main():
     assert not control.exists(), 'Preserve existing control socket'
     config = ROOT / '.cache/live-acceptance/ssh_config'
     ssh = ['ssh', '-S', str(control), '-F', str(config)]
-    command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-store-audit']
+    command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-recipient-audit' if args.recipients else '--outlook-store-audit']
     if args.approve:
-        command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self','cold-attachment':'--outlook-approve-cold-attachment-self','direct-attachment':'--outlook-approve-direct-attachment-self'}[args.approve])
+        command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self','cold-attachment':'--outlook-approve-cold-attachment-self','direct-attachment':'--outlook-approve-direct-attachment-self','forward-attachment':'--outlook-approve-forward-attachment-self'}[args.approve])
     if args.recover_html_queue: command.append('--outlook-recover-html-queue')
+    if args.recipients: command.append('--outlook-recipients-mode=' + args.recipients)
     target = STATE / (args.label + '-browser.log')
     descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, 'w') as log:
@@ -43,7 +45,7 @@ def main():
             result = json.loads(line)
         except ValueError:
             continue
-        if isinstance(result, dict) and 'audit' in result:
+        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result):
             print(json.dumps(result))
 
 if __name__ == '__main__':

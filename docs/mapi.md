@@ -1,6 +1,6 @@
 # Experimental MAPI/HTTP
 
-`coremx.experimentalMAPI` defaults to `false`. This implements a bounded subset of MAPI/HTTP over the existing CentralFW ingress. It is **not yet an Outlook-compatible Exchange replacement**. Classic Outlook LTSC 2024 now exercises an isolated Windows profile against the deployed lab, including authentication, discovery, address-book binding and mailbox Execute requests. Full mailbox opening, synchronization and daily client workflows remain acceptance gates; the protocol gaps below are release blockers.
+`coremx.experimentalMAPI` defaults to `false`. This implements a bounded subset of MAPI/HTTP over the existing CentralFW ingress. It is **not yet an Outlook-compatible Exchange replacement**. Classic Outlook LTSC 2024 now exercises an isolated Windows profile against the deployed lab, including authentication, discovery, address-book binding and mailbox Execute requests. Online Inbox reads, plain/HTML self-delivery and a binary attachment round trip are now demonstrated in actual Outlook, including native download with an independent hash. Cached synchronization and the remaining daily workflows are acceptance gates; the protocol gaps below are release blockers.
 
 ## Implemented
 
@@ -60,14 +60,14 @@ FastTransfer snapshots share the 2 MiB session-state budget, including atom meta
 ## Remaining implementation and acceptance
 
 - Embedded message objects, attachment methods other than by-value, stream copy/clone/locking, and larger staged uploads backed by encrypted storage.
-- FastTransfer uploads and folder/message-list transfers, larger transfers backed by encrypted spooling, and complete native reply/compose save acceptance.
+- Folder/message-list FastTransfer, larger transfers backed by encrypted spooling, and broader native reply/reply-all/forward acceptance. Bounded ordinary message/attachment uploads and native reply save/reopen are demonstrated.
 - Cached-mode incremental change synchronization, including associated contents, durable change tracking and offline imports/reconciliation.
 - Full real-client notification refresh/reconnect and broader notification workflows.
 - Broader property semantics and named-property values, restrictions, sorting and folder/message operations; actual reply/reply-all/forward and recipient-editing acceptance.
 - Broader NSPI operations used for address-book browsing and name resolution; offline address book support.
 - Compressed/chained extended buffers, additional codepages and authentication schemes required by target client policy.
 - Calendar/contact/task MAPI mapping, meeting workflows, delegation and public folders.
-- Complete real-client mailbox opening, browsing, send/receive, attachment, retry and offline/reconnect acceptance. Initial profile/discovery evidence does not establish these workflows.
+- Complete real-client browsing, multi-recipient/inline-image/multiple-attachment workflows, retry and offline/reconnect acceptance. The demonstrated online workflows do not establish whole-client compatibility.
 
 ## Verification of attachments and streams
 
@@ -90,3 +90,7 @@ Protocol references: Microsoft [MS-OXCROPS](https://learn.microsoft.com/en-us/op
 Folder GetMessageStatus reads resolve existing mailbox-scoped ordinary/associated messages without requiring a message handle; absent client status is zero. Dynamic search-folder reads are restricted to actual matching links. Following [MS-OXCROPS 2.2.6.9.2](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcrops/a0e86049-6b2f-4453-b4eb-91844345b802), both success and failure responses use the SetMessageStatus response ID (`0x20`). Status mutation through SetMessageStatus is not implemented.
 
 Attachment objects and rows expose the required binary [RecordKey](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/pidtagrecordkey-canonical-property) and InstanceKey. Keys bind the mailbox, message and attachment identity, survive reopen/restart, and differ on copied objects. Legacy MIME parts derive an identity from mailbox/message/part index; the first MAPI save preserves it in the existing attachment metadata. Client property writes cannot replace these keys.
+
+Ordinary message SearchKeys are available before first save, remain stable through edits/restart and are retained with bounded typed metadata through queue/cancellation/Sent creation. FastTransfer carries the data's SearchKey into copies while the new object retains its own record identity. Ordinary property writes/deletion cannot replace it. Legacy MIME messages derive stable keys until first save/copy. This follows Microsoft's [SearchKey creation/copy semantics](https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/mapi-record-and-search-keys); it does not implement ICS change keys or reconciliation.
+
+Message count changes invalidate the containing hierarchy views as well as contents views, including shallow/recursive scope, read-state changes and old/new parents on moves. Scoped ordinary message edits also invalidate hierarchy rows for affected dynamic search folders. NoNotifications and mailbox boundaries remain enforced. Native live item/unread-count acceptance is tracked separately as OL-057.

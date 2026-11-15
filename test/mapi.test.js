@@ -2519,3 +2519,43 @@ test('legacy message search keys survive FastTransfer copies with different reco
     const record=async input=>{const r=(await next.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(0x0ff90102))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);return Buffer.from(r.take(r.u16()));};
     assert.notDeepEqual(await record(1),await record(3));
 });
+
+async function hierarchyNotifications(c){
+    const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations,handles=[];
+    while(r.offset<r.bytes.length){assert.equal(r.u8(),0x2a);handles.push(r.u32());assert.equal(r.u8(),0);assert.equal(r.u16(),0x100);assert.equal(r.u16(),1);}
+    return handles.sort((a,b)=>a-b);
+}
+test('hierarchy count notifications follow message delivery, read changes and deletion within the visible folder scope',async t=>{
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    await c.rop(4,1,new Writer().u8(2).u8(0));await c.rop(4,1,new Writer().u8(3).u8(16));
+    await c.rop(2,0,new Writer().u8(4).u64(fid(c.f.box,'mapi_root')).u8(0));await c.rop(4,4,new Writer().u8(5).u8(4));
+    await c.rop(2,0,new Writer().u8(6).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(4,6,new Writer().u8(7).u8(0));
+    await c.rop(0x1c,6,createFolderFields('Count child',1,8,1));const child=c.f.scope.list('folders',folder=>folder.name==='Count child')[0];
+    const expected=[c.handles[2],c.handles[5]].sort((a,b)=>a-b),message=await c.f.deliver('Live count');
+    assert.deepEqual(await hierarchyNotifications(c),expected);
+    await c.f.scope.transaction('second-client-read',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),read:true}}]);
+    assert.deepEqual(await hierarchyNotifications(c),expected);
+    const moved=[...expected,c.handles[7]].sort((a,b)=>a-b);
+    await c.f.scope.transaction('second-client-move',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),folder:child.id}}]);
+    assert.deepEqual(await hierarchyNotifications(c),moved);
+    await c.f.scope.transaction('second-client-restore',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),folder:inbox.id}}]);
+    assert.deepEqual(await hierarchyNotifications(c),moved);
+    await c.f.scope.transaction('second-client-subject',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),subject:'Changed subject'}}]);
+    assert.deepEqual(await hierarchyNotifications(c),[]);
+    await c.f.scope.transaction('second-client-delete',()=>[{collection:'messages',id:message.id,value:null}]);
+    assert.deepEqual(await hierarchyNotifications(c),expected);
+    const other=await c.f.mail.createMailbox({email:'hierarchy-other@example.test',owner:'another-owner'});
+    await c.f.deliver('Other mailbox',new Date(),'Body',other.email);assert.deepEqual(await hierarchyNotifications(c),[]);
+});
+test('hierarchy search-folder counts invalidate on scoped message content changes',async t=>{
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_search')).u8(0));
+    await c.rop(0x1c,1,createFolderFields('Count search',1,2,2));
+    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Keep'),[fid(c.f.box,inbox.id)]));
+    await c.rop(4,1,new Writer().u8(3).u8(0));
+    await c.rop(2,0,new Writer().u8(4).u64(fid(c.f.box,'mapi_ipm')).u8(0));await c.rop(4,4,new Writer().u8(5).u8(0));
+    const message=await c.f.deliver('Discard');assert.deepEqual(await hierarchyNotifications(c),[c.handles[3],c.handles[5]].sort((a,b)=>a-b));
+    await c.f.scope.transaction('second-client-search-change',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),subject:'Keep'}}]);
+    assert.deepEqual(await hierarchyNotifications(c),[c.handles[3]]);
+});

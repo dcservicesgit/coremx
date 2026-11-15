@@ -3,13 +3,16 @@ const { Writer } = require('./mapi-binary');
 const { fid } = require('./mapi-identifiers');
 const MAX_EVENTS = 256;
 const folderParent = record => record.parent === '0' ? 'mapi_ipm' : record.parent;
+function parentOf(scope,id) {
+    const folder=scope.get('folders',id);
+    return folder ? folderParent(folder) : id.startsWith('mapi_')&&id!=='mapi_root' ? 'mapi_root' : null;
+}
 function below(scope,id,root) {
     const seen=new Set();
     while(id&&!seen.has(id)&&seen.size<512) {
         if(id===root)return true;
         seen.add(id);
-        const folder=scope.get('folders',id);
-        id=folder ? folderParent(folder) : id.startsWith('mapi_')&&id!=='mapi_root' ? 'mapi_root' : null;
+        id=parentOf(scope,id);
     }
     return false;
 }
@@ -63,6 +66,19 @@ function change(mail,session,record,previous=[]) {
         const oldFolder = before && (message ? before.folder : before.recordId);
         const type = !before ? 4 : !after ? 8
             : (message ? before.folder!==after.folder : folderParent(before)!==folderParent(after)) ? 0x20 : 0x10;
+        const scope=mail.store.forMailbox(box.id),countFolders=new Set();
+        if(message) {
+            // Hierarchy rows cache folder counts even when the folder record
+            // itself did not change. Invalidate their containing hierarchy.
+            if(!before||!after||before.folder!==after.folder||(!associated&&!!before.read!==!!after.read))
+                for(const id of [folder,oldFolder].filter(Boolean))countFolders.add(id);
+            if(!associated)for(const search of scope.list('folders',f=>f.searchFolder&&f.searchCriteria)) {
+                const criteria=search.searchCriteria;
+                if([folder,oldFolder].filter(Boolean).some(id=>criteria.folders.some(root=>id===root||(criteria.recursive&&below(scope,id,root)))))
+                    countFolders.add(search.id);
+            }
+        }
+        const countParents=[...countFolders].map(id=>parentOf(scope,id)).filter(Boolean);
         for (const [handle,object] of session.objects) {
             if (object.type==='subscription') {
                 const searchTarget=!object.wholeStore && !object.message && message && mail.store.forMailbox(box.id).list('folders',f=>f.searchFolder&&fid(box,f.id)===object.folder)[0];
@@ -86,10 +102,10 @@ function change(mail,session,record,previous=[]) {
                 }
             }
             if (object.type==='table' && !object.softDeletes && !object.noNotifications && !object.attachmentTable && !object.rules && !object.permissions) {
-                const parents=message ? [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
+                const parents=message ? object.hierarchy ? countParents : [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
                 const searchChanged=!associated && !object.associated && !object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
                 const containsParent=object.hierarchy&&object.depth ? parents.some(id=>below(mail.store.forMailbox(box.id),id,object.folder)) : parents.includes(object.folder);
-                if (searchChanged || ((object.hierarchy ? !message : message&&!!object.associated===associated) && containsParent))
+                if (searchChanged || ((object.hierarchy ? !message||countParents.length>0 : message&&!!object.associated===associated) && containsParent))
                     enqueue(session,handle,object,new Writer().u16(object.hierarchy ? 0x100 : 0x8100).u16(1).finish(),'table:'+handle);
             }
         }

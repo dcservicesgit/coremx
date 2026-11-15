@@ -9,7 +9,8 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         {key:'html',subject:'CoreMX Outlook HTML acceptance 20261115',text:'CoreMX formatted HTML proof: café — Zoë 🌍.'},
         {key:'attachment',attachment:true,subject:'CoreMX Outlook attachment acceptance 20261115',text:'CoreMX attachment proof: café — Zoë 🌍.'},
         {key:'cold-attachment',attachment:true,subject:'CoreMX Outlook cold attachment acceptance 20261115',text:'CoreMX cold attachment proof: café — Zoë 🌍.'},
-        {key:'direct-attachment',attachment:true,subject:'CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.'}
+        {key:'direct-attachment',attachment:true,subject:'CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.'},
+        {key:'forward-attachment',attachment:true,subject:'FW: CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.',comment:'CoreMX native forwarding proof.'}
     ];
     const credential=JSON.parse(await fs.readFile(path.join(evidence,'windows/outlook-device.json'),'utf8'));
     assert.equal(credential.email,'admin@alpha.coremx.test');assert.equal(credential.synthetic,true);
@@ -42,7 +43,9 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         const held=await api('inbound',{action:'read',id:matches[0].id});
         // The review API replaces inline HTML tags with spaces. Compare every
         // non-whitespace character, retaining exact sender/subject/uniqueness guards.
-        assert.equal(held.text.replace(/\s/g,''),fixture.text.replace(/\s/g,''));
+        const review=held.text.replace(/\s/g,''),expected=fixture.text.replace(/\s/g,'');
+        if(fixture.comment){assert.ok(review.startsWith(fixture.comment.replace(/\s/g,'')));assert.ok(review.includes(expected));}
+        else assert.equal(review,expected);
         assert.equal((await api('inbound',{action:'approve',id:held.id})).approved,true);approvedSelfCount=1;
     }
     const overview=await api('overview'),list=await api('list',{limit:100}),inbound=await api('inbound'),outbox=await api('outbox');
@@ -50,6 +53,7 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     for(const item of list.items.filter(item=>fixtures.some(fixture=>fixture.subject===item.subject))) {
         const read=await api('read',{id:item.id,peek:true});
         const attachmentProof=[];
+        const fixture=fixtures.find(fixture=>fixture.subject===item.subject);
         const visibleText=read.text||await page.evaluate(html=>new DOMParser().parseFromString(html,'text/html').body.textContent,read.html||'');
         if(fixtures.find(fixture=>fixture.subject===item.subject)?.attachment)for(const file of read.attachments) {
             const download=await api('attachment',{id:item.id,index:file.index,offset:0});
@@ -60,6 +64,7 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         items.push({id:item.id,fixture:fixtures.find(fixture=>fixture.subject===item.subject).key,folderType:overview.folders.find(folder=>folder.id===item.folder)?.type,draft:item.draft,
             htmlBytes:Buffer.byteLength(read.html||''),textBytes:Buffer.byteLength(read.text||''),
             unicodePreserved:visibleText.includes('café — Zoë 🌍'),
+            ...(fixture.comment?{quotePreserved:visibleText.replace(/\s/g,'').includes(fixture.text.replace(/\s/g,'')),commentPreserved:visibleText.trimStart().startsWith(fixture.comment)}:{}),
             textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length,attachmentProof});
     }
     const report={at:new Date().toISOString(),synthetic:true,total:list.total,items,approvedSelfCount,wireMetrics,

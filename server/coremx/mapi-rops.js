@@ -643,6 +643,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             propertyTag: op.tag?.toString(16) ?? null,
             transferPropertyTag:op.transferPropertyTag?.toString(16)??null,
             propertyProblems: op.propertyProblems ?? null,
+            notificationTypes:op.notificationTypes??null,wholeStore:op.wholeStore??null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null,
             level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null
         });

@@ -1,0 +1,150 @@
+'use strict';
+// Only the owned private Outlook lab, using the ordinary passkey-authorized API.
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const assert = require('node:assert/strict');
+const { simpleParser } = require('mailparser');
+const normalize = value => String(value || '').replace(/\s/g, '');
+module.exports = async (page, evidence, mode = 'audit') => {
+    assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
+    assert.ok(['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count'].includes(mode));
+    const root = path.join(evidence, 'windows');
+    const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
+    assert.equal(credential.synthetic, true);
+    assert.equal(credential.email, 'admin@alpha.coremx.test');
+    const call = async (handle, data = {}) => {
+        const result = await page.evaluate(async ({ handle, data }) => {
+            const app = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$nuxt;
+            return app.$dcsajax({ Controller: 'coremx', handle, data, networkOnly: true, suppressAlerts: true });
+        }, { handle, data });
+        assert.equal(result.status, 100, 'Owned Outlook recipient fixture API');
+        return result.payload;
+    };
+    const mail = (box, handle, data = {}) => call('mail.' + handle, { ...data, mailbox: box.id });
+    const state = await call('list');
+    assert.equal(state.admin, true);
+    const primary = state.ownedMailboxes.find(box => box.id === credential.mailbox);
+    assert.equal(primary?.email, credential.email);
+    const filename = path.join(root, 'outlook-recipient-mailboxes.json');
+    let fixture;
+    try { fixture = JSON.parse(await fs.readFile(filename, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (mode === 'prepare' && !fixture) {
+        const boxes = [{ role: 'to', id: primary.id, email: primary.email }];
+        for (const role of ['cc', 'bcc']) {
+            const email = 'outlook-' + role + '-20261115@alpha.coremx.test';
+            assert.equal(state.mailboxes.some(box => box.email === email), false, 'Preserve any pre-existing mailbox');
+            boxes.push({ role, id: null, email });
+        }
+        fixture = { owner: 'coremx-outlook-20261115', synthetic: true, mailboxOwner: primary.owner, boxes };
+        // Retain the exact plan before mutation so an interrupted setup can resume.
+        await fs.writeFile(filename, JSON.stringify(fixture, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    }
+    if (mode === 'prepare') {
+        assert.equal(fixture?.owner, 'coremx-outlook-20261115');
+        assert.equal(fixture.mailboxOwner, primary.owner);
+        for (const planned of fixture.boxes.filter(box => box.role !== 'to' && !box.id)) {
+            assert.equal(planned.email, 'outlook-' + planned.role + '-20261115@alpha.coremx.test');
+            assert.ok(['cc', 'bcc'].includes(planned.role));
+            const existing = state.mailboxes.find(box => box.email === planned.email);
+            const box = existing || await call('createMailbox', { email: planned.email, owner: primary.owner, quotaBytes: 8 * 1024 * 1024 });
+            assert.equal(box.email, planned.email);
+            assert.equal(box.owner, primary.owner);
+            assert.equal(box.quotaBytes, 8 * 1024 * 1024);
+            planned.id = box.id;
+            await fs.writeFile(filename + '.next', JSON.stringify(fixture, null, 2) + '\n', { mode: 0o600 });
+            await fs.rename(filename + '.next', filename);
+        }
+    }
+    assert.equal(fixture?.owner, 'coremx-outlook-20261115');
+    assert.equal(fixture.synthetic, true);
+    assert.equal(fixture.boxes.length, 3);
+    const current = await call('list');
+    for (const box of fixture.boxes) {
+        const owned = current.ownedMailboxes.find(item => item.id === box.id);
+        assert.equal(owned?.email, box.email);
+        assert.equal(owned.owner, primary.owner);
+        assert.equal(owned.enabled, true);
+    }
+    const expected = role => fixture.boxes.find(box => box.role === role).email;
+    const definitions = [
+        { key: 'recipients', subject: 'CoreMX Outlook recipient acceptance 20261115', text: 'CoreMX To Cc Bcc proof: café — Zoë 🌍.', sender: 'to', to: ['to'], cc: ['cc'], bcc: ['bcc'], attachments: 1 },
+        { key: 'reply-all-source', subject: 'CoreMX Outlook reply all source 20261115', text: 'CoreMX reply all source proof: café — Zoë 🌍.', sender: 'cc', to: ['to'], cc: ['bcc'], bcc: [], attachments: 0 },
+        { key: 'reply-all', subject: 'RE: CoreMX Outlook reply all source 20261115', text: 'CoreMX reply all source proof: café — Zoë 🌍.', comment: 'CoreMX native reply all proof.', sender: 'to', to: ['cc'], cc: ['bcc'], bcc: [], attachments: 0 },
+        { key: 'live-count', subject: 'CoreMX Outlook live count acceptance 20261115', text: 'CoreMX live count proof: café — Zoë 🌍.', sender: 'cc', to: ['to'], cc: [], bcc: [], attachments: 0 }
+    ];
+    if (['seed-reply-all', 'seed-count'].includes(mode)) {
+        const source = definitions.find(item => item.key === (mode === 'seed-count' ? 'live-count' : 'reply-all-source')), sender = fixture.boxes.find(box => box.role === source.sender);
+        const queued = await mail(sender, 'send', { clientId: mode === 'seed-count' ? 'outlook-live-count-20261115' : 'outlook-reply-all-source-20261115',
+            to: expected('to'), cc: source.cc.map(expected).join(',') || undefined, subject: source.subject, text: source.text });
+        assert.equal(queued.queued, true);
+    }
+    const sourceBox = fixture.boxes.find(box => box.role === 'cc');
+    const sourceFolders = (await mail(sourceBox, 'overview')).folders;
+    const sourceSent = (await mail(sourceBox, 'list', { limit: 100 })).items.filter(item =>
+        item.subject === definitions[1].subject && sourceFolders.find(folder => folder.id === item.folder)?.type === 5);
+    assert.ok(sourceSent.length <= 1, 'Idempotent reply-all source submission');
+    let sourceMessageId;
+    if (sourceSent.length) {
+        const raw = await mail(sourceBox, 'raw', { id: sourceSent[0].id, offset: 0 });
+        const bytes = Buffer.from(raw.base64, 'base64');assert.equal(bytes.length, raw.total);
+        sourceMessageId = (await simpleParser(bytes)).messageId;
+    }
+    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count' }[mode];
+    const addresses = value => (value?.value || []).map(row => row.address.toLowerCase()).sort();
+    const matchesBody = (body, definition) => definition.comment
+        ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
+        : normalize(body) === normalize(definition.text);
+    let approved = 0;
+    const boxes = [];
+    for (const box of fixture.boxes) {
+        const inbound = await mail(box, 'inbound');
+        const holds = [];
+        for (const definition of definitions) {
+            let held = inbound.items.filter(item => item.subject === definition.subject && item.sender === expected(definition.sender));
+            assert.ok(held.length <= 1, 'No duplicate recipient delivery');
+            if (approving === definition.key && [...definition.to, ...definition.cc, ...definition.bcc].includes(box.role)) {
+                assert.equal(held.length, 1, 'Approve only the unique synthetic message per recipient');
+                const read = await mail(box, 'inbound', { action: 'read', id: held[0].id });
+                assert.equal(matchesBody(read.text, definition), true);
+                assert.equal((await mail(box, 'inbound', { action: 'approve', id: read.id })).approved, true);
+                approved++;
+                held = [];
+            }
+            holds.push({ fixture: definition.key, count: held.length });
+        }
+        const folders = (await mail(box, 'overview')).folders;
+        const list = await mail(box, 'list', { limit: 100 });
+        const items = [];
+        for (const item of list.items.filter(item => definitions.some(definition => definition.subject === item.subject))) {
+            const definition = definitions.find(definition => definition.subject === item.subject);
+            await mail(box, 'read', { id: item.id, peek: true });
+            const raw = await mail(box, 'raw', { id: item.id, offset: 0 });
+            const bytes = Buffer.from(raw.base64, 'base64');
+            assert.equal(bytes.length, raw.total, 'Complete bounded synthetic recipient fixture');
+            const parsed = await simpleParser(bytes, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true });
+            const sent = folders.find(folder => folder.id === item.folder)?.type === 5;
+            const body = parsed.text || await page.evaluate(html => new DOMParser().parseFromString(html, 'text/html').body.textContent, parsed.html || '');
+            const attachments = parsed.attachments.map(file => ({ bytes: file.content.length,
+                sha256: crypto.createHash('sha256').update(file.content).digest('hex'),
+                filenamePreserved: file.filename === 'CoreMX attachment proof — café.bin' }));
+            const headerMatches = (header, roles) => JSON.stringify(addresses(header)) === JSON.stringify(roles.map(expected).sort());
+            items.push({ fixture: definition.key, sent, draft: item.draft, bodyMatches: matchesBody(body, definition),
+                fromMatches: headerMatches(parsed.from, [definition.sender]),
+                toMatches: headerMatches(parsed.to, definition.to), ccMatches: headerMatches(parsed.cc, definition.cc),
+                bccMatches: sent ? headerMatches(parsed.bcc, definition.bcc) : !parsed.headers.has('bcc'),
+                attachmentCountMatches: attachments.length === definition.attachments,
+                ...(definition.key === 'reply-all' ? { threadingMatches: !!sourceMessageId && parsed.inReplyTo === sourceMessageId &&
+                    (Array.isArray(parsed.references) ? parsed.references : [parsed.references]).includes(sourceMessageId) } : {}), attachments });
+        }
+        const queue = await mail(box, 'outbox');
+        boxes.push({ role: box.role, holds, fixtureCount: items.length, items,
+            folderCounts: folders.filter(folder => [2,3,5].includes(folder.type)).map(folder => ({ type: folder.type, count: folder.count, unread: folder.unread })), outboxCount: queue.total,
+            pending: queue.items.filter(item => definitions.some(definition => definition.subject === item.subject)).map(item => ({ status: item.status, attempts: item.attempts, code: item.lastError?.code || null })) });
+    }
+    const report = { at: new Date().toISOString(), synthetic: true, mode, approved, boxes };
+    const name = 'outlook-recipient-audit-' + Date.now() + '.json';
+    await fs.writeFile(path.join(root, name), JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    console.log(JSON.stringify({ recipientAudit: name, ...report }));
+};
