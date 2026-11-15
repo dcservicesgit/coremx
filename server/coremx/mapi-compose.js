@@ -71,7 +71,7 @@ function recipients(r, columns) {
             unicode = !!(flags & 0x200),
             addressType = flags & 7;
         if (![0, 1, 3].includes(addressType) || flags & 0x7880) unsupported();
-        let email, legacyDN;
+        let email, legacyDN,name;
         if (addressType === 1) {
             if (row.u8()) unsupported();
             row.u8();
@@ -79,7 +79,7 @@ function recipients(r, columns) {
         }
         if (!addressType && flags & 0x8000 && row.string().toUpperCase() !== 'SMTP') unsupported();
         if (flags & 8) email = row.string(unicode);
-        if (flags & 0x10) row.string(unicode);
+        if (flags & 0x10) name=row.string(unicode);
         if (flags & 0x400) row.string(unicode);
         if (flags & 0x20) row.string(unicode);
         const n = row.u16();
@@ -96,9 +96,10 @@ function recipients(r, columns) {
             if (flag !== 0) throw new Error('Invalid recipient property flag');
             const parsed = value(row, columns[j] & 0xffff);
             if (columns[j] >>> 16 === 0x39fe && typeof parsed === 'string') email = parsed;
+            if (columns[j] >>> 16 === 0x3001 && typeof parsed === 'string') name = parsed;
         }
         row.end();
-        result.push({ id, type, email, legacyDN });
+        result.push({ id, type, email, legacyDN,name });
     }
     return result;
 }
@@ -120,7 +121,7 @@ async function prepare(mail, auth, object) {
         [3, parsed.bcc]
     ])
         for (const recipient of recipients?.value || [])
-            object.recipients.set(index++, { type, email: address(recipient.address) });
+            object.recipients.set(index++, { type, email: address(recipient.address),name:recipient.name||recipient.address });
 }
 async function updateRecipients(mail, auth, object, rows) {
     await prepare(mail, auth, object);
@@ -137,7 +138,7 @@ async function updateRecipients(mail, auth, object, rows) {
                 (box) => require('./mapi-rops').dn(box).toLowerCase() === row.legacyDN?.toLowerCase()
             )?.email;
         if (!email) unsupported();
-        next.set(row.id, { type: row.type, email: address(email) });
+        next.set(row.id, { type: row.type, email: address(email),name:row.name||email });
     }
     if (next.size > 100) unsupported();
     object.recipients = next;
@@ -156,7 +157,7 @@ async function save(mail, auth, object,force=false) {
         return streamed !== undefined ? streamed : object.values.has(id) ? object.values.get(id) : fallback;
     };
     const recipients = (type) =>
-        [...object.recipients.values()].filter((r) => r.type === type).map((r) => r.email);
+        [...object.recipients.values()].filter((r) => r.type === type).map((r) => ({address:r.email,name:r.name||''}));
     const hasText =
         object.values.has(0x1000) ||
         [...(object.streamValues?.keys() || [])].some((tag) => tag >>> 16 === 0x1000);

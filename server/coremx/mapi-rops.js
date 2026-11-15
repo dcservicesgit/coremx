@@ -18,6 +18,7 @@ const permissions = require('./mapi-permissions');
 const associated = require('./mapi-associated');
 const categories=require('./mapi-categories');
 const bookmarks=require('./mapi-bookmarks');
+const messageAddresses=require('./mapi-message-addresses');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -131,6 +132,12 @@ function decode(bytes) {
                 op.folder = r.u64();
                 op.associated = r.u8();
                 break;
+            case 0x0f:
+                op.rowId=r.u32();op.reserved=r.u16();break;
+            case 0x10:
+                op.reserved=r.u16();break;
+            case 0x0d:
+                r.u32();break; // Reserved, ignored by MS-OXCROPS.
             case 0x0a:
                 op.properties = composition.properties(r);
                 break;
@@ -305,6 +312,10 @@ async function property(mail, box, object, tag, cache = {}) {
         const value = identities.property(scope,box,object,identityItem,tag);
         if (value !== undefined) return value;
     }
+    if(object.type==='message') {
+        const value=await messageAddresses.property(mail,box,object,tag,cache);
+        if(value!==undefined)return value;
+    }
     const types = [
         0x3001, 0x3004, 0x3613, 0x0037,0x003d, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
     ].includes(id)
@@ -436,9 +447,8 @@ function encodeValue(tag, value) {
             return null;
     }
 }
-async function row(mail, box, object, columns, limit = 32768) {
+async function row(mail, box, object, columns, limit = 32768,cache = {}) {
     const values = [],
-        cache = {},
         properties = new Map();
     let used = 1;
     for (const tag of columns) {
@@ -521,6 +531,25 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         : op.id===0x11 || op.id===0x1d ? 7 : op.id===0x1c ? 17
         : op.id===0x7f ? 28 : op.id===0x56 && op.flags===2 && op.names.length ? 8+op.names.length*2 : 0;
     let objects = state.clone(session.objects);
+    // Keep at most one parsed MIME snapshot across adjacent OpenMessage and
+    // GetProperties reads. Never retain message bodies in the session state.
+    let parsedSnapshot;
+    const readCache=object=>{
+        if(object.type!=='message'||object.associated)return {};
+        const blob=scope.get('messages',object.id)?.blob;
+        const key=object.id+':'+blob;
+        if(parsedSnapshot?.key!==key)parsedSnapshot={key,cache:{}};
+        return parsedSnapshot.cache;
+    };
+    const messageInfo=async(object,available)=>{
+        const cache=readCache(object),recipients=await messageAddresses.recipients(mail,box,object,cache);
+        const prefix=await property(mail,box,object,0x003d001f,cache),subject=await property(mail,box,object,0x0e1d001f,cache)
+            ?? await property(mail,box,object,0x0037001f,cache) ?? '';
+        const body=new Writer().u8([...(object.values?.keys()||[])].some(id=>id>=0x8000) ? 1 : 0);
+        if(prefix)body.u8(4).string(prefix,true);else body.u8(1);
+        body.u8(4).string(subject,true).u16(recipients.length).u16(0);
+        return body.bytes(messageAddresses.page(recipients,0,available-6-body.finish().length)).finish();
+    };
     let nextHandle = session.nextHandle;
     const out = [];
     let used=0,continued=false;
@@ -774,14 +803,16 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             writable: !!op.flags,
                             revision: message.revision
                         });
-                        body.u8(message.associated&&Object.keys(message.properties).some(id=>Number(id)>=0x8000) ? 1 : 0)
-                            .u8(1)
-                            .u8(4)
-                            .string(message.subject || '', true)
-                            .u16(0)
-                            .u16(0)
-                            .u8(0);
+                        body.bytes(await messageInfo(objects.get(handles[op.output]),available));
                         break;
+                    }
+                    case 0x10:
+                        if(object.type!=='message'||op.reserved)fail(0x80070057);
+                        body.bytes(await messageInfo(object,available));break;
+                    case 0x0f: {
+                        if(object.type!=='message'||op.reserved)fail(0x80070057);
+                        const recipients=await messageAddresses.recipients(mail,box,object,readCache(object));
+                        body.bytes(messageAddresses.page(recipients,op.rowId,available-6,true));break;
                     }
                     case 0x06: {
                         if (!['logon', 'folder'].includes(object.type) || ![1252,0xfff].includes(op.codepage)) fail();
@@ -862,6 +893,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (object.type !== 'message' || object.associated) fail();
                         await composition.updateRecipients(mail, auth, object, op.recipients);
                         break;
+                    case 0x0d:
+                        if(object.type!=='message'||object.associated)fail();
+                        await composition.prepare(mail,auth,object);object.recipients=new Map();object.dirty=true;break;
                     case 0x0c: {
                         const mode=op.flags&7;
                         if (object.type !== 'message' || (mode&3)===3) fail();
@@ -904,7 +938,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if(!folders(scope).some(f=>f.id===object.id))fail(NOT_FOUND);
                         put(op,{type:'table',rules:true,folder:object.id,position:0,columns:[]});break;
                     case 0x07:
-                        body.bytes(await row(mail, box, object, op.tags, op.limit));
+                        body.bytes(await row(mail, box, object, op.tags, op.limit,readCache(object)));
                         break;
                     case 0x12:
                         if (object.type !== 'table' || op.flags & ~1) fail();

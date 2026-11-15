@@ -1977,3 +1977,60 @@ test('Outlook message reads accept large property sets, retain ordered errors an
     const oversized=new Writer().u8(0x11).u8(0).u8(0).u8(1).u8(0).u8(7).u8(0).u8(1).u16(32768).u16(1).u16(4097);
     const rejected=await c.call('Execute',executeBody(oversized.finish(),c.handles));assert.equal(rejected.headers['x-responsecode'],'12');assert.equal(c.f.scope.get('messages',message.id).read,false);
 });
+
+function readRecipientRows(r,read=false) {
+    const count=r.u8(),rows=[];
+    for(let i=0;i<count;i++) {
+        const id=read?r.u32():i,type=r.u8();assert.equal(r.u16(),1200);assert.equal(r.u16(),0);
+        const row=new Reader(r.take(r.u16()));assert.equal(row.u16(),0x031b);const email=row.string(true),name=row.string(true);assert.equal(row.u16(),0);assert.equal(row.u8(),0);row.end();rows.push({id,type,email,name});
+    }
+    r.end();return rows;
+}
+function readMessageInfo(r) {
+    const named=r.u8(),text=()=>{const type=r.u8();return type===1?'':(assert.equal(type,4),r.string(true));},prefix=text(),subject=text(),total=r.u16();assert.equal(r.u16(),0);return {named,prefix,subject,total,rows:readRecipientRows(r)};
+}
+async function deliverRecipientFixture(c,options) {
+    const bytes=await require('../server/coremx/mime').compose({from:'Sender <sender@example.test>',to:c.f.box.email,subject:'Recipient proof',text:'Complete body',...options});
+    await c.f.mail.deliver({recipient:c.f.box.email,deliveryId:require('node:crypto').randomUUID(),bytes});return c.f.scope.list('messages').at(-1);
+}
+const openMessageFields=(c,message,output=1)=>new Writer().u8(output).u16(1252).u64(fid(c.f.box,message.folder)).u8(0).u64(fid(c.f.box,message.id));
+
+test('Outlook opens received To/Cc/Bcc recipients with Unicode names, groups and duplicates and reads the same rows after restart',async t=>{
+    let c=await mailboxSession(t);const message=await deliverRecipientFixture(c,{to:'Team: "Zoë" <zoe@example.test>, "Alice" <alice@example.test>;',cc:[{name:'Copy',address:'zoe@example.test'}],bcc:[{name:'Private',address:'private@example.test'}]});
+    const expected=[{id:0,type:1,email:'zoe@example.test',name:'Zoë'},{id:1,type:1,email:'alice@example.test',name:'Alice'},{id:2,type:2,email:'zoe@example.test',name:'Copy'},{id:3,type:3,email:'private@example.test',name:'Private'}];
+    const open=readMessageInfo((await c.rop(3,0,openMessageFields(c,message))).r);assert.equal(open.total,4);assert.equal(open.subject,'Recipient proof');assert.deepEqual(open.rows,expected);
+    const page=await c.rop(0x0f,1,new Writer().u32(1).u16(0));assert.deepEqual(readRecipientRows(page.r,true),expected.slice(1));assert.deepEqual(readMessageInfo((await c.rop(0x10,1,new Writer().u16(0))).r),open);
+    assert.deepEqual(readRecipientRows((await c.rop(0x0f,1,new Writer().u32(4).u16(0))).r,true),[]);
+    await c.rop(0x0f,1,new Writer().u32(0).u16(1),0x80070057);await c.rop(0x0d,1,new Writer().u32(0),0x80040102);
+    await c.f.restart();c=await mailboxSession(t,c.f);assert.deepEqual(readMessageInfo((await c.rop(3,0,openMessageFields(c,message))).r).rows,expected);
+});
+
+test('Outlook recipient paging preserves every recipient and obeys small output buffers without publishing an unreturned handle',async t=>{
+    const c=await mailboxSession(t),recipients=Array.from({length:233},(_,i)=>({name:'Person '+i,address:'person'+i+'@example.test'})),message=await deliverRecipientFixture(c,{to:recipients});
+    const op=new Writer().u8(3).u8(0).u8(0).bytes(openMessageFields(c,message).finish()).finish(),original=[...c.handles];
+    const partial=ropResponse((await c.call('Execute',executeBody(op,c.handles,100))).body);assert.equal(partial.operations.u8(),0xff);partial.operations.u16();assert.deepEqual(partial.handles,original);
+    const open=readMessageInfo((await c.rop(3,0,openMessageFields(c,message))).r);assert.equal(open.total,233);assert.equal(open.rows.length,100);
+    const rows=[...open.rows];while(rows.length<open.total){const response=await c.rop(0x0f,1,new Writer().u32(rows.length).u16(0));rows.push(...readRecipientRows(response.r,true));}
+    assert.deepEqual(rows.map(row=>[row.id,row.email,row.name]),recipients.map((row,id)=>[id,row.address,row.name]));
+    const read=new Writer().u8(0x0f).u8(0).u8(1).u32(0).u16(0).finish(),small=ropResponse((await c.call('Execute',executeBody(read,c.handles,350))).body).operations;assert.equal(small.u8(),0x0f);small.u8();assert.equal(small.u32(),0);const first=readRecipientRows(small,true);assert.ok(first.length>0&&first.length<100);assert.equal(first[0].email,recipients[0].address);
+});
+
+test('Outlook recipient display names survive staged modification, save, restart and remove-all save boundaries',async t=>{
+    let c=await mailboxSession(t);await c.draft();
+    const recipient=new Writer().u16(0x021b).string('bob@example.test',true).string('Bób Recipient',true).u16(0).u8(0).finish(),modify=new Writer().u16(0).u16(1).u32(7).u8(2).u16(recipient.length).bytes(recipient);
+    await c.rop(0x0e,1,modify);const staged=readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true);assert.deepEqual(staged,[{id:7,type:2,email:'bob@example.test',name:'Bób Recipient'}]);assert.equal(c.f.scope.list('messages').length,0);
+    await c.save();const message=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(message.blob));assert.equal(parsed.cc.value[0].name,'Bób Recipient');
+    await c.f.restart();c=await mailboxSession(t,c.f);await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));assert.equal(readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true)[0].name,'Bób Recipient');
+    await c.rop(0x0d,1,new Writer().u32(0x12345678));assert.deepEqual(readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true),[]);assert.equal((await c.f.mail.parse(await c.f.store.getBlob(message.blob))).cc.value.length,1);
+    await c.save();const updated=c.f.scope.get('messages',message.id);assert.equal((await c.f.mail.parse(await c.f.store.getBlob(updated.blob))).cc,undefined);
+});
+
+test('Outlook sender and represented-sender properties reflect distinct MIME identities with valid Unicode one-off entry IDs',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{from:{name:'Fröm Author',address:'author@example.test'},sender:{name:'Sending Agent',address:'agent@example.test'},to:{name:'Mailbox Owner',address:c.f.box.email},cc:{name:'A Copy',address:'copy@example.test'},bcc:{name:'Private Copy',address:'private@example.test'}});
+    await c.rop(3,0,openMessageFields(c,message));
+    const tags=[0x0c1a001f,0x0c1e001f,0x0c1f001f,0x0042001f,0x0064001f,0x0065001f,0x0e04001f,0x0e03001f,0x0e02001f,0x0c190102,0x00410102,0x0c1d0102],fields=new Writer().u16(32768).u16(1).u16(tags.length);for(const tag of tags)fields.u32(tag);
+    const r=(await c.rop(7,1,fields)).r;assert.equal(r.u8(),1);const values=[];for(const tag of tags){assert.equal(r.u8(),0);values.push((tag&0xffff)===258?Buffer.from(r.take(r.u16())):r.string(true));}r.end();
+    assert.deepEqual(values.slice(0,9),['Sending Agent','SMTP','agent@example.test','Fröm Author','SMTP','author@example.test','Mailbox Owner','A Copy','Private Copy']);
+    for(const [index,name,email] of [[9,'Sending Agent','agent@example.test'],[10,'Fröm Author','author@example.test']]){const id=new Reader(values[index]);assert.equal(id.u32(),0);assert.equal(id.take(16).toString('hex'),'812b1fa4bea310199d6e00dd010f5402');assert.equal(id.u16(),0);assert.equal(id.u16(),0x0190);assert.equal(id.string(true),name);assert.equal(id.string(true),'SMTP');assert.equal(id.string(true),email);id.end();}
+    assert.equal(values[11].toString(),'SMTP:AGENT@EXAMPLE.TEST\0');
+});
