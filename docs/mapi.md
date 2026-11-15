@@ -47,6 +47,8 @@ Categorized contents views support up to 4,096 headers, with nested scalar/insta
 
 GetMatches returns real visible entries ordered by display name, with optional ephemeral-ID rows and unchanged STAT fields except the required container field. Results above the requested count, 1,000 entries or 128 KiB fail explicitly; they are never silently truncated. Object-valued directory link tables and phonetic sorts remain unsupported.
 
+GetPropertiesSpecific accepts up to 4,096 requested tags, preserving requested order and typed per-property errors under the existing response budget. MIME parsing is shared across that read. Table-column and property-write limits remain 256.
+
 ## Remaining implementation and acceptance
 
 - Embedded message objects, attachment methods other than by-value, stream copy/clone/locking, and larger staged uploads backed by encrypted storage.

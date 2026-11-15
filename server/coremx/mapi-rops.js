@@ -51,9 +51,9 @@ function lookup(items, box, id) {
     if (matches.length !== 1) fail(NOT_FOUND);
     return matches[0];
 }
-function tags(r) {
+function tags(r,limit=256) {
     const count = r.u16();
-    if (count > 256) throw new Error('MAPI column limit');
+    if (count > limit) throw Object.assign(new Error('MAPI property-tag limit'),{mapiCount:count});
     return Array.from({ length: count }, () => r.u32());
 }
 function decode(bytes) {
@@ -186,7 +186,7 @@ function decode(bytes) {
             case 0x07:
                 op.limit = r.u16();
                 op.unicode = r.u16();
-                op.tags = tags(r);
+                op.tags = tags(r,4096);
                 break;
             case 0x12:
                 op.flags = r.u8();

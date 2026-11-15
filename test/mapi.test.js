@@ -1964,3 +1964,16 @@ test('Outlook NSPI GetMatches rejects oversized, unsupported and invalid request
     const nested=new Writer().u8(0).u16(2).bytes(filter).u8(2).bytes(equalsString(0x39fe001f,'other@example.test')).finish();assert.equal(matchesResponse((await c.call('GetMatches',matchesRequest(nested),{target:'/mapi/nspi/'})).body).ids.length,1);
     const malformed=await c.call('GetMatches',new Writer().u32(0).u8(0).u8(0).u32(0).u8(255).u8(3).finish(),{target:'/mapi/nspi/'});assert.equal(malformed.headers['x-responsecode'],'12');
 });
+
+test('Outlook message reads accept large property sets, retain ordered errors and parse MIME once within output bounds',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('wide message',new Date(),'Complete retained body');
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(0).u64(fid(c.f.box,message.id)));
+    const parse=c.f.mail.parse.bind(c.f.mail);let reads=0;c.f.mail.parse=async bytes=>{reads++;return parse(bytes);};
+    const tags=Array.from({length:512},(_,i)=>[0x0037001f,0x1000001f,0x70010003][i%3]),fields=new Writer().u16(32768).u16(1).u16(tags.length);for(const tag of tags)fields.u32(tag);
+    const result=await c.rop(7,1,fields);assert.equal(result.r.u8(),1);
+    for(const tag of tags){if(tag===0x70010003){assert.equal(result.r.u8(),10);assert.equal(result.r.u32(),0x8004010f);}else{assert.equal(result.r.u8(),0);assert.equal(result.r.string(true),tag===0x0037001f?'wide message':'Complete retained body');}}result.r.end();assert.equal(reads,1);
+    const maximum=new Writer().u16(32768).u16(1).u16(4096);for(let i=0;i<4096;i++)maximum.u32(0x70010003);
+    const bounded=await c.rop(7,1,maximum);assert.equal(bounded.r.u8(),1);for(let i=0;i<4096;i++){assert.equal(bounded.r.u8(),10);assert.equal(bounded.r.u32(),0x8004010f);}bounded.r.end();assert.ok(bounded.response.raw.length<22000);
+    const oversized=new Writer().u8(0x11).u8(0).u8(0).u8(1).u8(0).u8(7).u8(0).u8(1).u16(32768).u16(1).u16(4097);
+    const rejected=await c.call('Execute',executeBody(oversized.finish(),c.handles));assert.equal(rejected.headers['x-responsecode'],'12');assert.equal(c.f.scope.get('messages',message.id).read,false);
+});
