@@ -2491,3 +2491,31 @@ test('new ordinary messages report their default class before first save',async 
     const saved=await next.rop(7,1,new Writer().u16(4096).u16(1).u16(1).u32(0x001a001f));
     assert.equal(saved.r.u8(),1);assert.equal(saved.r.u8(),0);assert.equal(saved.r.string(true),'IPM.Note');saved.r.end();
 });
+
+async function messageSearchKey(c,input=1){
+    const result=await c.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(0x300b0102));
+    assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),0);
+    const key=Buffer.from(result.r.take(result.r.u16()));result.r.end();return key;
+}
+test('message search keys exist before first save, remain stable and reject ordinary replacement or deletion',async t=>{
+    const c=await mailboxSession(t);await c.draft();const original=await messageSearchKey(c);assert.equal(original.length,32);
+    assert.equal(c.f.scope.list('messages').length,0);
+    const replacement=await c.rop(10,1,setProperties([[0x300b0102,Buffer.from('foreign')]]));assert.equal(replacement.r.u16(),1);
+    const removed=await c.rop(11,1,new Writer().u16(1).u32(0x300b0102));assert.equal(removed.r.u16(),1);
+    assert.deepEqual(await messageSearchKey(c),original);
+    await c.save();const message=c.f.scope.list('messages')[0];await c.f.restart();
+    const next=await mailboxSession(t,c.f);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(next.f.box,message.folder)).u8(1).u64(fid(next.f.box,message.id)));assert.deepEqual(await messageSearchKey(next),original);
+    await next.rop(10,1,setProperties([[0x0037001f,'Edited body identity']]));await next.save();assert.deepEqual(await messageSearchKey(next),original);
+    await next.draft();assert.notDeepEqual(await messageSearchKey(next),original);
+});
+test('legacy message search keys survive FastTransfer copies with different record identities',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Search key copy',new Date(),'Body');await c.rop(3,0,openMessageFields(c,message));
+    const original=await messageSearchKey(c);assert.equal(c.f.scope.get('messages',message.id).mapiProperties,undefined);
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0));assert.deepEqual(await messageSearchKey(c,3),original);
+    await c.rop(12,0,new Writer().u8(3).u8(2));const copy=c.f.scope.list('messages',m=>m.draft)[0];assert.notEqual(copy.id,message.id);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,openMessageFields(next,copy));assert.deepEqual(await messageSearchKey(next),original);
+    await next.rop(3,0,openMessageFields(next,message,3));
+    const record=async input=>{const r=(await next.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(0x0ff90102))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);return Buffer.from(r.take(r.u16()));};
+    assert.notDeepEqual(await record(1),await record(3));
+});

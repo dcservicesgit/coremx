@@ -3,7 +3,7 @@ const {Writer,ansi}=require('./mapi-binary');
 const names=require('./mapi-names'),addresses=require('./mapi-message-addresses'),attachments=require('./mapi-attachments');
 const messageProperties=require('./mapi-message-properties');
 const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI FastTransfer unavailable'),{mapiCode:code});};
-const MESSAGE_TAGS=[0x001a001f,0x00170003,0x00360003,0x0037001f,0x003d001f,0x0e1d001f,0x0e070003,0x0e080003,
+const MESSAGE_TAGS=[0x001a001f,0x300b0102,0x00170003,0x00360003,0x0037001f,0x003d001f,0x0e1d001f,0x0e070003,0x0e080003,
     0x0e1b000b,0x0e04001f,0x0e03001f,0x0e02001f,0x0c1a001f,0x0c1e001f,0x0c1f001f,0x0c190102,0x0c1d0102,
     0x0042001f,0x0064001f,0x0065001f,0x00410102,0x003b0102,0x5d01001f,0x5d02001f,0x1035001f,
     0x0e060040,0x00390040,0x30080040,0x1000001f,0x10130102,0x10160003,0x3fde0003];

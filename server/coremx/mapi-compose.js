@@ -264,6 +264,7 @@ async function save(mail, auth, object,force=false) {
         if((!folder&&!require('./mapi-identifiers').virtualFolders.has(folderId))||folder?.searchFolder)
             throw Object.assign(new Error('Draft folder unavailable'),{mapiCode:0x8004010f});
         require('./quota').check(store, { ...box, usedBytes });
+        messageProperties.retainSearchKey(scope,object);
         const metadata=messageProperties.serialize(object);messageProperties.check(store,object.id,metadata);
         return [
             {

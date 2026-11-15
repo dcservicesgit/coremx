@@ -112,7 +112,7 @@ async function apply(mail,auth,object,continuing=false) {
             (id===0x0017&&type===3&&[0,1,2].includes(p.value))||(id===0x0036&&type===3&&[0,1,2,3].includes(p.value))) {
             target.values.set(id,p.value);for(const tag of target.streamValues?.keys()||[])if(tag>>>16===id)target.streamValues.delete(tag);
         } else if(id===0x0e07&&type===3) {if(p.value&0x80)fail();}
-        else if(!metadata.set(scope,target,p))fail();
+        else if(!metadata.set(scope,target,p,id===0x300b))fail();
     };
     for(const event of events) {
         if(event.marker===0x40030003){if(object.associated)fail();row=new Map();continue;}

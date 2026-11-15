@@ -1,10 +1,10 @@
 'use strict';
-const codec=require('./mapi-object-properties'),named=require('./mapi-names');
+const codec=require('./mapi-object-properties'),named=require('./mapi-names'),crypto=require('node:crypto');
 const MAX_OBJECT=128*1024,MAX_MAILBOX=16*1024*1024;
 const ABSENT=Symbol('deleted message metadata');
 const MAPPED=new Set([0x001a,0x0017,0x0036,0x0037,0x003d,0x0e1d,0x1000,0x1013,0x0e07]);
 const PROTECTED=new Set([0x0fff,0x0ffb,0x0ff6,0x0ff9,0x0ffe,0x0ff4,0x0ff7,0x0e08,0x0e09,0x0e1b,0x3007,0x3008,0x1009,0x0e1f,
-    0x0e04,0x0e03,0x0e02]);
+    0x0e04,0x0e03,0x0e02,0x300b]);
 const fail=()=>{throw Object.assign(new Error('MAPI message metadata limit'),{mapiCode:0x8007000e});};
 const bytes=value=>value&&Object.keys(value).length?Buffer.byteLength(JSON.stringify(value)):0;
 function prepare(object,item) {
@@ -15,6 +15,7 @@ function prepare(object,item) {
 }
 function read(scope,object,tag) {
     const id=tag>>>16,type=tag&0xffff;
+    if(id===0x300b)return type===258?searchKey(scope,object):undefined;
     if(object.removedMetadata?.has(id))return ABSENT;
     if(MAPPED.has(id)||PROTECTED.has(id))return undefined;
     const stored=object.propertyTypes?.has(id)?{type:object.propertyTypes.get(id),value:object.values.get(id)}:require('./mapi-message-record').get(scope,object)?.mapiProperties?.[id];
@@ -22,8 +23,24 @@ function read(scope,object,tag) {
     if(stored.type!==type&&!((stored.type&0x1000)===(type&0x1000)&&[30,31].includes(type&~0x1000)&&[30,31].includes(stored.type&~0x1000)))return undefined;
     return object.propertyTypes?.has(id)?stored.value:codec.decode(stored);
 }
-function set(scope,object,property) {
+function searchKey(scope,object) {
+    const stored=object.propertyTypes?.has(0x300b)
+        ?{type:object.propertyTypes.get(0x300b),value:object.values.get(0x300b)}
+        :require('./mapi-message-record').get(scope,object)?.mapiProperties?.[0x300b];
+    if(stored) {
+        const value=object.propertyTypes?.has(0x300b)?stored.value:codec.decode(stored);
+        if(stored.type!==258||!Buffer.isBuffer(value)||!value.length||value.length>256)fail();
+        return Buffer.from(value);
+    }
+    return crypto.createHash('sha256').update('CoreMX message search key\0'+scope.mailbox+'\0'+object.id).digest();
+}
+function retainSearchKey(scope,object) {
+    const value=searchKey(scope,object);
+    if(!object.propertyTypes?.has(0x300b))set(scope,object,{tag:0x300b0102,value},true);
+}
+function set(scope,object,property,transfer=false) {
     const id=property.tag>>>16;
+    const searchKeyTransfer=transfer&&id===0x300b&&(property.tag&0xffff)===258&&Buffer.isBuffer(property.value)&&property.value.length>0&&property.value.length<=256;
     if(id===0x1016&&((property.tag&0xffff)!==3||![1,3].includes(property.value)))return false;
     if(id===0x3fde&&((property.tag&0xffff)!==3||![1252,1200,65001].includes(property.value)))return false;
     if(id===0x6740) {
@@ -32,7 +49,7 @@ function set(scope,object,property) {
             bytes.readBigUInt64LE(1)!==require('./mapi-identifiers').fid(scope.get('mailboxes',scope.mailbox),sent.id)||
             bytes.readBigUInt64LE(9)!==0n||bytes.readUInt32LE(17)!==0)return false;
     }
-    if(!id||id===0xffff||MAPPED.has(id)||PROTECTED.has(id)||(id>=0x6600&&id<=0x67ff&&id!==0x6740)||(id>=0x4000&&id<=0x403f)||
+    if(!id||id===0xffff||MAPPED.has(id)||(PROTECTED.has(id)&&!searchKeyTransfer)||(id>=0x6600&&id<=0x67ff&&id!==0x6740)||(id>=0x4000&&id<=0x403f)||
         (id>=0x8000&&!named.names(scope,[id])[0]))return false;
     const encoded=codec.encode(property);if(!encoded)return false;
     const properties=serialize(object),trial={...properties,[id]:encoded};
@@ -73,4 +90,4 @@ function retained(item) {
     return Object.fromEntries(['mapiProperties','attachmentIds','mapiAttachmentNumbers','mapiNextAttachment',
         'mapiAttachmentProperties','subjectPrefix','normalizedSubject'].filter(key=>item?.[key]!==undefined).map(key=>[key,item[key]]));
 }
-module.exports={prepare,read,set,remove,serialize,check,tags,retained,ABSENT};
+module.exports={prepare,read,set,remove,serialize,check,tags,retained,ABSENT,retainSearchKey};
