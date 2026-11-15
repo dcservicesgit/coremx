@@ -124,13 +124,15 @@ module.exports = async (page, evidence, mode = 'audit') => {
             const bytes = Buffer.from(raw.base64, 'base64');
             assert.equal(bytes.length, raw.total, 'Complete bounded synthetic recipient fixture');
             const parsed = await simpleParser(bytes, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true });
-            const sent = folders.find(folder => folder.id === item.folder)?.type === 5;
+            const folderType = folders.find(folder => folder.id === item.folder)?.type, sent = folderType === 5;
             const body = parsed.text || await page.evaluate(html => new DOMParser().parseFromString(html, 'text/html').body.textContent, parsed.html || '');
             const attachments = parsed.attachments.map(file => ({ bytes: file.content.length,
                 sha256: crypto.createHash('sha256').update(file.content).digest('hex'),
                 filenamePreserved: file.filename === 'CoreMX attachment proof — café.bin' }));
             const headerMatches = (header, roles) => JSON.stringify(addresses(header)) === JSON.stringify(roles.map(expected).sort());
-            items.push({ fixture: definition.key, sent, draft: item.draft, bodyMatches: matchesBody(body, definition),
+            items.push({ fixture: definition.key, folderType, sent, draft: item.draft,
+                itemIdSha256: crypto.createHash('sha256').update(item.id).digest('hex'),
+                mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),
                 fromMatches: headerMatches(parsed.from, [definition.sender]),
                 toMatches: headerMatches(parsed.to, definition.to), ccMatches: headerMatches(parsed.cc, definition.cc),
                 bccMatches: sent ? headerMatches(parsed.bcc, definition.bcc) : !parsed.headers.has('bcc'),
@@ -140,7 +142,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
         }
         const queue = await mail(box, 'outbox');
         boxes.push({ role: box.role, holds, fixtureCount: items.length, items,
-            folderCounts: folders.filter(folder => [2,3,5].includes(folder.type)).map(folder => ({ type: folder.type, count: folder.count, unread: folder.unread })), outboxCount: queue.total,
+            folderCounts: folders.filter(folder => [2,3,4,5].includes(folder.type)).map(folder => ({ type: folder.type, count: folder.count, unread: folder.unread })), outboxCount: queue.total,
             pending: queue.items.filter(item => definitions.some(definition => definition.subject === item.subject)).map(item => ({ status: item.status, attempts: item.attempts, code: item.lastError?.code || null })) });
     }
     const report = { at: new Date().toISOString(), synthetic: true, mode, approved, boxes };

@@ -7,6 +7,10 @@ const PROTECTED=new Set([0x0fff,0x0ffb,0x0ff6,0x0ff9,0x0ffe,0x0ff4,0x0ff7,0x0e08
     0x0e04,0x0e03,0x0e02,0x300b]);
 const fail=()=>{throw Object.assign(new Error('MAPI message metadata limit'),{mapiCode:0x8007000e});};
 const bytes=value=>value&&Object.keys(value).length?Buffer.byteLength(JSON.stringify(value)):0;
+function checkObject(properties) {
+    if(Object.keys(properties).length>256||bytes(properties)>MAX_OBJECT)fail();
+    return properties;
+}
 function prepare(object,item) {
     object.propertyTypes=new Map();
     for(const [key,encoded] of Object.entries(item?.mapiProperties||{})) {
@@ -53,7 +57,7 @@ function set(scope,object,property,transfer=false) {
         (id>=0x8000&&!named.names(scope,[id])[0]))return false;
     const encoded=codec.encode(property);if(!encoded)return false;
     const properties=serialize(object),trial={...properties,[id]:encoded};
-    if(Object.keys(trial).length>256||bytes(trial)>MAX_OBJECT)fail();
+    checkObject(trial);
     object.propertyTypes ||= new Map();object.propertyTypes.set(id,property.tag&0xffff);object.values.set(id,property.value);
     object.removedMetadata=new Set(object.removedMetadata);object.removedMetadata.delete(id);object.dirty=true;return true;
 }
@@ -73,12 +77,12 @@ function serialize(object) {
         const encoded=codec.encode({tag:id*65536+type,value:object.values.get(id)});
         if(!encoded)fail();properties[id]=encoded;
     }
-    if(Object.keys(properties).length>256||bytes(properties)>MAX_OBJECT)fail();return properties;
+    return checkObject(properties);
 }
-function check(scope,id,properties) {
+function check(scope,id,properties,additional=0) {
     const others=scope.list('messages',item=>item.id!==id);
     const queued=scope.list('outbox',item=>item.blob&&item.mapiProperties);
-    if(others.reduce((total,item)=>total+bytes(item.mapiProperties),queued.reduce((total,item)=>total+bytes(item.mapiProperties),bytes(properties)))>MAX_MAILBOX)fail();
+    if(others.reduce((total,item)=>total+bytes(item.mapiProperties),queued.reduce((total,item)=>total+bytes(item.mapiProperties),bytes(properties)+additional))>MAX_MAILBOX)fail();
 }
 function tags(scope,object) {
     const result=new Map(Object.entries(require('./mapi-message-record').get(scope,object)?.mapiProperties||{}).map(([id,p])=>[Number(id),p.type]));
@@ -90,4 +94,4 @@ function retained(item) {
     return Object.fromEntries(['mapiProperties','attachmentIds','mapiAttachmentNumbers','mapiNextAttachment',
         'mapiAttachmentProperties','subjectPrefix','normalizedSubject'].filter(key=>item?.[key]!==undefined).map(key=>[key,item[key]]));
 }
-module.exports={prepare,read,set,remove,serialize,check,tags,retained,ABSENT,retainSearchKey};
+module.exports={prepare,read,set,remove,serialize,check,checkObject,tags,retained,ABSENT,retainSearchKey};

@@ -22,6 +22,7 @@ const messageAddresses=require('./mapi-message-addresses');
 const messageProperties=require('./mapi-message-properties');
 const transferUpload=require('./mapi-fast-transfer-upload');
 const propertyCopy=require('./mapi-copy-properties');
+const messageMoveCopy=require('./mapi-move-copy');
 const messageRecord=require('./mapi-message-record'),messageDelete=require('./mapi-delete-messages');
 const fastTransfer=require('./mapi-fast-transfer');
 const NOT_FOUND = 0x8004010f,
@@ -79,6 +80,8 @@ function decode(bytes) {
         switch (op.id) {
             case 0x1f:
                 op.message=r.u64();break;
+            case 0x33:
+                op.destination=r.u8();{const count=r.u16();if(count>messageMoveCopy.MAX_MESSAGES)throw Object.assign(new Error('MAPI move/copy limit'),{mapiCode:0x8007000e,mapiCount:count});op.messages=Array.from({length:count},()=>r.u64());}op.asynchronous=r.u8();op.copy=r.u8();break;
             case 0x1e:
             case 0x91:
                 op.asynchronous=r.u8();op.notify=r.u8();{const count=r.u16();if(count>1000)throw new Error('MAPI message deletion limit');op.messages=Array.from({length:count},()=>r.u64());}break;
@@ -574,7 +577,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     // The client resumes an unexecuted tail through MS-OXCROPS RopBufferTooSmall.
     const reservation=op=>op.id===0x0a ? 8+op.properties.length*10
         : [0x0b,0x7a].includes(op.id) ? 8+op.tags.length*10
-        : [0x1e,0x91].includes(op.id) ? 7 : [0x39,0x67].includes(op.id) ? 10 : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
+        : op.id===0x33 ? 11 : [0x1e,0x91].includes(op.id) ? 7 : [0x39,0x67].includes(op.id) ? 10 : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
         : op.id===0x11 || op.id===0x1d ? 7 : op.id===0x1c ? 17
         : op.id===0x7f ? 28 : op.id===0x56 && op.flags===2 && op.names.length ? 8+op.names.length*2 : 0;
     let objects = state.clone(session.objects);
@@ -707,6 +710,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x1e:
                     case 0x91:
                         body.u8(await messageDelete.remove(mail,auth,object,op)?1:0);break;
+                    case 0x33:
+                        body.u8(await messageMoveCopy.moveCopy(mail,auth,object,objects.get(handles[op.destination]),op,folders,
+                            (current,target,all)=>searchFolders.select(current,target,all,(item,tag,cache)=>property(mail,box,{type:'message',id:item.id},tag,cache)))?1:0);
+                        break;
                     case 0x39:
                     case 0x67:
                         await propertyCopy.copy(mail,auth,object,objects.get(handles[op.destination]),op,objects,handles[op.destination],(target,tag,cache)=>property(mail,box,target,tag,cache));
@@ -1348,7 +1355,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;
             trace(error.mapiCode || 0x80004005);
             const failed=new Writer().u8(responseId).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
-            if([0x39,0x67].includes(op.id)&&error.mapiCode===0x503)failed.u32(op.destination);
+            if([0x33,0x39,0x67].includes(op.id)&&error.mapiCode===0x503)failed.u32(op.destination);
+            if(op.id===0x33)failed.u8(0);
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
             if (op.id===0x1d) failed.u8(0);
             if([0x1e,0x91].includes(op.id))failed.u8(0);

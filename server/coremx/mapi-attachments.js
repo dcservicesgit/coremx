@@ -8,6 +8,9 @@ const strings = new Set([0x3001, 0x3703, 0x3704, 0x3707, 0x370e, 0x3712]);
 const booleans=new Set([0x7ffe,0x7fff]);
 // MAPIOID.H OID_MIMETAG: the by-value content is represented by canonical MIME.
 const MIME_TAG=Buffer.from('2a864886f714030a04','hex');
+function partIdentity(boxId,item,index) {
+    return item.attachmentIds?.[index]||crypto.createHash('sha256').update(boxId+':'+item.id+':'+index).digest('hex');
+}
 async function load(mail, auth, message) {
     if (message.attachments) return message.attachments;
     const item = require('./mapi-message-record').get(mail.store.forMailbox(auth.mailbox.id),message);
@@ -20,7 +23,7 @@ async function load(mail, auth, message) {
         if (!Number.isInteger(number) || number < 0 || number >= 0xffffffff || entries.has(number)) fail();
         entries.set(number, {
             number,
-            identity: item.attachmentIds?.[index] || crypto.createHash('sha256').update(auth.mailbox.id+':'+item.id+':'+index).digest('hex'),
+            identity: partIdentity(auth.mailbox.id,item,index),
             messageId: message.id,
             createdAt:
                 item.mapiAttachmentProperties?.[index]?.createdAt ||
@@ -146,4 +149,4 @@ async function files(mail, message) {
     }
     return result;
 }
-module.exports = { load, content, property, set, writable, files };
+module.exports = { load, content, property, set, writable, files, partIdentity };
