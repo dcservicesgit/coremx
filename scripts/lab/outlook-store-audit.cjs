@@ -2,6 +2,7 @@
 // Audits, with optional exact-fixture-only approval or failed-queue recovery,
 // through the passkey-authorized lab session. No sender rule/policy is changed.
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
+const {simpleParser}=require('mailparser');
 module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     assert.equal(new URL(page.url()).hostname,'mail.coremx.test');
     const fixtures=[
@@ -10,7 +11,8 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         {key:'attachment',attachment:true,subject:'CoreMX Outlook attachment acceptance 20261115',text:'CoreMX attachment proof: café — Zoë 🌍.'},
         {key:'cold-attachment',attachment:true,subject:'CoreMX Outlook cold attachment acceptance 20261115',text:'CoreMX cold attachment proof: café — Zoë 🌍.'},
         {key:'direct-attachment',attachment:true,subject:'CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.'},
-        {key:'forward-attachment',attachment:true,subject:'FW: CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.',comment:'CoreMX native forwarding proof.'}
+        {key:'forward-attachment',attachment:true,subject:'FW: CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.',comment:'CoreMX native forwarding proof.'},
+        {key:'rich-attachment',attachment:true,rich:true,subject:'CoreMX Outlook rich attachment acceptance 20261115',text:'CoreMX native rich attachments proof: café — Zoë 🌍.'}
     ];
     const credential=JSON.parse(await fs.readFile(path.join(evidence,'windows/outlook-device.json'),'utf8'));
     assert.equal(credential.email,'admin@alpha.coremx.test');assert.equal(credential.synthetic,true);
@@ -50,6 +52,8 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     }
     const overview=await api('overview'),list=await api('list',{limit:100}),inbound=await api('inbound'),outbox=await api('outbox');
     const items=[];
+    const richExpected=new Map([['CoreMX attachment proof — café.bin',{Bytes:65536,SHA256:'7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2'}]]);
+    if(list.items.some(item=>item.subject===fixtures.find(f=>f.rich).subject))for(const file of JSON.parse(await fs.readFile(path.join(evidence,'windows/rich-attachment-fixtures.json'),'utf8')))richExpected.set(file.Name,file);
     for(const item of list.items.filter(item=>fixtures.some(fixture=>fixture.subject===item.subject))) {
         const read=await api('read',{id:item.id,peek:true});
         const attachmentProof=[];
@@ -58,14 +62,24 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         if(fixtures.find(fixture=>fixture.subject===item.subject)?.attachment)for(const file of read.attachments) {
             const download=await api('attachment',{id:item.id,index:file.index,offset:0});
             const bytes=Buffer.from(download.base64,'base64');assert.equal(bytes.length,download.total,'Complete bounded synthetic attachment');
-            attachmentProof.push({bytes:bytes.length,filenamePreserved:download.filename==='CoreMX attachment proof — café.bin',
-                sha256:crypto.createHash('sha256').update(bytes).digest('hex')});
+            const sha256=crypto.createHash('sha256').update(bytes).digest('hex'),inlineImage=fixture.rich&&file.contentType==='image/png',
+                expected=fixture.rich?(richExpected.get(download.filename)||(inlineImage?richExpected.get('CoreMX inline proof.png'):undefined)):undefined;
+            attachmentProof.push({bytes:bytes.length,filenamePreserved:fixture.rich?richExpected.has(download.filename):download.filename==='CoreMX attachment proof — café.bin',
+                ...(fixture.rich?{inlineImage,inlineFilenameAccepted:inlineImage?richExpected.has(download.filename)||/^image\d+\.png$/i.test(download.filename):undefined,
+                    expectedContentMatches:!!expected&&bytes.length===expected.Bytes&&sha256===expected.SHA256.toLowerCase()}:{}),sha256});
+        }
+        let richInline;
+        if(fixture.rich) {
+            const raw=await api('raw',{id:item.id,offset:0}),bytes=Buffer.from(raw.base64,'base64');assert.equal(bytes.length,raw.total);
+            const parsed=await simpleParser(bytes,{skipImageLinks:true});
+            const images=parsed.attachments.filter(file=>file.contentType==='image/png');
+            richInline={imageCount:images.length,cidReferencesMatch:images.length===1&&!!images[0].cid&&String(parsed.html||'').includes('cid:'+images[0].cid),inlineDispositionMatches:images.length===1&&images[0].contentDisposition==='inline'};
         }
         items.push({id:item.id,fixture:fixtures.find(fixture=>fixture.subject===item.subject).key,folderType:overview.folders.find(folder=>folder.id===item.folder)?.type,draft:item.draft,
             htmlBytes:Buffer.byteLength(read.html||''),textBytes:Buffer.byteLength(read.text||''),
             unicodePreserved:visibleText.includes('café — Zoë 🌍'),
             ...(fixture.comment?{quotePreserved:visibleText.replace(/\s/g,'').includes(fixture.text.replace(/\s/g,'')),commentPreserved:visibleText.trimStart().startsWith(fixture.comment)}:{}),
-            textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length,attachmentProof});
+            textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length,attachmentProof,...richInline?{richInline}: {}});
     }
     const report={at:new Date().toISOString(),synthetic:true,total:list.total,items,approvedSelfCount,wireMetrics,
         inboundCount:inbound.total??inbound.held?.length??inbound.items?.length??null,

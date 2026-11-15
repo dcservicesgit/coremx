@@ -13,7 +13,7 @@ STATE = ROOT / '.cache/live-acceptance/windows'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True)
-    parser.add_argument('--approve', choices=['plain', 'html', 'attachment', 'cold-attachment', 'direct-attachment', 'forward-attachment'])
+    parser.add_argument('--approve', choices=['plain', 'html', 'attachment', 'cold-attachment', 'direct-attachment', 'forward-attachment', 'rich-attachment'])
     parser.add_argument('--recover-html-queue', action='store_true')
     parser.add_argument('--recipients', choices=['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count'])
     args = parser.parse_args()
@@ -27,7 +27,7 @@ def main():
     ssh = ['ssh', '-S', str(control), '-F', str(config)]
     command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-recipient-audit' if args.recipients else '--outlook-store-audit']
     if args.approve:
-        command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self','cold-attachment':'--outlook-approve-cold-attachment-self','direct-attachment':'--outlook-approve-direct-attachment-self','forward-attachment':'--outlook-approve-forward-attachment-self'}[args.approve])
+        command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self','cold-attachment':'--outlook-approve-cold-attachment-self','direct-attachment':'--outlook-approve-direct-attachment-self','forward-attachment':'--outlook-approve-forward-attachment-self','rich-attachment':'--outlook-approve-rich-attachment-self'}[args.approve])
     if args.recover_html_queue: command.append('--outlook-recover-html-queue')
     if args.recipients: command.append('--outlook-recipients-mode=' + args.recipients)
     target = STATE / (args.label + '-browser.log')
