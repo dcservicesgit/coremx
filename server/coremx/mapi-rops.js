@@ -488,7 +488,7 @@ function encodeValue(tag, value) {
             return null;
     }
 }
-async function row(mail, box, object, columns, limit = 32768,cache = {}) {
+async function row(mail, box, object, columns, limit = 32768,cache = {},diagnostic) {
     const values = [],
         properties = new Map();
     let used = 1;
@@ -515,6 +515,10 @@ async function row(mail, box, object, columns, limit = 32768,cache = {}) {
                       .finish()
         );
     }
+    if(diagnostic && object.type==='attachment')diagnostic('attachment-row-properties',{
+        attachmentNumber:object.number,columnCount:columns.length,
+        missingTags:columns.filter(tag=>properties.get(tag)===undefined).map(tag=>tag.toString(16))
+    });
     return new Writer().u8(1).bytes(Buffer.concat(values)).finish();
 }
 async function tableModel(scope, object, objects, mail, box) {
@@ -1135,7 +1139,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         const rows = [];
                         let used = 0;
                         for (const item of selected) {
-                            const encoded = await row(mail, box, item, object.columns, 4096);
+                            const encoded = await row(mail, box, item, object.columns, 4096,{},object.attachmentTable&&rows.length<3?diagnostic:undefined);
                             if (rows.length && used + encoded.length > Math.min(48000, available-9)) break;
                             rows.push(encoded);
                             used += encoded.length;

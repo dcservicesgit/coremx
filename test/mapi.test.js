@@ -904,12 +904,18 @@ test('Opt-in MAPI diagnostics contain operation metadata without credentials, DN
         await c.call('PrivateSecretMethod');
         await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
         const body=Buffer.from('Private unsupported transfer body');await uploadPut(c,new Writer().u32(0x10090102).u32(body.length).bytes(body).finish(),0x80040102);
+        await c.draft();await c.rop(0x23,1,new Writer().u8(2));
+        await c.rop(10,2,setProperties([[0x3707001f,'Private attachment filename.bin']]));
+        await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.rop(0x21,1,new Writer().u8(3).u8(0));
+        await c.rop(0x12,3,new Writer().u8(0).u16(2).u32(0x3707001f).u32(0x1234001f));
+        await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(10));
     } finally { console.error = original; }
     const text = lines.join('\n');
     assert.match(text,/"rop":"56"/);
     assert.match(text,/"nameCount":1/);
     assert.match(text,/"transferPropertyTag":"10090102"/);
-    for (const forbidden of [c.authorization,dn(c.f.box),'Private field name','PrivateSecretMethod','Private unsupported transfer body']) assert.equal(text.includes(forbidden),false);
+    assert.match(text,/"event":"attachment-row-properties"/);assert.match(text,/"missingTags":\["1234001f"\]/);
+    for (const forbidden of [c.authorization,dn(c.f.box),'Private field name','PrivateSecretMethod','Private unsupported transfer body','Private attachment filename.bin']) assert.equal(text.includes(forbidden),false);
 });
 
 test('Outlook folder client metadata commits durably, reads back exactly and cannot replace service-owned properties', async t => {
@@ -1419,6 +1425,31 @@ async function attachmentKeys(c,handle) {
     for(let i=0;i<2;i++){assert.equal(r.u8(),0);const key=Buffer.from(r.take(r.u16()));assert.equal(key.length,32);keys.push(key);}
     r.end();return keys;
 }
+
+test('Outlook attachment display flags and extension persist at save and copy boundaries',async t=>{
+    let c=await mailboxSession(t);
+    const f=c.f;
+    const read=async handle=>{
+        const r=(await c.rop(7,handle,new Writer().u16(0).u16(1).u16(5).u32(0x7ffe000b).u32(0x7fff000b).u32(0x7ffa0003).u32(0x7ffd0003).u32(0x3703001f))).r;
+        assert.equal(r.u8(),1);const values=[];
+        for(let i=0;i<5;i++){assert.equal(r.u8(),0);values.push(i<2?!!r.u8():i<4?r.u32():r.string(true));}r.end();return values;
+    };
+    await c.draft();await c.rop(0x23,1,new Writer().u8(2));
+    const defaults=(await c.rop(7,2,new Writer().u16(0).u16(1).u16(4).u32(0x7ffe000b).u32(0x7fff000b).u32(0x7ffa0003).u32(0x7ffd0003))).r;
+    assert.equal(defaults.u8(),1);for(let i=0;i<4;i++){assert.equal(defaults.u8(),0);assert.equal(i<2?defaults.u8():defaults.u32(),0);}defaults.end();
+    const values=[true,true,0x80000000,1,'.bin'];
+    const set=await c.rop(10,2,setProperties([[0x7ffe000b,values[0]],[0x7fff000b,values[1]],[0x7ffa0003,values[2]],[0x7ffd0003,values[3]],[0x3703001f,values[4]],[0x3707001f,'display.bin']]));
+    assert.equal(set.r.u16(),0);assert.deepEqual(await read(2),values);
+    await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.save();
+    const original=f.scope.list('messages')[0];
+    await c.rop(3,0,openMessageFields(c,original,5));await c.rop(0x22,5,new Writer().u8(6).u8(0).u32(0));assert.deepEqual(await read(6),values);
+    await c.draft();await c.rop(0x23,1,new Writer().u8(2));
+    const copied=await c.rop(0x39,6,new Writer().u8(2).u8(0).u8(0).u8(0).u16(0));assert.equal(copied.r.u16(),0);
+    await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.save();assert.deepEqual(await read(2),values);
+    const copy=f.scope.list('messages').find(item=>item.id!==original.id);
+    await f.restart();c=await mailboxSession(t,f);await c.rop(3,0,openMessageFields(c,copy));await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
+    assert.deepEqual(await read(2),values);
+});
 
 test('Outlook attachment record and table instance keys survive legacy reopen, restart and copying without identity collisions',async t=>{
     let c=await mailboxSession(t);

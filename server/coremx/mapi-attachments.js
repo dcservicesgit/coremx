@@ -4,7 +4,8 @@ const composition = require('./mapi-compose');
 const fail = (code = 0x80040102) => {
     throw Object.assign(new Error('MAPI attachment unavailable'), { mapiCode: code });
 };
-const strings = new Set([0x3001, 0x3704, 0x3707, 0x370e, 0x3712]);
+const strings = new Set([0x3001, 0x3703, 0x3704, 0x3707, 0x370e, 0x3712]);
+const booleans=new Set([0x7ffe,0x7fff]);
 async function load(mail, auth, message) {
     if (message.attachments) return message.attachments;
     const item = require('./mapi-message-record').get(mail.store.forMailbox(auth.mailbox.id),message);
@@ -69,6 +70,7 @@ async function property(mail, object, tag, cache, box) {
         return crypto.createHash('sha256').update(box.id+'\0'+object.messageId+'\0'+object.identity).digest();
     }
     if (id === 0x3701) return type === 258 ? content(mail, object, cache) : undefined;
+    if (booleans.has(id)) return type===11 ? object.values.get(id)??false : undefined;
     if (strings.has(id))
         return [30, 31].includes(type)
             ? object.values.get(id) ||
@@ -90,6 +92,8 @@ async function property(mail, object, tag, cache, box) {
                 object.size ??
                 0)
         );
+    if(id===0x7ffa)return object.values.get(id)??0;
+    if(id===0x7ffd)return object.values.get(id)??0;
     return [0x3705, 0x370b, 0x3714].includes(id) ? object.values.get(id) : undefined;
 }
 function set(object, property) {
@@ -100,6 +104,8 @@ function set(object, property) {
         (strings.has(id) && [30, 31].includes(type) && value.length <= 255 && !/[\r\n\0]/.test(value)) ||
         (id === 0x3701 && type === 258) ||
         (id === 0x3705 && type === 3 && value === 1) ||
+        (booleans.has(id) && type===11 && typeof value==='boolean') ||
+        ([0x7ffa,0x7ffd].includes(id) && type===3) ||
         (id === 0x370b && type === 3) ||
         (id === 0x3714 && type === 3 && !(value & ~7))
     ) {
