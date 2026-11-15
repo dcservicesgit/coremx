@@ -12,7 +12,7 @@ public static class CoreMXWindow {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
- public static void Click(int x, int y) { SetCursorPos(x,y); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
+ public static void Click(int x, int y) { SetCursorPos(x,y); mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(120); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
 '@
 $result=@{ Completed=$false; User=$env:USERNAME; Session=(Get-Process -Id $PID).SessionId; At=[DateTime]::UtcNow.ToString('o') }
@@ -30,6 +30,8 @@ try {
         $response=Invoke-WebRequest -UseBasicParsing 'https://mail.coremx.test/healthz'
         $result.HTTPSStatus=$response.StatusCode
     } elseif ($action.Type -eq 'launch') {
+        $sessionId=(Get-Process -Id $PID).SessionId
+        if (@(Get-Process OUTLOOK -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId }).Count) { throw 'Preserve the existing Outlook process; complete its normal shutdown before launching' }
         $exe='C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE'
         if (-not (Test-Path $exe)) { throw 'Classic Outlook not installed' }
         Start-Process $exe -ArgumentList '/profiles'

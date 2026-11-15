@@ -1412,12 +1412,49 @@ test('Outlook folder message-status reads do not require an open message and pre
     await read(1,fid(c.f.box,message.id),0x8004010f);
 });
 
+async function attachmentKeys(c,handle) {
+    const r=(await c.rop(7,handle,new Writer().u16(0).u16(1).u16(2).u32(0x0ff90102).u32(0x0ff60102))).r;
+    assert.equal(r.u8(),1);
+    const keys=[];
+    for(let i=0;i<2;i++){assert.equal(r.u8(),0);const key=Buffer.from(r.take(r.u16()));assert.equal(key.length,32);keys.push(key);}
+    r.end();return keys;
+}
+
+test('Outlook attachment record and table instance keys survive legacy reopen, restart and copying without identity collisions',async t=>{
+    let c=await mailboxSession(t);
+    const f=c.f,content=Buffer.from('Exact repeated attachment bytes'),message=await deliverRecipientFixture(c,{to:f.box.email,
+        attachments:[{filename:'same.bin',content},{filename:'same.bin',content}]});
+    await c.rop(3,0,openMessageFields(c,message));
+    await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
+    await c.rop(0x22,1,new Writer().u8(3).u8(0).u32(1));
+    const first=await attachmentKeys(c,2),second=await attachmentKeys(c,3);
+    assert.deepEqual(first[0],first[1]);assert.notDeepEqual(first[0],second[0],'Identical parts remain different attachment objects');
+    await c.rop(0x21,1,new Writer().u8(4).u8(0));
+    await c.rop(0x12,4,new Writer().u8(0).u16(2).u32(0x0ff90102).u32(0x0ff60102));
+    const table=(await c.rop(0x15,4,new Writer().u8(0).u8(1).u16(10))).r;
+    assert.equal(table.u8(),2);assert.equal(table.u16(),2);
+    for(const keys of [first,second]){assert.equal(table.u8(),1);for(const key of keys){assert.equal(table.u8(),0);assert.deepEqual(table.take(table.u16()),key);}}table.end();
+    await c.rop(1,1);await c.rop(3,0,openMessageFields(c,message));await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
+    assert.deepEqual(await attachmentKeys(c,2),first,'Opening a legacy MIME part must not allocate a fresh identity');
+    await f.restart();c=await mailboxSession(t,f);
+    await c.rop(3,0,openMessageFields(c,message));await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
+    assert.deepEqual(await attachmentKeys(c,2),first);
+    await c.rop(3,0,openMessageFields(c,message,5));await c.draft();
+    const copied=await c.rop(0x39,5,new Writer().u8(1).u8(0).u8(1).u8(0).u16(0));assert.equal(copied.r.u16(),0);
+    await c.save();await c.rop(0x22,1,new Writer().u8(6).u8(0).u32(0));
+    assert.notDeepEqual((await attachmentKeys(c,6))[0],first[0],'A copied attachment is a new object');
+});
+
 test('MAPI attachment saves, binary streams, table reads and restart preserve the exact content', async (t) => {
     const c = await mailboxSession(t);
     await c.draft();
     const created = await c.rop(0x23, 1, new Writer().u8(2));
     assert.equal(created.r.u32(), 0);
     created.r.end();
+    const keys=await attachmentKeys(c,2);
+    assert.deepEqual(keys[0],keys[1]);
+    const protectedKey=await c.rop(10,2,setProperties([[0x0ff90102,Buffer.from('spoof')]]));
+    assert.equal(protectedKey.r.u16(),1);assert.deepEqual(await attachmentKeys(c,2),keys);
     const props = await c.rop(
         10,
         2,
@@ -1464,6 +1501,7 @@ test('MAPI attachment saves, binary streams, table reads and restart preserve th
         new Writer().u8(5).u16(1252).u64(fid(c.f.box, message.folder)).u8(0).u64(fid(c.f.box, message.id))
     );
     await c.rop(0x22, 5, new Writer().u8(6).u8(0).u32(0));
+    assert.deepEqual(await attachmentKeys(c,6),keys);
     await c.rop(0x2b, 6, new Writer().u8(7).u32(0x37010102).u8(0));
     const read = (await c.rop(0x2c, 7, new Writer().u16(10000))).r;
     assert.equal(read.u16(), original.length);
@@ -1478,6 +1516,10 @@ test('MAPI attachment saves, binary streams, table reads and restart preserve th
             .attachments[0].content,
         original
     );
+    const reopened=await mailboxSession(t,c.f);
+    await reopened.rop(3,0,openMessageFields(reopened,message));
+    await reopened.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
+    assert.deepEqual(await attachmentKeys(reopened,2),keys);
 });
 
 test('MAPI stream seek, resize, response rollback and replay do not corrupt staged bytes', async (t) => {

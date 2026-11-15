@@ -124,7 +124,7 @@ async function apply(mail,auth,object,continuing=false) {
             const id=object.recipients.size?Math.max(...object.recipients.keys())+1:0;
             object.recipients.set(id,{type,email:require('./mail').address(email),name:row.get(0x3001)||email});row=null;continue;
         }
-        if(event.marker===0x40000003){if(object.associated)fail();await require('./mapi-attachments').load(mail,auth,object);file={type:'attachment',values:new Map([[0x3705,1]]),identity:crypto.randomUUID(),createdAt:new Date().toISOString()};continue;}
+        if(event.marker===0x40000003){if(object.associated)fail();await require('./mapi-attachments').load(mail,auth,object);file={type:'attachment',values:new Map([[0x3705,1]]),identity:crypto.randomUUID(),messageId:object.id,createdAt:new Date().toISOString()};continue;}
         if(event.marker===0x400e0003) {
             if(object.attachments.size>=100)fail(0x8007000e);
             const number=object.nextAttachment++;if(number>=0xffffffff)fail(0x8007000e);

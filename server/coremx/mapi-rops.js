@@ -323,7 +323,7 @@ async function property(mail, box, object, tag, cache = {}) {
         if(tag===0x0ff60102)return new Writer().u64(fid(box,object.id)).u16(object.mvInstance.tag>>>16).u32(object.mvInstance.number).finish();
     }
     if(object.type==='permission')return permissions.property(object,tag);
-    if (object.type === 'attachment') return attachment.property(mail, object, tag, cache);
+    if (object.type === 'attachment') return attachment.property(mail, object, tag, cache, box);
     const scope = mail.store.forMailbox(box.id),
         id = tag >>> 16;
     if(object.type==='message'&&object.associated)return associated.property(scope,box,object,tag,cache);
@@ -1208,6 +1208,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             parent: handles[op.input],
                             number,
                             identity: crypto.randomUUID(),
+                            messageId: object.id,
                             createdAt: new Date().toISOString(),
                             values: new Map([
                                 [0x3705, 1],
@@ -1244,6 +1245,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         parent.attachments.set(object.number, {
                             number: object.number,
                             identity: object.identity,
+                            messageId: parent.id,
                             createdAt: object.createdAt,
                             source: object.source,
                             size: object.size,

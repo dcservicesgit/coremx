@@ -17,7 +17,8 @@ async function load(mail, auth, message) {
         if (!Number.isInteger(number) || number < 0 || number >= 0xffffffff || entries.has(number)) fail();
         entries.set(number, {
             number,
-            identity: item.attachmentIds?.[index] || crypto.randomUUID(),
+            identity: item.attachmentIds?.[index] || crypto.createHash('sha256').update(auth.mailbox.id+':'+item.id+':'+index).digest('hex'),
+            messageId: message.id,
             createdAt:
                 item.mapiAttachmentProperties?.[index]?.createdAt ||
                 item.recordedAt ||
@@ -60,9 +61,13 @@ async function content(mail, attachment, cache = {}) {
     if (!file) fail(0x8004010f);
     return file.content;
 }
-async function property(mail, object, tag, cache) {
+async function property(mail, object, tag, cache, box) {
     const id = tag >>> 16,
         type = tag & 0xffff;
+    if ([0x0ff9,0x0ff6].includes(id) && type===258) {
+        if(!box?.id||!object.messageId||!object.identity)fail(0x8004010f);
+        return crypto.createHash('sha256').update(box.id+'\0'+object.messageId+'\0'+object.identity).digest();
+    }
     if (id === 0x3701) return type === 258 ? content(mail, object, cache) : undefined;
     if (strings.has(id))
         return [30, 31].includes(type)
