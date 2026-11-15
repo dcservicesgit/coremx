@@ -16,6 +16,8 @@ const restrictions = require('./mapi-restrictions');
 const searchFolders = require('./mapi-search-folders');
 const permissions = require('./mapi-permissions');
 const associated = require('./mapi-associated');
+const categories=require('./mapi-categories');
+const bookmarks=require('./mapi-bookmarks');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -97,6 +99,8 @@ function decode(bytes) {
             case 0x5d:
             case 0x5e:
             case 0x49:
+            case 0x1b:
+            case 0x81:
                 break; // Operations with no additional request fields.
             case 0xfe:
                 op.output = op.input;
@@ -232,6 +236,20 @@ function decode(bytes) {
                 op.count = r.i32();
                 op.wantCount = r.u8();
                 break;
+            case 0x19:
+                op.bookmark=Buffer.from(r.take(r.u16()));op.count=r.i32();op.wantCount=r.u8();break;
+            case 0x1a:
+                op.numerator=r.u32();op.denominator=r.u32();break;
+            case 0x89:
+                op.bookmark=Buffer.from(r.take(r.u16()));break;
+            case 0x59:
+                op.count=r.u16();op.categoryId=r.u64();break;
+            case 0x5a:
+                op.categoryId=r.u64();break;
+            case 0x6b:
+                op.rowId=r.u64();op.instanceNumber=r.u32();break;
+            case 0x6c:
+                op.collapseState=Buffer.from(r.take(r.u16()));break;
             case 0x27:
                 op.messageClass = r.string();
                 break;
@@ -262,6 +280,8 @@ function decode(bytes) {
     return { handles, ops,ropBytes:r.bytes };
 }
 async function property(mail, box, object, tag, cache = {}) {
+    if(object.type==='category')return categories.property(box,object,tag);
+    if(tag===0x0ff50003&&object.tableRow)return 1;
     if(object.mvInstance) {
         if((tag>>>16)===(object.mvInstance.tag>>>16)&&(tag&0x3000)===0x3000) {
             const type=tag&0xfff,storedType=object.mvInstance.tag&0xfff;
@@ -446,7 +466,7 @@ async function row(mail, box, object, columns, limit = 32768) {
     }
     return new Writer().u8(1).bytes(Buffer.concat(values)).finish();
 }
-async function tableRows(scope, object, objects, mail, box) {
+async function tableModel(scope, object, objects, mail, box) {
     if (object.type !== 'table') fail();
     let items;
     if(object.rules) {
@@ -479,12 +499,14 @@ async function tableRows(scope, object, objects, mail, box) {
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
     const selected=[],expanded=await tables.expand(items,tables.instanceTag(object.columns,object.orders),(item,tag)=>property(mail,box,item,tag));
-    for(const item of expanded) {
+    for(const source of expanded) {
+        const item={...source,tableRow:true};
         const cache={};
         if(await restrictions.matches(object.restriction,tag=>property(mail,box,item,tag,cache)))selected.push(item);
     }
-    return tables.order(selected,object.orders,(item,tag) => property(mail,box,item,tag));
+    return categories.model(box,object,selected,(item,tag) => property(mail,box,item,tag));
 }
+async function tableRows(...args) {return (await tableModel(...args)).rows;}
 async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}) {
     const { handles, ops,ropBytes } = decode(bytes),
         box = auth.mailbox,
@@ -541,6 +563,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             targetFolderType:op.folder ? folders(scope).find(f=>fid(box,f.id)===op.folder)?.type ?? null : null,
             sortOrders: op.orders?.map(order=>({tag:order.tag.toString(16),direction:order.direction})) ?? null,
             categories: op.categories ?? null,
+            expandedCategories:op.expanded ?? null,
             propertyTag: op.tag?.toString(16) ?? null,
             propertyProblems: op.propertyProblems ?? null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null
@@ -889,27 +912,80 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             const before=tables.instanceTag(object.columns,object.orders),after=tables.instanceTag(op.tags,object.orders);
                             if(after!==undefined&&(object.hierarchy||object.permissions||object.rules))fail();
                             if(before!==after)object.position=0;
+                            if(before!==after){object.categoryState=new Map();object.bookmarks=new Map();}
                         }
                         object.columns = op.tags;
                         body.u8(0);
                         break;
                     case 0x13:
-                        if (object.type !== 'table' || object.hierarchy || object.attachmentTable || object.permissions) fail();
+                        if (object.type !== 'table' || object.hierarchy || object.attachmentTable || object.permissions || object.rules) fail();
                         tables.validate(op);
                         tables.instanceTag(object.columns,op.orders);
                         object.orders = op.orders;
+                        object.categories=op.categories;object.expanded=op.expanded;
+                        object.categoryState=new Map();object.bookmarks=new Map();
                         object.position = 0;
                         body.u8(0);
                         break;
                     case 0x14:
                         if(object.type!=='table' || op.flags&~1)fail();
-                        object.restriction=op.restriction;object.position=0;body.u8(0);break;
+                        object.restriction=op.restriction;object.position=0;object.bookmarks=new Map();object.categoryState=new Map();body.u8(0);break;
+                    case 0x59:
+                    case 0x5a: {
+                        if(object.type!=='table'||!object.categories)fail();
+                        const before=await tableModel(scope,object,objects,mail,box),group=before.headers.get(op.categoryId.toString()),expanding=op.id===0x59;
+                        if(!group)fail(NOT_FOUND);
+                        if(group.expanded===expanding)fail(expanding ? 0x4f8 : 0x4f7);
+                        const mark=categories.token(box,before.rows[object.position],object.position);
+                        object.categoryState ||= new Map();object.categoryState.set(op.categoryId.toString(),expanding);
+                        const after=await tableModel(scope,object,objects,mail,box);
+                        object.position=categories.locate(box,after,mark).position;
+                        const view=expanding ? after : before,start=view.rows.findIndex(item=>item.type==='category'&&item.categoryId===op.categoryId),descendants=[];
+                        for(let i=start+1;start>=0&&i<view.rows.length;i++) {
+                            const item=view.rows[i],depth=item.type==='category' ? item.level : item.depthLevel||0;
+                            if(depth<=group.level)break;descendants.push(item);
+                        }
+                        body.u32(descendants.length);
+                        if(expanding) {
+                            if(op.count&&!object.columns.length)fail();
+                            const rows=[];let size=0;
+                            for(const item of descendants.slice(0,Math.min(op.count,100))) {
+                                const encoded=await row(mail,box,item,object.columns,4096);
+                                if(rows.length&&size+encoded.length>Math.min(48000,available-12))break;
+                                rows.push(encoded);size+=encoded.length;
+                            }
+                            body.u16(rows.length).bytes(Buffer.concat(rows));
+                        }
+                        break;
+                    }
+                    case 0x6b: {
+                        if(object.type!=='table'||!object.categories)fail();
+                        const view=await tableModel(scope,object,objects,mail,box),bytes=categories.exportState(box,view,op.rowId,op.instanceNumber);
+                        body.u16(bytes.length).bytes(bytes);break;
+                    }
+                    case 0x6c: {
+                        if(object.type!=='table'||!object.categories)fail();
+                        const before=await tableModel(scope,object,objects,mail,box),restored=categories.importState(op.collapseState,before.signature);
+                        object.categoryState=restored.overrides;
+                        const view=await tableModel(scope,object,objects,mail,box);object.position=categories.locate(box,view,restored.mark).position;
+                        const bookmark=bookmarks.create(box,object,view);body.u16(bookmark.length).bytes(bookmark);break;
+                    }
+                    case 0x1b: {
+                        if(object.type!=='table')fail();
+                        const bookmark=bookmarks.create(box,object,await tableModel(scope,object,objects,mail,box));body.u16(bookmark.length).bytes(bookmark);break;
+                    }
+                    case 0x89:
+                        if(object.type!=='table')fail();bookmarks.remove(object,op.bookmark);break;
+                    case 0x81:
+                        if(object.type!=='table')fail();
+                        Object.assign(object,{columns:[],orders:[],restriction:null,categories:0,expanded:0,categoryState:new Map(),bookmarks:new Map(),position:0});break;
                     case 0x4f: {
                         if(object.type!=='table' || !object.columns.length)fail();
                         if(op.flags&~1)fail(0x80070057);
-                        if(op.origin>2 || op.bookmark.length)fail(0x80040405);
-                        const items=await tableRows(scope,object,objects,mail,box);
-                        let position=op.origin===0 ? 0 : op.origin===2 ? items.length : object.position;
+                        if(op.origin>3 || (op.origin!==3&&op.bookmark.length))fail(0x80040405);
+                        const view=await tableModel(scope,object,objects,mail,box),items=view.rows;
+                        const custom=op.origin===3 ? bookmarks.resolve(box,object,view,op.bookmark) : null;
+                        let position=custom ? custom.position : op.origin===0 ? 0 : op.origin===2 ? items.length : object.position;
                         if(op.flags&1)position--;
                         let found;
                         for(;position>=0 && position<items.length;position+=op.flags&1 ? -1 : 1) {
@@ -918,7 +994,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         }
                         if(!found)fail(NOT_FOUND);
                         object.position=position;
-                        body.u8(0).u8(1).bytes(await row(mail,box,found,object.columns,4096));break;
+                        body.u8(custom?.missing ? 1 : 0).u8(1).bytes(await row(mail,box,found,object.columns,4096));break;
                     }
                     case 0x15: {
                         // EnablePackedBuffers permits packing; a single ordinary buffer is valid too.
@@ -1061,6 +1137,17 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         object.position = Math.max(0, Math.min(items.length, start + op.count));
                         body.u8(object.position - start !== op.count ? 1 : 0).u32(object.position - start);
                         break;
+                    }
+                    case 0x19: {
+                        if(object.type!=='table'||op.wantCount>1)fail(0x80070057);
+                        const view=await tableModel(scope,object,objects,mail,box),target=bookmarks.resolve(box,object,view,op.bookmark);
+                        object.position=Math.max(0,Math.min(view.rows.length,target.position+op.count));
+                        const moved=object.position-target.position;body.u8(target.missing ? 1 : 0).u8(moved!==op.count ? 1 : 0).u32(op.wantCount ? moved : 0);break;
+                    }
+                    case 0x1a: {
+                        if(object.type!=='table'||!op.denominator)fail(0x80070057);
+                        const items=await tableRows(scope,object,objects,mail,box);
+                        object.position=Math.min(items.length,Math.floor(items.length*op.numerator/op.denominator));break;
                     }
                     case 0x2b: {
                         if(object.type==='folder' && op.tag>>>16===0x0e6a)fail(NOT_SUPPORTED); // MS-OXCPERM requires the table fallback.

@@ -9,7 +9,7 @@ function clone(objects) {
             {
                 ...object,
                 ...Object.fromEntries(
-                    ['values', 'propertyTypes', 'recipients', 'attachments', 'streamValues']
+                    ['values', 'propertyTypes', 'recipients', 'attachments', 'streamValues','categoryState','bookmarks']
                         .filter((key) => object[key])
                         .map((key) => [key, new Map(object[key])])
                 )
@@ -24,7 +24,8 @@ function size(objects) {
         if (!value || typeof value !== 'object' || seen.has(value)) return 0;
         seen.add(value);
         if (Buffer.isBuffer(value)) return value.length;
-        const values = value instanceof Map ? [...value.values()] : value instanceof Set ? [...value] : Object.values(value);
+        if(value instanceof Map)return [...value].reduce((sum,[key,child])=>sum+48+visit(key)+visit(child),64);
+        const values = value instanceof Set ? [...value] : Object.values(value);
         return values.reduce((sum, child) => sum + visit(child), 64);
     };
     return visit(objects);

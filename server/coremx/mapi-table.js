@@ -5,7 +5,6 @@ const MULTI_TYPES=new Set([2,3,20,30,31,64,72,258]),MAX_EXTRA_ROWS=65536;
 const fail = code => { throw Object.assign(new Error('MAPI table sort unavailable'), { mapiCode:code }); };
 function validate(op) {
     if (op.flags & ~1 || op.categories > op.orders.length || op.expanded > op.categories) fail(0x80070057);
-    if (op.categories || op.expanded) fail(0x80040102);
     for (const {tag,direction} of op.orders) {
         const type=tag&0xffff,multi=(type&0x3000)===0x3000;
         if (![0,1].includes(direction) || !(multi ? type===(0x3000|(type&0xfff))&&MULTI_TYPES.has(type&0xfff) : TYPES.has(type))) fail(0x80070057);
@@ -62,4 +61,4 @@ async function order(items,orders,value) {
     });
     return keyed.map(row => row.item);
 }
-module.exports = { validate,order,instanceTag,expand,MAX_EXTRA_ROWS };
+module.exports = { validate,order,instanceTag,expand,compare,MAX_EXTRA_ROWS };

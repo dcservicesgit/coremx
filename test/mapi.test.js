@@ -207,7 +207,7 @@ test('Outlook rejected sorts preserve the previous sort and cursor without chang
     await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(0x0037001f).u8(0));
     await c.rop(0x18,2,new Writer().u8(0).u32(1).u8(1));
     const sequence=c.f.store.sequence;
-    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(1).u16(1).u32(0x0037001f).u8(0),0x80040102);
+    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(1).u16(2).u32(0x0037001f).u8(0),0x80070057);
     await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(0x0037000a).u8(0),0x80070057);
     const position=await c.rop(0x17,2);assert.equal(position.r.u32(),1);assert.equal(position.r.u32(),2);
     assert.equal(c.f.store.sequence,sequence);
@@ -1843,4 +1843,90 @@ test('Outlook can read the GAL container properties without receiving a user ent
     const ephemeral=new Writer().u32(2).u8(255);for(const n of stat)ephemeral.u32(n);ephemeral.u8(255).u32(1).u32(0x0fff0102).u32(0);
     const typed=new Reader((await c.call('GetProps',ephemeral.finish(),{target:'/mapi/nspi/'})).body);typed.u32();assert.equal(typed.u32(),0);typed.u32();typed.u8();assert.equal(typed.u32(),1);assert.equal(typed.u32(),0x0fff0102);assert.equal(typed.u8(),255);
     const entry=new Reader(typed.take(typed.u32()));assert.equal(entry.u32(),0x87);entry.take(16);assert.equal(entry.u32(),1);assert.equal(entry.u32(),0x100);assert.equal(entry.u32(),0);entry.end();assert.equal(typed.u32(),0);typed.end();
+});
+
+const categoryColumns=[0x0037001f,0x0ff50003,0x30050003,0x36020003,0x36030003,0x674d0014,0x674e0003,0x674a0014];
+function categoryColumnFields(){const w=new Writer().u8(0).u16(categoryColumns.length);for(const tag of categoryColumns)w.u32(tag);return w;}
+function categorySortFields(expanded=0,orders=[[0x0037001f,0]],count=1){const w=new Writer().u8(0).u16(orders.length).u16(count).u16(expanded);for(const [tag,direction] of orders)w.u32(tag).u8(direction);return w;}
+function categoryRow(r) {
+    assert.equal(r.u8(),1);const values=[];
+    for(const tag of categoryColumns) {
+        const flag=r.u8();if(flag===10){assert.equal(r.u32(),0x8004010f);values.push(undefined);continue;}assert.equal(flag,0);
+        values.push((tag&0xffff)===31 ? r.string(true) : (tag&0xffff)===20 ? r.u64() : r.u32());
+    }
+    const [subject,type,depth,count,unread,id,instance,mid]=values;return {subject,type,depth,count,unread,id,instance,mid};
+}
+async function categoryRead(c,handle=2,count=100){const result=await c.rop(0x15,handle,new Writer().u8(0).u8(1).u16(count));const origin=result.r.u8(),length=result.r.u16(),rows=Array.from({length},()=>categoryRow(result.r));result.r.end();return {origin,rows};}
+async function categoryFixture(t,expanded=0,orders,count=1) {
+    const c=await mailboxSession(t),first=await c.f.deliver('Alpha'),second=await c.f.deliver('Alpha'),third=await c.f.deliver('Beta');
+    await new (require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).mutate({ids:[second.id],action:'read',value:true});
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(5,1,new Writer().u8(2).u8(0));await c.rop(0x12,2,categoryColumnFields());await c.rop(0x13,2,categorySortFields(expanded,orders,count));
+    return Object.assign(c,{first,second,third,inbox});
+}
+
+test('Outlook category headers contain actual counts and expand/collapse without creating message objects or losing the cursor', async t => {
+    const c=await categoryFixture(t),initial=await categoryRead(c);assert.equal(initial.origin,2);
+    assert.deepEqual(initial.rows.map(r=>[r.subject,r.type,r.depth,r.count,r.unread,r.mid]),[['Alpha',4,0,2,1,0n],['Beta',4,0,1,1,0n]]);
+    const alpha=initial.rows[0];assert.equal(alpha.id&0xffffn,0xffffn);
+    const op=new Writer().u8(0x59).u8(0).u8(2).u16(1).u64(alpha.id).finish(),frame=10+c.handles.length*4;
+    const tiny=ropResponse((await c.call('Execute',executeBody(op,c.handles,frame+15))).body).operations;assert.equal(tiny.u8(),0xff);
+    const position=await c.rop(0x17,2);assert.equal(position.r.u32(),2);assert.equal(position.r.u32(),2);
+    const expanded=await c.rop(0x59,2,new Writer().u16(1).u64(alpha.id));assert.equal(expanded.r.u32(),2);assert.equal(expanded.r.u16(),1);const leaf=categoryRow(expanded.r);assert.equal(leaf.subject,'Alpha');assert.equal(leaf.type,1);assert.equal(leaf.depth,1);assert.ok([fid(c.f.box,c.first.id),fid(c.f.box,c.second.id)].includes(leaf.mid));expanded.r.end();
+    const end=await c.rop(0x17,2);assert.equal(end.r.u32(),4);assert.equal(end.r.u32(),4);
+    await c.rop(0x59,2,new Writer().u16(1).u64(alpha.id),0x4f8);
+    await c.rop(0x18,2,new Writer().u8(0).u32(1).u8(1));const marked=await c.rop(0x1b,2),bookmark=Buffer.from(marked.r.take(marked.r.u16()));
+    const collapsed=await c.rop(0x5a,2,new Writer().u64(alpha.id));assert.equal(collapsed.r.u32(),2);collapsed.r.end();
+    const seek=await c.rop(0x19,2,new Writer().u16(bookmark.length).bytes(bookmark).u32(0).u8(1));assert.equal(seek.r.u8(),1);assert.equal(seek.r.u8(),0);assert.equal(seek.r.u32(),0);seek.r.end();
+    assert.equal((await categoryRead(c,2,1)).rows[0].subject,'Beta');
+    await c.rop(0x5a,2,new Writer().u64(alpha.id),0x4f7);await c.rop(0x59,2,new Writer().u16(1).u64(123n),0x8004010f);
+    assert.equal(c.f.scope.list('messages').length,3);assert.equal(c.f.scope.list('outbox').length,0);
+});
+
+test('Outlook nested categories retain independent state and derive each header from real descendants', async t => {
+    const c=await categoryFixture(t,1,[[0x001a001f,0],[0x0037001f,0]],2),initial=await categoryRead(c);
+    assert.deepEqual(initial.rows.map(r=>[r.type,r.depth,r.count,r.unread]),[[3,0,3,2],[4,1,2,1],[4,1,1,1]]);
+    const root=initial.rows[0],alpha=initial.rows[1];const expanded=await c.rop(0x59,2,new Writer().u16(10).u64(alpha.id));assert.equal(expanded.r.u32(),2);assert.equal(expanded.r.u16(),2);for(let i=0;i<2;i++){const row=categoryRow(expanded.r);assert.equal(row.type,1);assert.equal(row.depth,2);}expanded.r.end();
+    const collapsed=await c.rop(0x5a,2,new Writer().u64(root.id));assert.equal(collapsed.r.u32(),4);
+    const reopened=await c.rop(0x59,2,new Writer().u16(10).u64(root.id));assert.equal(reopened.r.u32(),4);assert.equal(reopened.r.u16(),4);
+    assert.deepEqual(Array.from({length:4},()=>categoryRow(reopened.r)).map(r=>[r.type,r.depth]),[[3,1],[1,2],[1,2],[4,1]]);reopened.r.end();
+});
+
+test('Outlook saved category state restores another matching table with a scoped cursor bookmark and rejects foreign definitions', async t => {
+    const c=await categoryFixture(t,1),rows=(await categoryRead(c)).rows,target=rows.find(r=>r.type===1&&r.subject==='Beta');
+    const state=await c.rop(0x6b,2,new Writer().u64(target.id).u32(0)),bytes=Buffer.from(state.r.take(state.r.u16()));state.r.end();
+    await c.rop(5,1,new Writer().u8(3).u8(0));await c.rop(0x12,3,categoryColumnFields());await c.rop(0x13,3,categorySortFields(0));
+    const restore=await c.rop(0x6c,3,new Writer().u16(bytes.length).bytes(bytes)),bookmark=Buffer.from(restore.r.take(restore.r.u16()));restore.r.end();
+    assert.equal((await c.rop(0x17,3)).r.u32(),4);assert.equal((await categoryRead(c,3,1)).rows[0].subject,'Beta');
+    await c.rop(0x19,3,new Writer().u16(bookmark.length).bytes(bookmark).u32(0).u8(1));assert.equal((await c.rop(0x17,3)).r.u32(),4);
+    await c.rop(0x19,2,new Writer().u16(bookmark.length).bytes(bookmark).u32(0).u8(1),0x80040405);
+    const bad=Buffer.from(bytes);bad[5]^=1;await c.rop(0x6c,3,new Writer().u16(bad.length).bytes(bad),0x80040405);assert.equal((await c.rop(0x17,3)).r.u32(),4);
+    const drafts=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(2,0,new Writer().u8(4).u64(fid(c.f.box,drafts.id)).u8(0));await c.rop(5,4,new Writer().u8(5).u8(0));await c.rop(0x12,5,categoryColumnFields());await c.rop(0x13,5,categorySortFields(0));await c.rop(0x6c,5,new Writer().u16(bytes.length).bytes(bytes),0x80040405);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,c.inbox.id)).u8(0));await next.rop(5,1,new Writer().u8(2).u8(0));await next.rop(0x12,2,categoryColumnFields());await next.rop(0x13,2,categorySortFields(0));await next.rop(0x6c,2,new Writer().u16(bytes.length).bytes(bytes));assert.equal((await categoryRead(next,2,1)).rows[0].subject,'Beta');
+});
+
+test('Outlook bookmarks survive row removal, support custom FindRow and fractional seeks, and invalidate on sort/restrict/reset', async t => {
+    const c=await mailboxSession(t),messages=[];for(const subject of ['Alpha','Beta','Gamma'])messages.push(await c.f.deliver(subject));
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(5,1,new Writer().u8(2).u8(0));await c.rop(0x12,2,categoryColumnFields());await c.rop(0x13,2,categorySortFields(0,[[0x0037001f,0]],0));
+    await c.rop(0x18,2,new Writer().u8(0).u32(1).u8(1));const created=await c.rop(0x1b,2),bytes=Buffer.from(created.r.take(created.r.u16()));
+    await new (require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).mutate({ids:[messages[1].id],action:'delete'});
+    const pending=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
+    assert.equal(pending.u8(),0x2a);assert.equal(pending.u32(),c.handles[2]);assert.equal(pending.u8(),0);assert.equal(pending.u16(),0x8100);assert.equal(pending.u16(),1);pending.end();
+    const expression=equalsString(0x0037001f,'Gamma'),find=new Writer().u8(0).u16(expression.length).bytes(expression).u8(3).u16(bytes.length).bytes(bytes);
+    const found=await c.rop(0x4f,2,find);assert.equal(found.r.u8(),1);assert.equal(found.r.u8(),1);assert.equal(categoryRow(found.r).subject,'Gamma');found.r.end();
+    await c.rop(0x1a,2,new Writer().u32(1).u32(2));assert.equal((await c.rop(0x17,2)).r.u32(),1);await c.rop(0x1a,2,new Writer().u32(1).u32(0),0x80070057);
+    await c.rop(0x89,2,new Writer().u16(bytes.length).bytes(bytes));await c.rop(0x19,2,new Writer().u16(bytes.length).bytes(bytes).u32(0).u8(1),0x80040405);
+    for(const kind of ['sort','restrict','reset']) {
+        const current=await c.rop(0x1b,2),bookmark=Buffer.from(current.r.take(current.r.u16()));
+        if(kind==='sort')await c.rop(0x13,2,categorySortFields(0,[[0x0037001f,0]],0));
+        else if(kind==='restrict')await c.rop(0x14,2,new Writer().u8(0).u16(0));
+        else await c.rop(0x81,2);
+        await c.rop(0x19,2,new Writer().u16(bookmark.length).bytes(bookmark).u32(0).u8(1),0x80040405);
+    }
+});
+
+test('Outlook bookmark and category bounds fail explicitly and bookmark retries replay without allocating another cursor', async t => {
+    const c=await categoryFixture(t),first=await c.rop(0x1b,2),bytes=Buffer.from(first.r.take(first.r.u16())),replay=await c.handler({...first.response.request,body:Readable.from([first.wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),first.response.raw);
+    for(let i=1;i<64;i++)await c.rop(0x1b,2);await c.rop(0x1b,2,new Writer(),0x8007000e);await c.rop(0x89,2,new Writer().u16(bytes.length).bytes(bytes));await c.rop(0x1b,2);
+    const category=require('../server/coremx/mapi-categories'),items=Array.from({length:4097},(_,id)=>({id:'bounded_'+id})),table={folder:c.inbox.id,columns:[],orders:[{tag:0x0037001f,direction:0}],categories:1,expanded:0};
+    await assert.rejects(category.model(c.f.box,table,items,async(item,tag)=>tag===0x0037001f ? item.id : 0),error=>error.mapiCode===0x80040117);
 });
