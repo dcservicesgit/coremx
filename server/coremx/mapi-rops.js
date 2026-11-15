@@ -14,6 +14,7 @@ const { dn,fid } = require('./mapi-identifiers');
 const notifications = require('./mapi-notifications');
 const restrictions = require('./mapi-restrictions');
 const searchFolders = require('./mapi-search-folders');
+const permissions = require('./mapi-permissions');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -126,6 +127,11 @@ function decode(bytes) {
             case 0x0a:
                 op.properties = composition.properties(r);
                 break;
+            case 0x0b:
+            case 0x7a:
+                op.tags=tags(r);break;
+            case 0x3e:
+                op.output=r.u8();op.flags=r.u8();break;
             case 0x0c:
             case 0x25:
                 op.response = op.input;
@@ -251,11 +257,13 @@ function decode(bytes) {
     return { handles, ops };
 }
 async function property(mail, box, object, tag, cache = {}) {
+    if(object.type==='permission')return permissions.property(object,tag);
     if (object.type === 'attachment') return attachment.property(mail, object, tag, cache);
     const scope = mail.store.forMailbox(box.id),
         id = tag >>> 16;
     if (object.type === 'folder' && !folders(scope).some(folder => folder.id === object.id)) return undefined;
     const clientValue = objectProperties.read(scope, object, tag);
+    if(clientValue===objectProperties.DELETED)return undefined;
     if (clientValue !== undefined) return clientValue;
     const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
         : object.type === 'message' ? scope.get('messages',object.id) : box;
@@ -309,6 +317,7 @@ async function property(mail, box, object, tag, cache = {}) {
         return {
             0x3004: item.comment || '',
             0x10f4: !!item.hidden,
+            0x6639: permissions.OWNER_RIGHTS,
             0x3601: item.searchFolder ? 2 : item.id==='mapi_root' ? 0 : 1,
             0x3602: messages.length,
             0x3603: messages.filter((m) => !m.read).length,
@@ -418,7 +427,11 @@ async function row(mail, box, object, columns, limit = 32768) {
 async function tableRows(scope, object, objects, mail, box) {
     if (object.type !== 'table') fail();
     let items;
-    if (object.attachmentTable) {
+    if(object.permissions) {
+        const folder=folders(scope).find(f=>f.id===object.folder);
+        if(!folder)fail(NOT_FOUND);
+        items=permissions.rows(box,folder,object.flags);
+    } else if (object.attachmentTable) {
         const parent = objects.get(object.parent);
         if (!parent) fail(NOT_FOUND);
         items = [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
@@ -445,7 +458,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         scope = mail.store.forMailbox(box.id);
     // Reserve every response before any durable mutation. A small client output
     // buffer must never leave a saved/submitted message behind an unreturned handle.
-    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f,0x1c,0x1d,0x30].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
+    if (ops.some((op) => [0x0a, 0x0b,0x7a,0x0c, 0x32, 0x11, 0x7f,0x1c,0x1d,0x30].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
         const bound = ops.reduce(
             (total, op) =>
                 total +
@@ -460,6 +473,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                       ? 2 + op.ids.length * 272
                     : op.id === 0x0a
                       ? 2 + op.properties.length * 10
+                    : [0x0b,0x7a].includes(op.id)
+                      ? 2 + op.tags.length*10
                       : op.id === 0x07
                         ? 1 + Math.min(48000,op.tags.length * (Math.max(5, op.limit || 32768) + 1)) + op.tags.length * 5
                         : op.id === 0x15
@@ -502,6 +517,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
             folderType: op.folderType ?? null,
+            propertyTag: op.tag?.toString(16) ?? null,
             propertyProblems: op.propertyProblems ?? null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null
         });
@@ -768,6 +784,21 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         for (const p of problems) body.u16(p.index).u32(p.tag).u32(NOT_SUPPORTED);
                         break;
                     }
+                    case 0x0b:
+                    case 0x7a: {
+                        const valid=(current,candidate)=>candidate.type==='logon' ? candidate.id===box.id : candidate.type==='folder'&&folders(current).some(f=>f.id===candidate.id);
+                        const present=async tag=>{
+                            const cache={};
+                            for(const type of new Set([tag&0xffff,2,3,11,20,30,31,64,72,258,0x101f,0x1102])) {
+                                if(await property(mail,box,object,((tag>>>16)*65536)+type,cache)!==undefined)return true;
+                            }
+                            return false;
+                        };
+                        const problems=await objectProperties.remove(scope,object,op.tags,valid,present,op.id===0x7a);
+                        op.propertyProblems=problems.length;body.u16(problems.length);
+                        for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);
+                        break;
+                    }
                     case 0x0e:
                         if (object.type !== 'message') fail();
                         await composition.updateRecipients(mail, auth, object, op.recipients);
@@ -796,6 +827,13 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         put(op, table);
                         break;
                     }
+                    case 0x3e: {
+                        if(object.type!=='folder')fail();
+                        const folder=folders(scope).find(f=>f.id===object.id);
+                        if(!folder)fail(NOT_FOUND);
+                        if(op.flags&~2 || ((op.flags&2)&&folder.type!==8&&folder.containerClass!=='IPF.Appointment'))fail(0x80070057);
+                        put(op,{type:'table',permissions:true,folder:object.id,flags:op.flags,position:0,columns:[]});break;
+                    }
                     case 0x07:
                         body.bytes(await row(mail, box, object, op.tags, op.limit));
                         break;
@@ -805,7 +843,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         body.u8(0);
                         break;
                     case 0x13:
-                        if (object.type !== 'table' || object.hierarchy || object.attachmentTable) fail();
+                        if (object.type !== 'table' || object.hierarchy || object.attachmentTable || object.permissions) fail();
                         tables.validate(op);
                         object.orders = op.orders;
                         object.position = 0;
@@ -974,8 +1012,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x2b: {
+                        if(object.type==='folder' && op.tag>>>16===0x0e6a)fail(NOT_SUPPORTED); // MS-OXCPERM requires the table fallback.
                         if (
-                            !['message', 'attachment'].includes(object.type) ||
+                            (!['message', 'attachment'].includes(object.type) && !(op.flags===0 && ['folder','logon'].includes(object.type))) ||
                             ![0, 1, 2].includes(op.flags) ||
                             ![30, 31, 258].includes(op.tag & 0xffff)
                         )
@@ -991,7 +1030,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             parent: handles[op.input],
                             tag: op.tag,
                             position: 0,
-                            writable: !!op.flags
+                            writable: !!op.flags,
+                            ...(!op.flags && ['folder','logon'].includes(object.type) ? {snapshot:data} : {})
                         });
                         body.u32(data.length);
                         break;

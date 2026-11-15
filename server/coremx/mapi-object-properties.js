@@ -9,6 +9,7 @@ const FOLDER_LINKS=new Set([0x35ff,0x36d0,0x36d1,0x36d2,0x36d3,0x36d4,0x36d5,0x3
 const fail = code => { throw Object.assign(new Error('MAPI object properties unavailable'), { mapiCode: code }); };
 const recordId = object => object.type + '_' + object.id;
 const size = value => Buffer.byteLength(JSON.stringify(value));
+const DELETED=Symbol('deleted MAPI property');
 
 function encode(property) {
     const type = property.tag & 0xffff, value = property.value;
@@ -26,6 +27,7 @@ function encode(property) {
 function read(scope, object, tag) {
     if (!['folder','logon'].includes(object.type) || ((tag >>> 16) < 0x7000 && !CLIENT_PROPERTIES.has(tag>>>16))) return undefined;
     const value = scope.get('mapiObjectProperties', recordId(object))?.properties?.[tag >>> 16];
+    if(value?.encoding==='deleted')return DELETED;
     if (!value || value.type !== (tag & 0xffff)) return undefined;
     return decode(value);
 }
@@ -61,6 +63,9 @@ async function set(scope, object, properties, valid) {
             const field={0x3001:'name',0x3004:'comment',0x3613:'containerClass',0x10f4:'hidden'}[propId];
             if (field && object.type==='folder') {
                 if (!folder || folder.type<12 || (folder.name==='Junk' && folder.parent==='0')) {
+                    const actual=folder && {name:folder.name,comment:folder.comment||'',hidden:!!folder.hidden,
+                        containerClass:folder.containerClass||({7:'IPF.Task',8:'IPF.Appointment',9:'IPF.Contact',10:'IPF.StickyNote'}[folder.type]||'IPF.Note')}[field];
+                    if(folder && p.value===actual && (field==='hidden' ? (p.tag&0xffff)===11 : [30,31].includes(p.tag&0xffff)))continue;
                     localProblems.push({index,tag:p.tag,code:0x80070005});continue;
                 }
                 if (field==='hidden' ? (p.tag&0xffff)!==11 || typeof p.value!=='boolean' :
@@ -105,4 +110,28 @@ async function set(scope, object, properties, valid) {
     return problems;
 }
 
-module.exports = { read,set };
+async function remove(scope,object,tags,valid,present,noReplicate=false) {
+    if(!['folder','logon'].includes(object.type))fail(0x80040102);
+    let problems=[];
+    await scope.transaction('mapi-delete-properties:'+crypto.randomUUID(),async current=>{
+        if(!valid(current,object))fail(0x8004010f);
+        const id=recordId(object),before=current.get('mapiObjectProperties',id),updated={...(before?.properties||{})};
+        problems=[];
+        for(const [index,tag] of tags.entries()) {
+            const propertyId=tag>>>16;
+            if(CLIENT_PROPERTIES.has(propertyId)) {
+                // Explicitly hide a provider-derived default until it is set again.
+                updated[propertyId]={type:[0x36d8,0x36e4].includes(propertyId)?0x1102:258,encoding:'deleted'};
+            } else if(Object.hasOwn(updated,propertyId))delete updated[propertyId];
+            else if(await present(tag))problems.push({index,tag,code:0x80040102});
+        }
+        if(JSON.stringify(updated)===JSON.stringify(before?.properties||{}))return [];
+        if(Object.keys(updated).length>256 || size(updated)>MAX_OBJECT_BYTES)fail(0x8007000e);
+        const others=current.list('mapiObjectProperties',record=>record.id!==id);
+        if(others.length>=512 || others.reduce((total,record)=>total+size(record.properties),size(updated))>MAX_MAILBOX_BYTES)fail(0x8007000e);
+        return [{collection:'mapiObjectProperties',id,value:{objectType:object.type,objectId:object.id,properties:updated},
+            ...(noReplicate&&object.type==='folder' ? {mapiNoReplicate:true} : {})}];
+    });
+    return problems;
+}
+module.exports = { read,set,remove,DELETED };

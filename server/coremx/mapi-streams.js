@@ -49,7 +49,7 @@ async function execute(mail, auth, op, stream, objects, property, body) {
     if (stream.type !== 'stream') fail(0x80040102);
     const owner = objects.get(stream.parent);
     if (!owner || owner.logon !== stream.logon) fail(0x8004010f);
-    const bytes = await data(mail, auth, owner, stream.tag, property);
+    const bytes = stream.snapshot || await data(mail, auth, owner, stream.tag, property);
     if (op.id === 0x2c) {
         const chunk = bytes.subarray(stream.position, stream.position + Math.min(op.count, 32768));
         stream.position += chunk.length;
