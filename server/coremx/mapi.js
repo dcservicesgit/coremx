@@ -273,6 +273,7 @@ class Mapi {
                     body = new Writer().u32(0).u32(0).u32(0).sized(result).u32(0).finish();
                 } catch (error) {
                     this.diagnostic('execute-error', { code: error.mapiCode || 0,
+                        decodingRop: error.mapiRop?.toString(16) ?? null, decodingOffset:error.mapiOffset ?? null,
                         unsupportedRop: /^Unsupported ROP: ([a-f0-9]{1,2})$/.exec(error.message)?.[1] || null });
                     if (!error.mapiCode) throw error;
                     body = new Writer().u32(0).u32(error.mapiCode).u32(0).u32(0).u32(0).finish();

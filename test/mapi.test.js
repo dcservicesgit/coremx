@@ -762,9 +762,28 @@ test('Outlook associated edits detect conflicts, honor explicit ForceSave and ca
     await c.rop(0x0a,2,setProperties([[0x68490003,2]]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
     await c.rop(0x0a,3,setProperties([[0x68490003,3]]));await c.rop(0x0c,0,new Writer().u8(3).u8(2),0x80040109);
     assert.equal(c.f.scope.list('mapiAssociatedMessages')[0].properties[0x6849].value,2);
-    await c.rop(0x0c,0,new Writer().u8(3).u8(4));assert.equal(c.f.scope.list('mapiAssociatedMessages')[0].properties[0x6849].value,3);
+    await c.rop(0x0c,0,new Writer().u8(3).u8(14));assert.equal(c.f.scope.list('mapiAssociatedMessages')[0].properties[0x6849].value,3);
+    await c.rop(0x0a,3,setProperties([[0x68490003,4]]));await c.rop(0x0c,0,new Writer().u8(3).u8(6));
+    assert.equal(c.f.scope.list('mapiAssociatedMessages')[0].properties[0x6849].value,4);
     await c.rop(3,0,new Writer().u8(4).u16(1252).u64(fid(c.f.box,inbox.id)).u8(0).u64(mid));
     await c.rop(0x0a,4,setProperties([[0x68490003,99]]),0x80070005);await c.rop(0x0c,0,new Writer().u8(4).u8(4),0x80070005);
+});
+
+test('Outlook packed-row permission flags preserve cursor semantics and small outputs never invent an empty table', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.f.deliver('Packed row one');await c.f.deliver('Packed row two');
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    await c.rop(5,1,new Writer().u8(2).u8(0));await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(0x0037001f));
+    const read=new Writer().u8(0x15).u8(0).u8(2).u8(2).u8(1).u16(1).finish();
+    const tiny=ropResponse((await c.call('Execute',executeBody(read,c.handles,10+c.handles.length*4+10))).body).operations;
+    assert.equal(tiny.u8(),0xff);const required=tiny.u16();assert.ok(required>10+c.handles.length*4+10);
+    assert.equal((await c.rop(0x17,2)).r.u32(),0);
+    const peek=await c.rop(0x15,2,new Writer().u8(3).u8(1).u16(1));assert.equal(peek.r.u8(),0);assert.equal(peek.r.u16(),1);
+    assert.equal((await c.rop(0x17,2)).r.u32(),0);
+    const first=ropResponse((await c.call('Execute',executeBody(read,c.handles,required))).body).operations;
+    assert.equal(first.u8(),0x15);first.u8();assert.equal(first.u32(),0);assert.equal(first.u8(),1);assert.equal(first.u16(),1);
+    assert.equal((await c.rop(0x17,2)).r.u32(),1);
+    const last=await c.rop(0x15,2,new Writer().u8(2).u8(1).u16(1));assert.equal(last.r.u8(),2);assert.equal(last.r.u16(),1);
 });
 
 test('Outlook associated-message quotas reject oversized properties and mailbox publication without losing earlier values', async t => {
