@@ -20,7 +20,7 @@ module.exports = async function fixture(t) {
     const auth = await device();
     return {
         auth, box, device, get store() { return store; }, get scope() { return store.forMailbox(box.id); }, get mail() { return mail; }, get eas() { return eas; },
-        async restart() { await store.close(); store = await new MailStore({ runDirectory: directory, kv }).open(); mail = new MailService(store); eas = new ActiveSync(mail); },
+        async restart(beforeServing) { await store.close(); store = await new MailStore({ runDirectory: directory, kv }).open(); if(beforeServing)await beforeServing(store); mail = new MailService(store); eas = new ActiveSync(mail); },
         async execute(command, root, identity = auth, signal = new AbortController().signal, transport) { const response = await eas.execute(command, w.encode(root), identity, signal, transport); return w.decode(response.body); },
         async sync(folder, token = '0', extra = [], identity = auth) {
             const root = w.node('AirSync:Sync', w.node('AirSync:Collections', w.node('AirSync:Collection', w.node('AirSync:SyncKey', token), w.node('AirSync:CollectionId', folder.id), extra)));

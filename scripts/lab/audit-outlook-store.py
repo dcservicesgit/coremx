@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Audit the owned Outlook fixtures through a temporary, pinned lab connection."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+STATE = ROOT / '.cache/live-acceptance/windows'
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--label', required=True)
+    parser.add_argument('--approve', choices=['plain', 'html'])
+    args = parser.parse_args()
+    assert args.label.replace('-', '').replace('_', '').isalnum(), 'Simple evidence label required'
+    control = STATE / 'outlook-audit-socks.sock'
+    with socket.socket() as probe:
+        assert probe.connect_ex(('127.0.0.1', 10991)) != 0, 'Preserve existing proxy'
+    assert not control.exists(), 'Preserve existing control socket'
+    config = ROOT / '.cache/live-acceptance/ssh_config'
+    ssh = ['ssh', '-S', str(control), '-F', str(config)]
+    command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-store-audit']
+    if args.approve:
+        command.append('--outlook-approve-self' if args.approve == 'plain' else '--outlook-approve-html-self')
+    target = STATE / (args.label + '-browser.log')
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'w') as log:
+        subprocess.run(['ssh', '-fN', '-M', *ssh[1:], '-o', 'ExitOnForwardFailure=yes',
+                        '-D127.0.0.1:10991', 'coremx-lab'], cwd=ROOT, check=True)
+        try:
+            subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+        finally:
+            subprocess.run(ssh + ['-O', 'exit', 'coremx-lab'], cwd=ROOT,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for line in target.read_text().splitlines():
+        try:
+            result = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(result, dict) and 'audit' in result:
+            print(json.dumps(result))
+
+if __name__ == '__main__':
+    main()

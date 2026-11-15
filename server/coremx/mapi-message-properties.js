@@ -17,7 +17,7 @@ function read(scope,object,tag) {
     const id=tag>>>16,type=tag&0xffff;
     if(object.removedMetadata?.has(id))return ABSENT;
     if(MAPPED.has(id)||PROTECTED.has(id))return undefined;
-    const stored=object.propertyTypes?.has(id)?{type:object.propertyTypes.get(id),value:object.values.get(id)}:scope.get('messages',object.id)?.mapiProperties?.[id];
+    const stored=object.propertyTypes?.has(id)?{type:object.propertyTypes.get(id),value:object.values.get(id)}:require('./mapi-message-record').get(scope,object)?.mapiProperties?.[id];
     if(!stored)return undefined;
     if(stored.type!==type&&!((stored.type&0x1000)===(type&0x1000)&&[30,31].includes(type&~0x1000)&&[30,31].includes(stored.type&~0x1000)))return undefined;
     return object.propertyTypes?.has(id)?stored.value:codec.decode(stored);
@@ -64,7 +64,7 @@ function check(scope,id,properties) {
     if(others.reduce((total,item)=>total+bytes(item.mapiProperties),queued.reduce((total,item)=>total+bytes(item.mapiProperties),bytes(properties)))>MAX_MAILBOX)fail();
 }
 function tags(scope,object) {
-    const result=new Map(Object.entries(scope.get('messages',object.id)?.mapiProperties||{}).map(([id,p])=>[Number(id),p.type]));
+    const result=new Map(Object.entries(require('./mapi-message-record').get(scope,object)?.mapiProperties||{}).map(([id,p])=>[Number(id),p.type]));
     for(const [id,type] of object.propertyTypes||[])result.set(id,type);
     for(const id of object.removedMetadata||[])result.delete(id);
     return [...result].map(([id,type])=>id*65536+type);

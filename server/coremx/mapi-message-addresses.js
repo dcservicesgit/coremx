@@ -15,7 +15,7 @@ function list(field) {
 }
 async function parsed(mail,box,object,cache={}) {
     if(cache.parsed)return cache.parsed;
-    const item=mail.store.forMailbox(box.id).get('messages',object.id);
+    const item=require('./mapi-message-record').get(mail.store.forMailbox(box.id),object);
     if(!item?.blob)return {};
     return cache.parsed=await mail.parse(await mail.store.getBlob(item.blob));
 }

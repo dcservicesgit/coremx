@@ -158,6 +158,8 @@ async function updateRecipients(mail, auth, object, rows) {
     object.dirty = true;
 }
 async function save(mail, auth, object,force=false) {
+    if(object.revision!==undefined&&!mail.store.forMailbox(auth.mailbox.id).get('messages',object.id))
+        throw Object.assign(new Error('Message was deleted'),{mapiCode:0x80040109});
     if(force&&!object.values)object.revision=mail.store.forMailbox(auth.mailbox.id).get('messages',object.id)?.revision;
     await prepare(mail, auth, object);
     const scope = mail.store.forMailbox(auth.mailbox.id),

@@ -456,7 +456,7 @@ test('Outlook large multivalue properties obey row reply limits and malformed co
     const tag=names.r.u16()*65536+0x1102;
     await c.rop(0x0a,1,setProperties([[tag,Array.from({length:40},()=>Buffer.alloc(1300,7))]]));
     const read=await c.rop(7,1,new Writer().u16(65535).u16(1).u16(2).u32(tag).u32(0x3001001f));
-    assert.equal(read.r.u8(),1);assert.equal(read.r.u8(),10);assert.equal(read.r.u32(),0x80040305);
+    assert.equal(read.r.u8(),1);assert.equal(read.r.u8(),10);assert.equal(read.r.u32(),0x8007000e);
     assert.equal(read.r.u8(),0);assert.equal(read.r.string(true),'Inbox');read.r.end();
     const sequence=c.f.store.sequence;
     const data=new Writer().u16(1).u32(tag).u32(257).finish();
@@ -2264,9 +2264,46 @@ test('Outlook HTML streams retain native format and Unicode across transfer, sav
         await c.draft();assert.equal((await c.rop(10,1,setProperties([[0x3fde0003,cp]]))).r.u16(),0);
         const bytes=encoding==='windows-1252'?require('../server/coremx/mapi-binary').ansi(html):Buffer.from(html,encoding);
         await c.rop(0x2b,1,new Writer().u8(2).u32(0x10130102).u8(2));await c.rop(0x2d,2,new Writer().u16(bytes.length).bytes(bytes));
+        await c.rop(0x69,1,ftFields(0x69,[0x10130102,0x3fde0003,0x10160003],1,8,0,3));const pending=ftEvents(await ftAll(c,3));assert.deepEqual(pending.find(e=>e.tag===0x10130102).value,bytes);assert.equal(pending.find(e=>e.tag===0x3fde0003).value,cp);assert.equal(pending.find(e=>e.tag===0x10160003).value,3);
         await c.save();const item=c.f.scope.list('messages').at(-1),parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.html.trimEnd(),html);
         assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x10160003),3);assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x3fde0003),65001);assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x0e1f000b),false);
         await c.rop(0x69,1,ftFields(0x69,[0x10130102,0x3fde0003,0x10160003],1,8,0,3));const events=ftEvents(await ftAll(c,3));assert.deepEqual(events.find(e=>e.tag===0x10130102).value,Buffer.from(parsed.html));assert.equal(events.find(e=>e.tag===0x3fde0003).value,65001);assert.equal(events.find(e=>e.tag===0x10160003).value,3);
     }
     const ids=c.f.scope.list('messages').map(m=>m.id);await c.f.restart();for(const id of ids)assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id},0x10160003),3);
+});
+
+function deleteMessageFields(messages,notify=0) {const w=new Writer().u8(0).u8(notify).u16(messages.length);for(const mid of messages)w.u64(mid);return w;}
+test('Outlook soft deletion retains exact recoverable content across restart and blob collection, and hard deletion is explicit',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{attachments:[{filename:'retained.bin',content:Buffer.from([0,255,128])}]}),mid=fid(c.f.box,message.id),folder=fid(c.f.box,message.folder),original=await c.f.store.getBlob(message.blob);
+    await c.rop(2,0,new Writer().u8(1).u64(folder).u8(0));const before=c.f.scope.get('mailboxes',c.f.box.id).usedBytes;
+    await c.rop(3,0,new Writer().u8(3).u16(1252).u64(folder).u8(1).u64(mid));
+    assert.equal((await c.rop(0x1e,1,deleteMessageFields([mid]))).r.u8(),0);assert.equal(c.f.scope.get('messages',message.id),null);assert.equal(c.f.scope.get('mailboxes',c.f.box.id).usedBytes,before-message.size);assert.equal(c.f.scope.get('mapiDeletedMessages',message.id).blob,message.blob);
+    await c.rop(12,0,new Writer().u8(3).u8(4),0x80040109);assert.equal(c.f.scope.get('messages',message.id),null);
+    await c.f.store.checkpoint();await c.f.restart(store=>store.collectBlobs({before:Date.now()+1000}));assert.deepEqual(await c.f.store.getBlob(message.blob),original);
+    const next=await mailboxSession(t,c.f);await next.rop(2,0,new Writer().u8(1).u64(folder).u8(0));await next.rop(3,0,new Writer().u8(3).u16(1252).u64(folder).u8(0).u64(mid),0x8004010f);await next.rop(3,0,new Writer().u8(3).u16(1252).u64(folder).u8(4).u64(mid));
+    await next.rop(10,3,setProperties([[0x0037001f,'Cannot mutate retained source']]),0x80040102);await next.rop(5,1,new Writer().u8(2).u8(0x20));const count=await next.rop(5,1,new Writer().u8(2).u8(0x20));assert.equal(count.r.u32(),1);
+    await next.rop(0x69,3,ftFields(0x69,[0x1000001f,0x0e13000d],0,8,0,4));const events=ftEvents(await ftAll(next,4));assert.equal(events.find(e=>e.tag===0x1000001f).value,'Complete body');assert.deepEqual(events.find(e=>e.tag===0x37010102).value,Buffer.from([0,255,128]));
+    assert.equal((await next.rop(0x91,1,deleteMessageFields([mid]))).r.u8(),0);assert.equal(c.f.scope.get('mapiDeletedMessages',message.id),null);await c.f.restart(store=>store.collectBlobs({before:Date.now()+1000}));assert.equal(c.f.store.blobCatalog.has(message.blob),false);
+});
+
+test('Outlook deletion scopes each target to its mailbox/folder and never consumes a mutation before output continuation',async t=>{
+    const c=await mailboxSession(t),own=await c.f.deliver('Owned'),otherBox=await c.f.mail.createMailbox({email:'other@example.test',owner:'other'}),foreign=await c.f.deliver('Foreign',new Date(),'Foreign',otherBox.email),folder=fid(c.f.box,own.folder);await c.rop(2,0,new Writer().u8(1).u64(folder).u8(0));
+    const fields=deleteMessageFields([fid(c.f.box,own.id)]),operation=new Writer().u8(0x1e).u8(0).u8(1).bytes(fields.finish()).finish(),before=c.f.store.sequence;
+    const short=ropResponse((await c.call('Execute',executeBody(operation,c.handles,10+c.handles.length*4+6))).body).operations;assert.equal(short.u8(),0xff);assert.equal(c.f.store.sequence,before);assert.ok(c.f.scope.get('messages',own.id));
+    const result=await c.rop(0x1e,1,deleteMessageFields([fid(c.f.box,own.id),fid(otherBox,foreign.id)]));assert.equal(result.r.u8(),1);assert.ok(c.f.store.forMailbox(otherBox.id).get('messages',foreign.id));assert.ok(c.f.scope.get('mapiDeletedMessages',own.id));
+});
+
+test('Outlook recoverable capacity and unsupported requested non-read receipts fail before deleting content',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{headers:{'Disposition-Notification-To':'sender@example.test'}}),mid=fid(c.f.box,message.id);await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,message.folder)).u8(0));
+    const before=c.f.store.sequence;assert.equal((await c.rop(0x1e,1,deleteMessageFields([mid],1),0x80040102)).r.u8(),0);assert.equal(c.f.store.sequence,before);assert.ok(c.f.scope.get('messages',message.id));
+    await c.f.scope.transaction('small-recoverable-cap',s=>[{collection:'mailboxes',id:c.f.box.id,value:{...s.get('mailboxes',c.f.box.id),quotaBytes:1}}]);const start=c.f.store.sequence;
+    assert.equal((await c.rop(0x1e,1,deleteMessageFields([mid]),0x8007000e)).r.u8(),0);assert.equal(c.f.store.sequence,start);assert.ok(c.f.scope.get('messages',message.id));assert.equal(c.f.scope.list('mapiDeletedMessages').length,0);
+});
+
+test('Outlook large HTML property errors request the specified stream fallback and stream reads preserve all bytes',async t=>{
+    const c=await mailboxSession(t),html='<p><b>café — Zoë 🌍</b></p>'.repeat(1800),message=await deliverRecipientFixture(c,{html,text:'Large HTML fallback'});await c.rop(3,0,openMessageFields(c,message));
+    const result=await c.rop(7,1,new Writer().u16(32768).u16(1).u16(2).u32(0x10130102).u32(0x10160003));assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),10);assert.equal(result.r.u32(),0x8007000e);assert.equal(result.r.u8(),0);assert.equal(result.r.u32(),3);result.r.end();
+    const opened=await c.rop(0x2b,1,new Writer().u8(2).u32(0x10130102).u8(0)),size=opened.r.u32(),chunks=[];assert.ok(size>32768);
+    for(let count=0;count<10;count++){const read=await c.rop(0x2c,2,new Writer().u16(32768)),bytes=Buffer.from(read.r.take(read.r.u16()));chunks.push(bytes);if(bytes.length<32768)break;}
+    const parsed=await c.f.mail.parse(await c.f.store.getBlob(message.blob));assert.deepEqual(Buffer.concat(chunks),Buffer.from(parsed.html));assert.equal(Buffer.concat(chunks).length,size);
 });

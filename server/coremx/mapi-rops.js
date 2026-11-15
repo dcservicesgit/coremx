@@ -22,6 +22,7 @@ const messageAddresses=require('./mapi-message-addresses');
 const messageProperties=require('./mapi-message-properties');
 const transferUpload=require('./mapi-fast-transfer-upload');
 const propertyCopy=require('./mapi-copy-properties');
+const messageRecord=require('./mapi-message-record'),messageDelete=require('./mapi-delete-messages');
 const fastTransfer=require('./mapi-fast-transfer');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
@@ -76,6 +77,9 @@ function decode(bytes) {
         const op = { start:r.offset,id: r.u8(), logon: r.u8(), input: r.u8() };
         try {
         switch (op.id) {
+            case 0x1e:
+            case 0x91:
+                op.asynchronous=r.u8();op.notify=r.u8();{const count=r.u16();if(count>1000)throw new Error('MAPI message deletion limit');op.messages=Array.from({length:count},()=>r.u64());}break;
             case 0x4d:
             case 0x69:
                 op.output=r.u8();op.level=r.u8();op.flags=op.id===0x4d?r.u32():r.u8();op.sendOptions=r.u8();op.tags=tags(r,4096);break;
@@ -326,7 +330,7 @@ async function property(mail, box, object, tag, cache = {}) {
     if(clientValue===objectProperties.DELETED)return undefined;
     if (clientValue !== undefined) return clientValue;
     const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
-        : object.type === 'message' ? scope.get('messages',object.id) : box;
+        : object.type === 'message' ? messageRecord.get(scope,object) : box;
     if (identityItem) {
         const value = identities.property(scope,box,object,identityItem,tag);
         if (value !== undefined) return value;
@@ -339,7 +343,7 @@ async function property(mail, box, object, tag, cache = {}) {
             const html=streams.value(object,0x10130102)??object.values?.get(0x1013);
             if(html?.length)return 3;
             if(object.values?.has(0x1000)||streams.value(object,0x1000001f)!==undefined)return 1;
-            const item=scope.get('messages',object.id);
+            const item=messageRecord.get(scope,object);
             const parsed=cache.parsed||(item?.blob?(cache.parsed=await mail.parse(await mail.store.getBlob(item.blob))):{});
             return parsed.html?3:1;
         }
@@ -371,7 +375,7 @@ async function property(mail, box, object, tag, cache = {}) {
         object.type === 'folder'
             ? folders(scope).find((f) => f.id === object.id)
             : object.type === 'message'
-              ? scope.get('messages', object.id)
+              ? messageRecord.get(scope,object)
               : box;
     if (!item) return undefined;
     const parent = object.type === 'message' ? item.folder : item.parent;
@@ -384,8 +388,8 @@ async function property(mail, box, object, tag, cache = {}) {
         0x674d: fid(box,item.id),
         0x674e: 0,
         0x0ffe: object.type === 'message' ? 5 : object.type === 'folder' ? 3 : 1,
-        0x0ff4: 63,
-        0x0ff7: 1,
+        0x0ff4: object.softDeleted?6:63,
+        0x0ff7: object.softDeleted?0:1,
         0x0ff9: object.type==='logon' ? guid(box.id) : crypto.createHash('sha256').update(box.id+':'+object.type+':'+item.id).digest().subarray(0,16),
         0x3008:
             (BigInt(Date.parse(item.recordedAt || item.date || '2026-01-01T00:00:00Z')) + 11644473600000n) *
@@ -504,7 +508,7 @@ async function row(mail, box, object, columns, limit = 32768,cache = {}) {
                 ? new Writer().u8(0).bytes(encoded).finish()
                 : new Writer()
                       .u8(10)
-                      .u32(value === undefined ? NOT_FOUND : 0x80040305)
+                      .u32(value === undefined ? NOT_FOUND : 0x8007000e)
                       .finish()
         );
     }
@@ -521,6 +525,8 @@ async function tableModel(scope, object, objects, mail, box) {
         const folder=folders(scope).find(f=>f.id===object.folder);
         if(!folder)fail(NOT_FOUND);
         items=permissions.rows(box,folder,object.flags);
+    } else if(object.softDeletes) {
+        items=scope.list('mapiDeletedMessages',m=>m.folder===object.folder&&!!m.associated===!!object.associated).map(m=>({type:'message',id:m.id,folder:m.folder,associated:!!m.associated,softDeleted:true}));
     } else if(object.associated) {
         items=scope.list('mapiAssociatedMessages',m=>m.folder===object.folder).map(m=>({type:'message',id:m.id,folder:m.folder,associated:true}));
     } else if (object.attachmentTable) {
@@ -561,7 +567,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     // The client resumes an unexecuted tail through MS-OXCROPS RopBufferTooSmall.
     const reservation=op=>op.id===0x0a ? 8+op.properties.length*10
         : [0x0b,0x7a].includes(op.id) ? 8+op.tags.length*10
-        : [0x39,0x67].includes(op.id) ? 10 : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
+        : [0x1e,0x91].includes(op.id) ? 7 : [0x39,0x67].includes(op.id) ? 10 : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
         : op.id===0x11 || op.id===0x1d ? 7 : op.id===0x1c ? 17
         : op.id===0x7f ? 28 : op.id===0x56 && op.flags===2 && op.names.length ? 8+op.names.length*2 : 0;
     let objects = state.clone(session.objects);
@@ -570,7 +576,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     let parsedSnapshot;
     const readCache=object=>{
         if(object.type!=='message'||object.associated)return {};
-        const blob=scope.get('messages',object.id)?.blob;
+        const blob=messageRecord.get(scope,object)?.blob;
         const key=object.id+':'+blob;
         if(parsedSnapshot?.key!==key)parsedSnapshot={key,cache:{}};
         return parsedSnapshot.cache;
@@ -676,6 +682,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x1e:
+                    case 0x91:
+                        body.u8(await messageDelete.remove(mail,auth,object,op)?1:0);break;
                     case 0x39:
                     case 0x67:
                         await propertyCopy.copy(mail,auth,object,objects.get(handles[op.destination]),op,objects,handles[op.destination],(target,tag,cache)=>property(mail,box,target,tag,cache));
@@ -820,6 +829,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             if (target.virtual || target.type<12 || (target.name==='Junk' && target.parent==='mapi_ipm')) fail(0x80070005);
                             const messages=current.list('messages',m=>m.folder===target.id);
                             const configs=current.list('mapiAssociatedMessages',m=>m.folder===target.id);
+                            if(current.list('mapiDeletedMessages',m=>m.folder===target.id).length)fail(NOT_SUPPORTED);
                             const children=current.list('folders',f=>f.parent===target.id);
                             if (((messages.length||configs.length) && !(op.flags&1)) || (children.length && !(op.flags&4))) {partial=true;return [];}
                             if (messages.length || children.length) fail(NOT_SUPPORTED); // Recursive/recoverable content deletion remains explicit work.
@@ -845,15 +855,15 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (!['folder', 'logon'].includes(object.type)) fail();
                         lookup(folders(scope),box,op.folder);
                         const message = lookup(
-                            [...scope.list('messages', (m) => !!m.blob),...scope.list('mapiAssociatedMessages')],
+                            [...scope.list('messages', (m) => !!m.blob),...scope.list('mapiAssociatedMessages'),...(op.flags&4?scope.list('mapiDeletedMessages').map(m=>({...m,softDeleted:true})):[])],
                             box,
                             op.message
                         );
-                        if (fid(box, message.folder) !== op.folder || ![0, 1, 3].includes(op.flags)) fail();
-                        put(op, message.associated ? associated.open(message,!!op.flags) : {
+                        if (fid(box, message.folder) !== op.folder || (op.flags&~4)!==0 && ![1,3].includes(op.flags&~4)) fail();
+                        put(op, message.associated ? {...associated.open(message,!!(op.flags&3)&&!message.softDeleted),softDeleted:!!message.softDeleted} : {
                             type: 'message',
                             id: message.id,
-                            writable: !!op.flags,
+                            writable: !!(op.flags&3)&&!message.softDeleted,softDeleted:!!message.softDeleted,
                             revision: message.revision
                         });
                         body.bytes(await messageInfo(objects.get(handles[op.output]),available));
@@ -975,13 +985,14 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     case 0x04:
                     case 0x05: {
-                        if (object.type !== 'folder' || (op.id===4 ? !!(op.flags&~0x5c) : !!(op.flags&~0x5a))) fail();
+                        if (object.type !== 'folder' || (op.id===4 ? !!(op.flags&~0x5c) : !!(op.flags&~0x7a))) fail();
                         const table = {
                             type: 'table',
                             folder: object.id,
                             hierarchy: op.id === 4,
                             depth:op.id===4 && !!(op.flags&4),
                             associated:op.id===5 && !!(op.flags&2),
+                            softDeletes:op.id===5&&!!(op.flags&0x20),
                             noNotifications:!!(op.flags&16),
                             position: 0,
                             columns: []
@@ -1316,6 +1327,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             if([0x39,0x67].includes(op.id)&&error.mapiCode===0x503)failed.u32(op.destination);
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
             if (op.id===0x1d) failed.u8(0);
+            if([0x1e,0x91].includes(op.id))failed.u8(0);
             if(op.id===0x4e)failed.u16(0).u16(0).u16(0).u8(0).u16(0);
             if([0x54,0x9d].includes(op.id)) {failed.u16(0);if(op.id===0x9d)failed.u32(0).u32(0);else failed.u16(0).u16(0);failed.u8(0).u16(0);}
             const bytes=failed.finish();

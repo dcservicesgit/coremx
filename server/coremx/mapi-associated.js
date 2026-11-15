@@ -51,7 +51,7 @@ function remove(object,tags) {
     return problems;
 }
 function property(scope,box,object,tag,cache={}) {
-    const record=cache.associatedRecord ||= scope.get('mapiAssociatedMessages',object.id);
+    const record=cache.associatedRecord ||= scope.get(object.softDeleted?'mapiDeletedMessages':'mapiAssociatedMessages',object.id);
     const id=tag>>>16,type=tag&0xffff;
     if((object.deletedProperties||new Set(record?.deletedProperties||[])).has(id))return undefined;
     const streamed=[...(object.streamValues?.keys()||[])].find(tag=>tag>>>16===id);
@@ -70,7 +70,7 @@ function property(scope,box,object,tag,cache={}) {
     if(id===0x0ffe&&type===3)return 5;
     if(id===0x0e07&&type===3)return 0x41;
     if(id===0x0ff4&&type===3)return 7;
-    if(id===0x0ff7&&type===3)return 1;
+    if(id===0x0ff7&&type===3)return object.softDeleted?0:1;
     if(id===0x0e08&&type===3)return record ? Buffer.byteLength(JSON.stringify(record.properties)) : 0;
     if([0x3001,0x0037,0x0e1d].includes(id)&&[30,31].includes(type))return object.values?.get(0x0037)??object.values?.get(0x0e1d)??record?.subject??'';
     if(id===0x001a&&[30,31].includes(type))return 'IPM.Note';
@@ -83,6 +83,7 @@ function property(scope,box,object,tag,cache={}) {
 }
 async function save(scope,object,valid,force=false) {
     writable(object);
+    if(object.revision!==undefined&&!scope.get('mapiAssociatedMessages',object.id))fail(0x80040109);
     const properties=Object.fromEntries([...object.values].map(([id,value])=>[id,codec.encode({tag:id*65536+object.propertyTypes.get(id),value})]));
     for(const [tag] of object.streamValues||[]) {
         const value=require('./mapi-streams').value(object,tag);

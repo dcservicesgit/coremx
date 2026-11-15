@@ -7,7 +7,7 @@ const fail = (code = 0x80040102) => {
 const strings = new Set([0x3001, 0x3704, 0x3707, 0x370e, 0x3712]);
 async function load(mail, auth, message) {
     if (message.attachments) return message.attachments;
-    const item = mail.store.forMailbox(auth.mailbox.id).get('messages', message.id);
+    const item = require('./mapi-message-record').get(mail.store.forMailbox(auth.mailbox.id),message);
     if (!item && !message.values) fail(0x8004010f);
     if (item && message.revision !== undefined && message.revision !== item.revision) fail(0x80040109);
     const parsed = item ? await mail.parse(await mail.store.getBlob(item.blob)) : {};
