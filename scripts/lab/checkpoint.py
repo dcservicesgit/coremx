@@ -31,7 +31,8 @@ product_files += ['test/mapi.test.js', 'scripts/lab/install-outlook.ps1',
     'scripts/lab/outlook-desktop-action.ps1', 'scripts/lab/outlook-desktop.py',
     'scripts/lab/windows-guest.py', 'scripts/lab/install-outlook-diagnostics.sh',
     'scripts/lab/deploy-outlook-mapi.sh', 'scripts/lab/outlook-device-deployed.cjs',
-    'scripts/lab/protocol-deployed.cjs', 'scripts/lab/browser-deployed.cjs']
+    'scripts/lab/protocol-deployed.cjs', 'scripts/lab/browser-deployed.cjs',
+    'scripts/lab/start-outlook-transport.py', 'scripts/lab/stage-outlook-mapi.py', 'test/http.test.js']
 manifest = {'coremx_revision': git(ROOT, 'rev-parse', 'HEAD'),
     'central_revision': git(central, 'rev-parse', 'HEAD'),
     'central_patch_sha256': digest(RELEASE / 'central-integration.patch'),

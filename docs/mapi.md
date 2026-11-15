@@ -9,8 +9,8 @@
 | Discovery | Authenticated Outlook Autodiscover with `X-MapiHttpCapability: 1`; private mailbox and address-book URLs under `/mapi/emsmdb/` and `/mapi/nspi/`. |
 | Authentication | Separately issued MAPI device passwords, Basic authentication through the configured HTTPS ingress, mailbox ownership and revocation checks. ActiveSync passwords cannot access MAPI. |
 | Sessions | Connect/Disconnect, Bind/Unbind, PING, endpoint-scoped secure session/sequence cookies, exact request replay, endpoint/device/mailbox binding, authenticated reconnect replacement, serialized execution and idle expiry. Required server-application header syntax and HTTP-date response metadata are provided. |
-| Mailbox access | Private-store Logon, Release, OpenFolder, OpenMessage, GetReceiveFolder and GetStoreState. IDs are scoped to the mailbox. |
-| Tables and properties | Hierarchy/contents tables, SetColumns, QueryRows, QueryPosition, SeekRow, GetStatus, Abort, selected common message/folder properties, body/HTML streams and read flags. |
+| Mailbox access | Private-store Logon, Release, OpenFolder, durable nested CreateFolder with existing-sibling reopen, OpenMessage, GetReceiveFolder, GetAddressTypes and GetStoreState. Stable store/folder/message entry IDs and owner/directory identities are scoped to the mailbox. |
+| Tables and properties | Hierarchy/contents tables, SetColumns, common scalar SortTable, QueryRows, QueryPosition, SeekRow, GetStatus, Abort, selected common message/folder properties, body/HTML streams and read flags. Categorized and multivalue sorts remain incomplete. |
 | Basic composition | CreateMessage in Drafts; subject, plain body, HTML and importance properties; SMTP/internal directory recipients; SaveChangesMessage; SubmitMessage through the durable outbox. Existing MIME attachments are preserved when editing a draft. |
 | Attachments | Attachment tables, open/create/delete, common metadata, binary properties and streams, attachment save followed by message save, stable IDs across MAPI deletion/reopen, and MIME inline-image metadata. Draft writes only; embedded message objects remain unsupported. |
 | Streams | Read, write, signed seek, resize with zero filling, commit and size queries for draft text/HTML and attachment bytes. Writes become visible on the same object immediately; persistence requires the owning attachment/message saves. Read-only access and aggregate session memory limits are enforced. |
@@ -18,6 +18,7 @@
 | Named properties | GetPropertyIdsFromNames/GetNamesFromPropertyIds, mailbox-scoped durable mapping, native PS_MAPI IDs, case normalization for internet-header names, reverse lookup and enumeration. This registers names; full named-property value semantics remain incomplete. |
 | Client metadata | Typed folder/logon property storage for the supported client metadata tag and registered named-property IDs. Server-owned properties return per-property errors. Accepted values commit immediately through the durable journal and retain exact binary/integer values across restart. |
 | Local replica IDs | GetLocalReplicaIds reserves non-overlapping ranges durably under a separate mailbox-local replica GUID, with six-byte big-endian counters. Exact request replay does not consume another range. |
+| Notifications | Scoped RegisterNotification, committed mail/folder events, basic table invalidation, bounded queues, replay-safe draining and concurrent streaming NotificationWait with keepalives. Cancellation, revocation and overflow force safe cleanup/refresh. Full real-client refresh acceptance remains open. |
 | Wire encoding | Little-endian ROP buffers, uncompressed/XOR extended buffers, UTF-16 properties and Windows-1252 strings. Unsupported codepages and compression are rejected. |
 
 The implementation permits 32 sessions globally, four per device, 15 minutes idle time, 256 handles/operations per ROP request, 100 rows/recipients per page/message, 256 property tags, 100 attachments when authoring a message, and a 2 MiB aggregate session-state budget. Metadata and staged attachment/body bytes share that budget, so available write capacity is slightly below 2 MiB. Existing larger MIME attachments can be read in chunks without retaining their full contents in session state. HTTP request bodies are bounded to 256 KiB and one uncompressed extended ROP buffer to 65,535 bytes. Output capacity is checked before durable mutations using a conservative bound; some large combined ROP requests must be split.
@@ -28,11 +29,13 @@ Folder/logon client property bags are limited to 256 values / 128 KiB per object
 
 Local replica requests reserve 1–65,536 IDs before acknowledging them. Concurrent requests, restart and an uncertain durable acknowledgement cannot reuse an allocated range. Counters fail before wrapping. This allocation primitive does not implement offline imports or synchronization; importing IDs after restoring an older backup still requires replica-epoch reconciliation before those workflows can be supported.
 
+The current folder-creation limit is 512 total virtual/physical folders per mailbox. Notification queues hold at most 256 events per session; overflow invalidates the context so the client refreshes instead of silently missing changes. NotificationWait can remain outstanding alongside Execute, streams keepalives every 15 seconds and completes after an event or five minutes. Authenticated waits release heavy HTTP-operation slots while retaining bounded response slots.
+
 ## Remaining implementation and acceptance
 
 - Embedded message objects, attachment methods other than by-value, stream copy/clone/locking, and larger staged uploads backed by encrypted storage.
 - Cached-mode synchronization: FastTransfer and incremental change synchronization, associated contents and change tracking.
-- Notifications and asynchronous notification waits.
+- Full real-client notification refresh/reconnect and broader notification workflows.
 - Full property semantics and named-property values, restrictions, sorting, bookmarks, recipient enumeration and broader folder/message operations. OpenMessage currently returns no recipient rows.
 - Broader NSPI operations used for address-book browsing and name resolution; offline address book support.
 - Compressed/chained extended buffers, additional codepages and authentication schemes required by target client policy.
@@ -52,5 +55,7 @@ Unknown ROPs reject the batch before execution; unsupported implemented-operatio
 On an isolated test deployment, enable `experimentalMAPI`, issue a MAPI device password in `/coremx`, and use the mailbox address with that password. The upstream must preserve Authorization, binary bodies, repeated Set-Cookie headers, and the `X-*` MAPI headers. ActiveSync remains independently configured. The web portal keeps using Central passkeys.
 
 The [classic Outlook lab](outlook-lab.md) records the authorized Windows VM, Office installer/grace evidence, isolated desktop and private-domain setup. Explicit `coremx.mapiDiagnostics: true` logs bounded operation/status, numeric flags, property tags and counts for diagnosis, without bodies, credentials, cookies or name strings. Leave it unset/false for normal operation. The required `Exchange/15.xx.xxxx.xxx` header is a protocol compatibility identifier; it does not certify the implementation as Exchange.
+
+The [Outlook completion tracker](outlook-bugs.md) defines the full-client acceptance gates and current real-client failures. It remains authoritative when a wire primitive has passed tests but its Outlook workflow is not yet accepted.
 
 Protocol references: Microsoft [MS-OXCROPS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcrops/13af6911-27e5-4aa0-bb75-637b02d4f2ef), [MAPI/HTTP request types](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmapihttp/cb1f2c87-eb69-418f-9e59-c30c179615a0), [session sequencing](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmapihttp/fe6dc462-4efe-48bd-933b-67b9afc525a1), and the [Exchange MAPI interoperability suite](https://github.com/OfficeDev/Interop-TestSuites/blob/master/ExchangeMAPI/Docs/ExchangeMAPITestSuiteSpecification.md).

@@ -25,6 +25,31 @@ test('HTTP body slots are held until response consumption or cancellation', asyn
     controllers.forEach((c) => c.abort());
 });
 
+test('authenticated Outlook notification waits release heavy operation slots while retaining bounded response slots', async t => {
+    const f=await require('./helpers/mail')(t);
+    const {Writer}=require('../server/coremx/mapi-binary');
+    const {dn}=require('../server/coremx/mapi-identifiers');
+    const handler=createHttpHandler({},f.mail,{publicOrigin:'https://mail.test',experimentalMAPI:true});
+    const held=[];
+    t.after(async()=>{for(const {abort} of held)abort.abort();await Promise.all(held.map(({iterator})=>iterator.return()));});
+    for(let i=0;i<5;i++) {
+        const device=await f.mail.issueDevice(f.box,'wait '+i,'mapi');
+        const authorization='Basic '+Buffer.from(f.box.email+':'+device.secret).toString('base64');
+        const request=(type,bytes,cookie='',signal=new AbortController().signal)=>({method:'POST',target:'/mapi/emsmdb/',peer:'local',signal,
+            headers:[['authorization',authorization],['content-type','application/mapi-http'],['x-requesttype',type],['x-requestid','slots:'+i+':'+type],['cookie',cookie]],body:Readable.from([bytes])});
+        const connect=await handler(request('Connect',new Writer().string(dn(f.box)).u32(0).u32(1252).u32(1033).u32(1033).u32(0).finish()));
+        for await(const _ of connect.body){}
+        const cookie=connect.headers.filter(([name])=>name==='set-cookie').map(([,value])=>value.split(';')[0]).join('; ');
+        const abort=new AbortController();
+        const response=await handler(request('NotificationWait',new Writer().u32(0).u32(0).finish(),cookie,abort.signal));
+        assert.equal(response.status,200);
+        const iterator=response.body[Symbol.asyncIterator]();held.push({abort,iterator});
+        assert.equal((await iterator.next()).value.toString(),'PROCESSING\r\n');
+    }
+    const health=await handler({method:'GET',target:'/healthz',headers:[],body:Readable.from([]),signal:new AbortController().signal});
+    assert.equal(health.status,200);for await(const _ of health.body){}
+});
+
 test('HTTP ActiveSync negotiates multipart fetch and advertises only supported commands', async (t) => {
     const fixture = require('./helpers/mail');
     const { node: n, encode, decode, child, value } = require('../server/coremx/wbxml');

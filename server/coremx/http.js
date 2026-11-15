@@ -23,7 +23,7 @@ async function readBody(stream, limit = LIMIT) {
 }
 function createHttpHandler(common, mail, config) {
     const eas = new ActiveSync(mail);
-    const mapi = new (require('./mapi').Mapi)(mail);
+    const mapi = config.experimentalMAPI ? new (require('./mapi').Mapi)(mail) : null;
     let heavy = 0,
         held = 0;
     const route = async (request) => {

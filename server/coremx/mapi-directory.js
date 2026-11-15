@@ -2,7 +2,7 @@
 // NSPI values use 32-bit binary/count fields, unlike mailbox ROP property values.
 const crypto = require('node:crypto');
 const { Writer, guid } = require('./mapi-binary');
-const { dn } = require('./mapi-rops');
+const { dn } = require('./mapi-identifiers');
 const PROVIDER = Buffer.from('dca740c8c042101ab4b908002b2fe182', 'hex');
 const NOT_FOUND = 0x8004010f;
 const mid = entry => crypto.createHash('sha256').update(entry.id).digest().readUInt32LE() & 0x7fffffff;

@@ -287,6 +287,7 @@ class MailStore extends EventEmitter {
             const serialized = JSON.stringify(record);
             const committed = JSON.parse(serialized);
             const hash = digest(serialized);
+            const previous = committed.changes.map(change => this.get(change.collection,change.id));
             try {
                 await this.kv.setDurable(journalKey(record.sequence), committed);
                 // The head is the commit point. Uncommitted journal tails are ignored on restart.
@@ -299,7 +300,7 @@ class MailStore extends EventEmitter {
                 this.emit('unavailable');
                 throw error;
             }
-            this.emit('change', committed);
+            this.emit('change', committed, previous);
             return record.sequence;
         });
         this.tail = pending.catch(() => {});
@@ -414,6 +415,7 @@ class MailStore extends EventEmitter {
     async verifyBlobStorage() { await this.blobStorage?.verify(); }
     async close() {
         this.closing = true;
+        this.emit('closing');
         await this.tail;
         await Promise.allSettled([...this.blobWrites]);
         this.blobStorage?.close();

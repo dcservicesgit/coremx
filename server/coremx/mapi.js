@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const { Reader, Writer, guid } = require('./mapi-binary');
 const rops = require('./mapi-rops');
 const directory = require('./mapi-directory');
+const notifications = require('./mapi-notifications');
 const TTL = 15 * 60000;
 const token = () => crypto.randomBytes(24).toString('base64url');
 const auxiliary = (reader) => {
@@ -17,6 +18,71 @@ class Mapi {
     constructor(mail) {
         this.mail = mail;
         this.sessions = new Map();
+        this.mail.store.on('change',(record,previous) => {
+            for (const session of this.sessions.values()) {
+                // Notification failures cannot turn an acknowledged durable write into an error.
+                try { notifications.change(this.mail,session,record,previous); }
+                catch { session.invalid=true;session.wake?.(); }
+                if (session.invalid) this.drop(session);
+            }
+        });
+        for (const event of ['closing','unavailable']) this.mail.store.on(event,() => {
+            for (const session of this.sessions.values()) this.drop(session);
+        });
+    }
+    drop(session) {
+        session.invalid=true;
+        session.wake?.();
+        this.sessions.delete(session.id);
+    }
+    notificationWait(request,headers,session) {
+        request.releaseHeavy?.();
+        const started=Date.now();
+        let complete=false,reason,resolve,timeout,waiter;
+        const completion=new Promise(done => { resolve=done; });
+        const finish=value => {
+            if (complete) return;
+            complete=true;reason=value;
+            clearTimeout(timeout);
+            request.signal?.removeEventListener('abort',abort);
+            if (session.waiting===waiter) {delete session.waiting;delete session.wake;}
+            session.expires=Date.now()+TTL;
+            resolve();
+        };
+        const abort=() => finish('abort');
+        waiter={finish};
+        session.waiting=waiter;
+        session.wake=() => finish(session.invalid ? 'invalid' : 'event');
+        timeout=setTimeout(() => finish('timeout'),300000);
+        timeout.unref?.();
+        request.signal?.addEventListener('abort',abort,{once:true});
+        if (request.signal?.aborted) abort();
+        else if (notifications.pending(session)) finish('event');
+        const response=this.reply(headers,null,0,session);
+        // Waits are concurrent with Execute. Never overwrite its sequencing cookie.
+        response.headers=response.headers.filter(([name,value]) => name!=='set-cookie' || !value.startsWith('CoreMXSequence='));
+        response.body=(async function* () {
+            try {
+                yield Buffer.from('PROCESSING\r\n');
+                while (!complete) {
+                    let tick;
+                    try { await Promise.race([completion,new Promise(done => {tick=setTimeout(done,15000);})]); }
+                    finally {clearTimeout(tick);}
+                    if (!complete) yield Buffer.from('PENDING\r\n');
+                }
+                if (reason==='abort') return;
+                const code=session.invalid ? 10 : 0;
+                session.expires=Date.now()+TTL;
+                yield Buffer.from(`DONE\r\nX-ResponseCode: ${code}\r\nX-ElapsedTime: ${Date.now()-started}\r\nX-StartTime: ${new Date(started).toUTCString()}\r\n\r\n`);
+                if (!code) yield new Writer().u32(0).u32(0).u32(notifications.pending(session) ? 1 : 0).u32(0).finish();
+            } finally {
+                clearTimeout(timeout);
+                request.signal?.removeEventListener('abort',abort);
+                if (session.waiting===waiter) {delete session.waiting;delete session.wake;}
+                finish('abort');
+            }
+        })();
+        return response;
     }
     diagnostic(event, details) {
         if (this.mail.configuration?.mapiDiagnostics !== true) return;
@@ -83,7 +149,7 @@ class Mapi {
         if (this.mail.store.failed || this.mail.stopping) return { status: 503, body: '' };
         const now = Date.now();
         for (const [id, session] of this.sessions)
-            if (!session.busy && session.expires <= now) this.sessions.delete(id);
+            if (!session.busy && !session.waiting && session.expires <= now) this.drop(session);
         const type = headers['x-requesttype'];
         const cookies = Object.fromEntries(
             String(headers.cookie || '')
@@ -96,6 +162,7 @@ class Mapi {
         let session = this.sessions.get(cookies.CoreMXMapi);
         if (type === 'PING') {
             if (bytes.length) return this.reply(headers, null, 12);
+            if (cookies.CoreMXMapi && !session) return this.reply(headers,null,10);
             if (session) {
                 if (
                     session.mailbox !== auth.mailbox.id ||
@@ -160,7 +227,7 @@ class Mapi {
                     nextHandle: 0,
                     busy: false
                 };
-                if (replacing) this.sessions.delete(replacing.id);
+                if (replacing) this.drop(replacing);
                 this.sessions.set(session.id, session);
                 return this.reply(headers, body, 0, session);
             } catch {
@@ -168,13 +235,19 @@ class Mapi {
             }
         }
         if (
-            !session ||
+            !session || session.invalid ||
             session.endpoint !== endpoint ||
             session.mailbox !== auth.mailbox.id ||
             session.owner !== auth.mailbox.owner ||
             session.device !== auth.device.id
         )
             return this.reply(headers, null, 10);
+        if (type==='NotificationWait' && endpoint==='mail') {
+            try { r.u32();auxiliary(r); }
+            catch {return this.reply(headers,null,12);}
+            if (session.waiting) return this.reply(headers,new Writer().u32(0).u32(0x7ee).u32(0).u32(0).finish());
+            return this.notificationWait(request,headers,session);
+        }
         if (session.busy) return this.reply(headers, null, 15);
         const fingerprint = crypto.createHash('sha256').update(type).update(bytes).digest('hex');
         if (
@@ -210,7 +283,7 @@ class Mapi {
             ) {
                 if (type === 'Unbind') r.u32();
                 auxiliary(r);
-                this.sessions.delete(session.id);
+                this.drop(session);
                 body = new Writer().u32(0).u32(0).u32(0).finish();
             } else if (type === 'DNToMId' && endpoint === 'directory') {
                 body = await this.directoryIds(r);

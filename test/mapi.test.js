@@ -41,7 +41,11 @@ async function client(t) {
             ?.filter(([k]) => k === 'set-cookie')
             .map(([, v]) => v.split(';')[0])
             .join('; ');
-        if (returned) cookies = returned;
+        if (returned) {
+            const values = new Map(cookies.split('; ').filter(Boolean).map(value=>value.split('=')));
+            for (const value of returned.split('; ')) {const [name,token]=value.split('=');values.set(name,token);}
+            cookies=[...values].map(([name,value])=>name+'='+value).join('; ');
+        }
         const boundary = raw.indexOf('\r\n\r\n');
         return {
             status: response.status,
@@ -137,6 +141,214 @@ function nameRequest(names, flags = 2) {
     }
     return w;
 }
+
+test('Outlook address types advertise actual transports and a rejected subscription does not fail adjacent ROPs', async t => {
+    const c = await mailboxSession(t);
+    const types = await c.rop(0x49,0);
+    assert.equal(types.r.u16(),2); const size = types.r.u16();
+    assert.deepEqual(types.r.take(size),Buffer.from('SMTP\0EX\0')); types.r.end();
+    const ops = new Writer().u8(0x29).u8(0).u8(0).u8(1).u16(0x610).u8(0).u8(1)
+        .u8(0x7b).u8(0).u8(0).finish();
+    const result = ropResponse((await c.call('Execute',executeBody(ops,c.handles))).body);
+    assert.equal(result.operations.u8(),0x29); assert.equal(result.operations.u8(),1);
+    assert.equal(result.operations.u32(),0x80070057);
+    assert.equal(result.operations.u8(),0x7b); assert.equal(result.operations.u8(),0);
+    assert.equal(result.operations.u32(),0); assert.equal(result.operations.u32(),0); result.operations.end();
+    assert.equal(result.handles[1],0xffffffff,'No acknowledged but nonfunctional subscription');
+});
+
+test('Outlook scalar table sorting orders actual messages, resets the cursor, pages and seeks consistently', async t => {
+    const c = await mailboxSession(t);
+    for (const [subject,day] of [['Zulu',2],['alpha',3],['Alpha',1],['Beta',4]])
+        await c.f.deliver(subject,new Date(`2026-10-0${day}T12:00:00Z`));
+    const folder = c.f.scope.list('folders',f => f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(5,1,new Writer().u8(2).u8(0));
+    await c.rop(0x12,2,new Writer().u8(1).u16(1).u32(0x0037001f));
+    const sort = orders => {
+        const w = new Writer().u8(1).u16(orders.length).u16(0).u16(0);
+        for (const [tag,direction] of orders) w.u32(tag).u8(direction);
+        return w;
+    };
+    const read = async count => {
+        const {r} = await c.rop(0x15,2,new Writer().u8(0).u8(1).u16(count));
+        r.u8(); const length=r.u16(), rows=[];
+        for (let i=0;i<length;i++) { assert.equal(r.u8(),1);assert.equal(r.u8(),0);rows.push(r.string(true)); }
+        r.end(); return rows;
+    };
+    const sorted = await c.rop(0x13,2,sort([[0x0037001f,0],[0x00390040,1]]));
+    assert.equal(sorted.r.u8(),0); sorted.r.end();
+    assert.deepEqual(await read(2),['alpha','Alpha']);
+    const position = await c.rop(0x17,2); assert.equal(position.r.u32(),2);assert.equal(position.r.u32(),4);
+    assert.deepEqual(await read(10),['Beta','Zulu']);
+    await c.rop(0x13,2,sort([[0x00390040,1]]));
+    assert.deepEqual(await read(1),['Beta']);
+    await c.rop(0x18,2,new Writer().u8(0).u32(2).u8(1));
+    assert.deepEqual(await read(10),['Zulu','Alpha']);
+    await c.rop(0x13,2,sort([[0x00390040,0]]));
+    assert.deepEqual(await read(10),['Alpha','Zulu','alpha','Beta']);
+});
+
+test('Outlook rejected sorts preserve the previous sort and cursor without changing mailbox data', async t => {
+    const c = await mailboxSession(t);
+    await c.f.deliver('b'); await c.f.deliver('a');
+    const folder=c.f.scope.list('folders',f => f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(5,1,new Writer().u8(2).u8(0));
+    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(0x0037001f).u8(0));
+    await c.rop(0x18,2,new Writer().u8(0).u32(1).u8(1));
+    const sequence=c.f.store.sequence;
+    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(1).u16(1).u32(0x0037001f).u8(0),0x80040102);
+    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(0x0037000a).u8(0),0x80070057);
+    const position=await c.rop(0x17,2);assert.equal(position.r.u32(),1);assert.equal(position.r.u32(),2);
+    assert.equal(c.f.store.sequence,sequence);
+});
+
+test('Outlook store, owner and special-folder entry IDs identify real mailbox objects and survive restart', async t => {
+    const c = await mailboxSession(t);
+    const get = async (client,input,tags) => {
+        const w=new Writer().u16(32768).u16(1).u16(tags.length);
+        for (const tag of tags) w.u32(tag);
+        const {r}=await client.rop(7,input,w);assert.equal(r.u8(),1);
+        return tags.map(tag => {assert.equal(r.u8(),0);return (tag&0xffff)===258 ? Buffer.from(r.take(r.u16())) : r.string(true);});
+    };
+    const [store,owner,name,map]=await get(c,0,[0x0fff0102,0x661b0102,0x661c001f,0x66380102]);
+    const s=new Reader(store);assert.equal(s.u32(),0);
+    assert.equal(s.take(16).toString('hex'),'38a1bb1005e5101aa1bb08002b2a56c2');
+    assert.equal(s.u8(),0);assert.equal(s.u8(),0);assert.equal(s.take(14).toString('ascii'),'EMSMDB.DLL\0\0\0\0');
+    assert.equal(s.u32(),0);assert.equal(s.take(16).toString('hex'),'1b55fa20aa6611cd9bc800aa002fc45a');
+    assert.equal(s.u32(),12);assert.equal(s.string(),'COREMX');assert.equal(s.string(),dn(c.f.box));s.end();
+    const a=new Reader(owner);assert.equal(a.u32(),0);assert.equal(a.take(16).toString('hex'),'dca740c8c042101ab4b908002b2fe182');
+    assert.equal(a.u32(),1);assert.equal(a.u32(),0);assert.equal(a.string(),dn(c.f.box));a.end();
+    assert.equal(name,c.f.box.email);assert.equal(map.length,18);assert.equal(map.readUInt16LE(),1);
+    const inbox=c.f.scope.list('folders',f => f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    const [entry,storeAgain,calendar]=await get(c,1,[0x0fff0102,0x0ffb0102,0x36d00102]);
+    assert.equal(entry.length,46);assert.equal(entry.readUInt16LE(20),1);assert.equal(entry.readUInt16LE(44),0);
+    assert.deepEqual(entry.subarray(38,44),new Writer().u64(fid(c.f.box,inbox.id)).finish().subarray(2));
+    assert.deepEqual(storeAgain,store);assert.deepEqual(entry.subarray(4,20),entry.subarray(22,38));
+    const calendarFolder=c.f.scope.list('folders',f => f.type===8)[0];
+    assert.deepEqual(calendar.subarray(38,44),new Writer().u64(fid(c.f.box,calendarFolder.id)).finish().subarray(2));
+    await c.f.restart();
+    const current=c.f.mail.mailbox(c.f.box.email);
+    assert.deepEqual(require('../server/coremx/mapi-identifiers').folderEntryId(current,inbox.id),entry);
+});
+
+test('Outlook notification waits allow concurrent Execute and report committed new-mail details exactly once with replay', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(0x29,0,new Writer().u8(1).u16(2).u8(1));
+    const abort=new AbortController();t.after(()=>abort.abort());
+    const waiting=c.call('NotificationWait',new Writer().u32(123).u32(0).finish(),{signal:abort.signal});
+    await new Promise(setImmediate);
+    await c.rop(0x7b,0);
+    const message=await c.f.deliver('Notify me');
+    const wait=await waiting,body=new Reader(wait.body);
+    assert.equal(body.u32(),0);assert.equal(body.u32(),0);assert.equal(body.u32(),1);assert.equal(body.u32(),0);body.end();
+    const wire=executeBody(Buffer.alloc(0),c.handles);
+    const result=await c.call('Execute',wire),decoded=ropResponse(result.body),r=decoded.operations;
+    assert.equal(r.u8(),0x2a);assert.equal(r.u32(),c.handles[1]);assert.equal(r.u8(),0);
+    assert.equal(r.u16(),0x8002);assert.equal(r.u64(),fid(c.f.box,message.folder));assert.equal(r.u64(),fid(c.f.box,message.id));
+    assert.equal(r.u32(),0);assert.equal(r.u8(),1);assert.equal(r.string(true),'IPM.Note');r.end();
+    const replay=await c.handler({...result.request,body:Readable.from([wire])}),chunks=[];
+    for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));
+    assert.deepEqual(Buffer.concat(chunks),result.raw);
+    ropResponse((await c.call('Execute',wire)).body).operations.end();
+});
+
+test('Outlook notification scopes and released handles cannot expose other folders or mailboxes', async t => {
+    const c=await mailboxSession(t);
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(0x29,0,new Writer().u8(1).u16(2).u8(0).u64(fid(c.f.box,inbox.id)).u64(0));
+    const foreign=await c.f.mail.createMailbox({email:'foreign@example.test',owner:'foreign'});
+    await c.f.deliver('Foreign',new Date(),'Private',foreign.email);
+    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+    await c.rop(1,1);
+    await c.f.deliver('After release');
+    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+});
+
+test('Outlook cancelled and revoked waits release resources and stale context PING cannot conceal a restart', async t => {
+    const c=await mailboxSession(t);
+    const abort=new AbortController();
+    const waiting=c.call('NotificationWait',new Writer().u32(0).u32(0).finish(),{signal:abort.signal});
+    await new Promise(setImmediate);abort.abort();await waiting;
+    await c.rop(0x7b,0);
+    const currentAbort=new AbortController();t.after(()=>currentAbort.abort());
+    const revoked=c.call('NotificationWait',new Writer().u32(0).u32(0).finish(),{signal:currentAbort.signal});
+    await new Promise(setImmediate);
+    const credentialId=Buffer.from(c.authorization.slice(6),'base64').toString().split(':')[1].split('.')[0];
+    await c.f.mail.revokeDevice(credentialId);
+    const result=await revoked;assert.match(result.raw.toString(),/DONE\r\nX-ResponseCode: 10/);
+    assert.equal((await c.call('PING')).status,401);
+    const d=await mailboxSession(t);await d.call('Disconnect',new Writer().u32(0).finish());
+    assert.equal((await d.call('PING')).headers['x-responsecode'],'10');
+});
+
+test('Outlook notification output pressure retains events and signals pending without consuming an unreturned event', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(0x29,0,new Writer().u8(1).u16(2).u8(1));
+    await c.f.deliver('Pending event');
+    const pending=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles,100))).body).operations;
+    assert.equal(pending.u8(),0x6e);assert.equal(pending.u16(),0);pending.end();
+    const event=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
+    assert.equal(event.u8(),0x2a);assert.equal(event.u32(),c.handles[1]);
+    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+});
+
+test('Outlook event overflow forces context refresh while preserving every durably accepted message', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(0x29,0,new Writer().u8(1).u16(0x1fe).u8(1));
+    for(let i=0;i<90;i++) await c.f.deliver('Overflow '+i);
+    assert.equal(c.f.scope.list('messages').length,90);
+    assert.equal((await c.call('PING')).headers['x-responsecode'],'10');
+    assert.equal((await c.connect()).headers['x-responsecode'],'0');
+    assert.equal(c.f.store.failed,false);
+});
+
+function createFolderFields(name,existing=1,output=2) {
+    return new Writer().u8(output).u8(1).u8(1).u8(existing).u8(0).string(name,true).string('Client folder',true);
+}
+test('Outlook folder creation persists nested Unicode folders and reopens existing siblings without duplicates', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    const created=await c.rop(0x1c,1,createFolderFields('Réservé'));
+    const id=created.r.u64();assert.equal(created.r.u8(),0);created.r.end();
+    const record=c.f.scope.list('folders',f=>f.name==='Réservé')[0];
+    assert.equal(id,fid(c.f.box,record.id));assert.equal(record.parent,'0');assert.equal(record.comment,'Client folder');
+    const opened=await c.rop(0x1c,1,createFolderFields('réservé'));
+    assert.equal(opened.r.u64(),id);assert.equal(opened.r.u8(),1);assert.equal(opened.r.u8(),0);assert.equal(opened.r.u8(),0);opened.r.end();
+    await c.rop(0x1c,1,createFolderFields('Réservé',0),0x80040604);
+    await c.rop(0x1c,2,createFolderFields('Child',1,3));
+    const child=c.f.scope.list('folders',f=>f.name==='Child')[0];assert.equal(child.parent,record.id);
+    await c.f.restart();assert.equal(c.f.scope.get('folders',child.id).parent,record.id);
+    assert.equal(c.f.scope.list('folders',f=>f.name==='Réservé').length,1);
+});
+
+test('Outlook folder creation reserves reply space and enforces folder limits before changing durable state', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    const count=c.f.scope.list('folders').length,sequence=c.f.store.sequence;
+    const op=new Writer().u8(0x1c).u8(0).u8(1).bytes(createFolderFields('Too little reply').finish()).finish();
+    const r=new Reader((await c.call('Execute',executeBody(op,c.handles,90))).body);
+    assert.equal(r.u32(),0);assert.equal(r.u32(),0x8007007a);
+    assert.equal(c.f.scope.list('folders').length,count);assert.equal(c.f.store.sequence,sequence);
+    await c.f.scope.transaction('seed-folder-quota',()=>Array.from({length:512-count-9},(_,i)=>({collection:'folders',id:'quota_'+i,value:{name:'Quota '+i,parent:'0',type:12}})));
+    const before=c.f.store.sequence;
+    await c.rop(0x1c,1,createFolderFields('Over quota'),0x8007000e);
+    assert.equal(c.f.store.sequence,before);
+});
+
+test('Outlook create and property-read batches reserve the bounded row size without rejecting a normal reply buffer', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    const w=new Writer().u8(0x1c).u8(0).u8(1).bytes(createFolderFields('Batch created').finish())
+        .u8(7).u8(0).u8(2).u16(0).u16(1).u16(32);
+    for(let i=0;i<32;i++)w.u32(0x3001001f);
+    const {operations:r}=ropResponse((await c.call('Execute',executeBody(w.finish(),c.handles))).body);
+    assert.equal(r.u8(),0x1c);assert.equal(r.u8(),2);assert.equal(r.u32(),0);r.u64();assert.equal(r.u8(),0);
+    assert.equal(r.u8(),7);assert.equal(r.u8(),2);assert.equal(r.u32(),0);assert.equal(r.u8(),1);
+    for(let i=0;i<32;i++){assert.equal(r.u8(),0);assert.equal(r.string(true),'Batch created');}r.end();
+});
 
 test('Outlook named-property IDs survive restart and reverse correctly without changing native property IDs', async t => {
     const c = await mailboxSession(t);

@@ -8,23 +8,15 @@ const state = require('./mapi-state');
 const named = require('./mapi-names');
 const objectProperties = require('./mapi-object-properties');
 const replicas = require('./mapi-replicas');
+const tables = require('./mapi-table');
+const identities = require('./mapi-object-identity');
+const { dn,fid } = require('./mapi-identifiers');
+const notifications = require('./mapi-notifications');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
     throw Object.assign(new Error('MAPI operation failed'), { mapiCode: code });
 };
-const dn = (box) => '/o=CoreMX/ou=Mail/cn=Recipients/cn=' + box.id;
-const fid = (box, id) =>
-    (BigInt(
-        '0x' +
-            crypto
-                .createHash('sha256')
-                .update(box.id + ':' + id)
-                .digest('hex')
-                .slice(0, 12)
-    ) <<
-        16n) |
-    1n;
 const virtual = [
     ['root', 'Mailbox root', null],
     ['deferred', 'Deferred Action', 'root'],
@@ -96,6 +88,7 @@ function decode(bytes) {
             case 0x38:
             case 0x5d:
             case 0x5e:
+            case 0x49:
                 break; // Operations with no additional request fields.
             case 0xfe:
                 op.output = op.input;
@@ -181,6 +174,25 @@ function decode(bytes) {
                 op.flags = r.u8();
                 op.tags = tags(r);
                 break;
+            case 0x13: {
+                op.flags = r.u8();
+                const count = r.u16();
+                if (count > 16) throw new Error('MAPI sort key limit');
+                op.categories = r.u16(); op.expanded = r.u16();
+                op.orders = Array.from({length:count},() => ({tag:r.u32(),direction:r.u8()}));
+                break;
+            }
+            case 0x29:
+                op.output = r.u8();
+                op.notificationTypes = r.u16();
+                if (op.notificationTypes & 0x400) op.reserved = r.u8();
+                op.wholeStore = r.u8();
+                if (!op.wholeStore) { op.folder = r.u64(); op.message = r.u64(); }
+                break;
+            case 0x1c:
+                op.output=r.u8();op.folderType=r.u8();op.unicode=r.u8();op.openExisting=r.u8();op.reserved=r.u8();
+                op.displayName=r.string(!!op.unicode);op.comment=r.string(!!op.unicode);
+                break;
             case 0x15:
                 op.flags = r.u8();
                 op.forward = r.u8();
@@ -226,13 +238,19 @@ async function property(mail, box, object, tag, cache = {}) {
     if (object.type === 'folder' && !folders(scope).some(folder => folder.id === object.id)) return undefined;
     const clientValue = objectProperties.read(scope, object, tag);
     if (clientValue !== undefined) return clientValue;
+    const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
+        : object.type === 'message' ? scope.get('messages',object.id) : box;
+    if (identityItem) {
+        const value = identities.property(scope,box,object,identityItem,tag);
+        if (value !== undefined) return value;
+    }
     const types = [
-        0x3001, 0x3613, 0x0037, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
+        0x3001, 0x3004, 0x3613, 0x0037, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
     ].includes(id)
         ? [30, 31]
         : [0x6748, 0x6749, 0x674a].includes(id)
           ? [20]
-          : id === 0x3008
+          : [0x3008,0x0e06,0x0039].includes(id)
             ? [64]
             : [0x0ff9, 0x1013].includes(id)
               ? [258]
@@ -269,6 +287,7 @@ async function property(mail, box, object, tag, cache = {}) {
     if (object.type === 'folder') {
         const messages = scope.list('messages', (m) => m.folder === item.id);
         return {
+            0x3004: item.comment || '',
             0x3601: 1,
             0x3602: messages.length,
             0x3603: messages.filter((m) => !m.read).length,
@@ -288,7 +307,10 @@ async function property(mail, box, object, tag, cache = {}) {
             0x0e1b: !!item.hasAttachments,
             0x0e04: item.to || '',
             0x0c1a: item.from || '',
-            0x1035: item.messageId || ''
+            0x1035: item.messageId || '',
+            0x0017: item.importance ?? 1,
+            0x0e06: (BigInt(Date.parse(item.recordedAt || item.date)) + 11644473600000n) * 10000n,
+            0x0039: (BigInt(Date.parse(item.date || item.recordedAt)) + 11644473600000n) * 10000n
         };
         if (Object.hasOwn(values, id)) return values[id];
         if ([0x1000, 0x1013, 0x0c1f, 0x0e03].includes(id)) {
@@ -359,20 +381,21 @@ async function row(mail, box, object, columns, limit = 32768) {
     }
     return new Writer().u8(1).bytes(Buffer.concat(values)).finish();
 }
-function tableRows(scope, object, objects) {
+async function tableRows(scope, object, objects, mail, box) {
     if (object.type !== 'table') fail();
     if (object.attachmentTable) {
         const parent = objects.get(object.parent);
         if (!parent) fail(NOT_FOUND);
         return [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
     }
-    return object.hierarchy
+    const items = object.hierarchy
         ? folders(scope)
               .filter((f) => f.parent === object.folder)
               .map((f) => ({ type: 'folder', id: f.id }))
         : scope
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
+    return tables.order(items,object.orders,(item,tag) => property(mail,box,item,tag));
 }
 async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}) {
     const { handles, ops } = decode(bytes),
@@ -380,7 +403,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         scope = mail.store.forMailbox(box.id);
     // Reserve every response before any durable mutation. A small client output
     // buffer must never leave a saved/submitted message behind an unreturned handle.
-    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
+    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f,0x1c].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
         const bound = ops.reduce(
             (total, op) =>
                 total +
@@ -396,7 +419,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     : op.id === 0x0a
                       ? 2 + op.properties.length * 10
                       : op.id === 0x07
-                        ? 1 + op.tags.length * (Math.max(5, op.limit || 32768) + 1)
+                        ? 1 + Math.min(48000,op.tags.length * (Math.max(5, op.limit || 32768) + 1)) + op.tags.length * 5
                         : op.id === 0x15
                           ? 48003
                           : op.id === 0x2c
@@ -508,6 +531,21 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (object.type !== 'logon') fail();
                         body.u32(0);
                         break;
+                    case 0x49: {
+                        if (object.type !== 'logon') fail();
+                        const types = Buffer.from('SMTP\0EX\0','ascii');
+                        body.u16(2).u16(types.length).bytes(types);
+                        break;
+                    }
+                    case 0x29:
+                        if (object.type !== 'logon') fail();
+                        if (op.notificationTypes & ~0x5fe || !(op.notificationTypes & 0x1fe) || ![0,1].includes(op.wholeStore)) fail(0x80070057);
+                        if (!op.wholeStore) {
+                            const folder=lookup(folders(scope),box,op.folder);
+                            if (op.message) lookup(scope.list('messages',m=>m.folder===folder.id),box,op.message);
+                        }
+                        put(op,{type:'subscription',notificationTypes:op.notificationTypes,wholeStore:!!op.wholeStore,folder:op.folder,message:op.message});
+                        break;
                     case 0x27:
                         if (object.type !== 'logon') fail();
                         body.u64(fid(box, scope.list('folders', (f) => f.type === 2)[0].id)).string('');
@@ -517,6 +555,31 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         const folder = lookup(folders(scope), box, op.folder);
                         put(op, { type: 'folder', id: folder.id });
                         body.u8(0).u8(0);
+                        break;
+                    }
+                    case 0x1c: {
+                        if (object.type!=='folder' || op.folderType!==1) fail();
+                        if (![0,1].includes(op.unicode) || ![0,1].includes(op.openExisting) || op.reserved ||
+                            !op.displayName.trim() || op.displayName.length>255 || op.comment.length>1024) fail(0x80070057);
+                        if (objects.size>=256 || nextHandle+1>=0xffffffff) fail(0x8007000e);
+                        let folder,existing=false;
+                        await scope.transaction('mapi-create-folder:'+crypto.randomUUID(),current => {
+                            const all=folders(current);
+                            if (!all.some(f=>f.id===object.id)) fail(NOT_FOUND);
+                            folder=all.find(f=>f.parent===object.id && f.name.toLocaleLowerCase('en-US')===op.displayName.toLocaleLowerCase('en-US'));
+                            if (folder) {
+                                if (!op.openExisting) fail(0x80040604);
+                                existing=true;return [];
+                            }
+                            if (all.length>=512) fail(0x8007000e);
+                            let id;
+                            do {id=crypto.randomUUID();} while(all.some(f=>fid(box,f.id)===fid(box,id)));
+                            folder={id,parent:object.id==='mapi_ipm' ? '0' : object.id,type:12,name:op.displayName,comment:op.comment};
+                            return [{collection:'folders',id,value:folder}];
+                        });
+                        put(op,{type:'folder',id:folder.id});
+                        body.u64(fid(box,folder.id)).u8(existing ? 1 : 0);
+                        if (existing) body.u8(0).u8(0);
                         break;
                     }
                     case 0x03: {
@@ -619,7 +682,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             position: 0,
                             columns: []
                         };
-                        body.u32(tableRows(scope, table, objects).length);
+                        body.u32((await tableRows(scope, table, objects, mail, box)).length);
                         put(op, table);
                         break;
                     }
@@ -627,13 +690,20 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         body.bytes(await row(mail, box, object, op.tags, op.limit));
                         break;
                     case 0x12:
-                        if (object.type !== 'table' || op.flags) fail();
+                        if (object.type !== 'table' || op.flags & ~1) fail();
                         object.columns = op.tags;
+                        body.u8(0);
+                        break;
+                    case 0x13:
+                        if (object.type !== 'table' || object.hierarchy || object.attachmentTable) fail();
+                        tables.validate(op);
+                        object.orders = op.orders;
+                        object.position = 0;
                         body.u8(0);
                         break;
                     case 0x15: {
                         if (op.flags & ~1 || ![0, 1].includes(op.forward)) fail();
-                        const items = tableRows(scope, object, objects),
+                        const items = await tableRows(scope, object, objects, mail, box),
                             position = object.position;
                         const selected = op.forward
                             ? items.slice(position, position + Math.min(op.count, 100))
@@ -659,7 +729,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x17:
-                        body.u32(object.position).u32(tableRows(scope, object, objects).length);
+                        body.u32(object.position).u32((await tableRows(scope, object, objects, mail, box)).length);
                         break;
                     case 0x16:
                     case 0x38:
@@ -766,7 +836,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x18: {
-                        const items = tableRows(scope, object, objects),
+                        const items = await tableRows(scope, object, objects, mail, box),
                             before = object.position;
                         if (op.origin > 2) fail();
                         const start = op.origin === 0 ? 0 : op.origin === 2 ? items.length : before;
@@ -833,13 +903,15 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             out.push(response.finish());
         }
     }
-    const data = Buffer.concat(out),
+    const events = notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0));
+    const data = Buffer.concat([...out,...events.bytes]),
         result = new Writer().u16(data.length + 2).bytes(data);
     for (const handle of handles) result.u32(handle);
     const encoded = pack(result.finish());
     if (encoded.length > maxOut)
         throw Object.assign(new Error('MAPI output buffer too small'), { mapiCode: 0x8007007a });
     session.objects = objects;
+    session.notifications = events.remaining;
     session.nextHandle = nextHandle;
     return encoded;
 }
