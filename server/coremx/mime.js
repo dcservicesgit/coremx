@@ -25,7 +25,7 @@ function attachments(parsed) {
 }
 async function compose(options) {
     // Never allow nodemailer to dereference caller-controlled URLs or local paths.
-    const message = { ...options, disableFileAccess: true, disableUrlAccess: true };
+    const message = { ...options, newline:'windows', disableFileAccess: true, disableUrlAccess: true };
     message.attachments = (options.attachments || []).map((a) => ({
         filename: String(a.filename || 'attachment')
             .replace(/[\r\n]/g, '')

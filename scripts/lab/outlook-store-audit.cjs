@@ -1,8 +1,8 @@
 'use strict';
-// Read-only checks, with an optional exact-fixture-only approval, through the
-// existing passkey-authorized lab session. No sender rule or policy is changed.
+// Audits, with optional exact-fixture-only approval or failed-queue recovery,
+// through the passkey-authorized lab session. No sender rule/policy is changed.
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
-module.exports=async(page,evidence,approveSelf=false)=>{
+module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     assert.equal(new URL(page.url()).hostname,'mail.coremx.test');
     const fixtures=[
         {key:'plain',subject:'CoreMX Outlook desktop acceptance 20261115',text:'CoreMX classic Outlook local delivery proof. Unicode: café — Zoë 🌍.'},
@@ -18,6 +18,20 @@ module.exports=async(page,evidence,approveSelf=false)=>{
         assert.equal(result.status,100,'Read-only lab mailbox audit');return result.payload;
     };
     let approvedSelfCount=0;
+    let wireMetrics;
+    if(recoverHtml) {
+        const queue=await api('outbox'),matches=queue.items.filter(item=>item.subject===fixtures[1].subject&&item.sender===credential.email&&item.recipients.length===1&&item.recipients[0]===credential.email&&item.status==='failed');
+        assert.equal(matches.length,1,'Recover only the unique failed synthetic HTML queue entry');
+        await api('outbox',{action:'cancel',id:matches[0].id});
+        const raw=await api('raw',{id:matches[0].id,offset:0}),bytes=Buffer.from(raw.base64,'base64');assert.equal(bytes.length,raw.total);
+        let bareLf=0,bareCr=0,nul=0,maxLine=0,start=0;
+        for(let i=0;i<bytes.length;i++) {
+            if(bytes[i]===0)nul++;
+            if(bytes[i]===13&&bytes[i+1]!==10)bareCr++;
+            if(bytes[i]===10){if(i===0||bytes[i-1]!==13)bareLf++;maxLine=Math.max(maxLine,i-start+1);start=i+1;}
+        }
+        wireMetrics={bytes:bytes.length,bareLf,bareCr,nul,maxLine,finalCrlf:bytes.subarray(-2).equals(Buffer.from('\r\n'))};
+    }
     if(approveSelf) {
         const fixture=fixtures.find(item=>item.key===(approveSelf===true?'plain':approveSelf));assert.ok(fixture,'Known synthetic fixture only');
         const inbound=await api('inbound'),matches=inbound.items.filter(item=>item.subject===fixture.subject&&item.sender===credential.email);
@@ -35,12 +49,16 @@ module.exports=async(page,evidence,approveSelf=false)=>{
             unicodePreserved:read.text.includes('café — Zoë 🌍'),
             textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length});
     }
-    const report={at:new Date().toISOString(),synthetic:true,total:list.total,items,approvedSelfCount,
+    const report={at:new Date().toISOString(),synthetic:true,total:list.total,items,approvedSelfCount,wireMetrics,
         inboundCount:inbound.total??inbound.held?.length??inbound.items?.length??null,
         selfHolds:(inbound.items||[]).filter(item=>fixtures.some(fixture=>fixture.subject===item.subject)&&item.sender===credential.email)
             .map(item=>({id:item.id,fixture:fixtures.find(fixture=>fixture.subject===item.subject).key,authenticatedSpf:item.authentication?.spf?.result==='pass',authenticatedDkim:item.authentication?.dkim?.some(result=>result.result==='pass')||false})),
         outboxCount:outbox.total,
+        pendingSelf:(outbox.items||[]).filter(item=>item.recipients?.length===1&&item.recipients[0]===credential.email)
+            .map(item=>({fixture:fixtures.find(fixture=>fixture.subject===item.subject)?.key||'unknown',status:item.status,attempts:item.attempts,
+                errorCode:item.lastError?.code||null,responseCode:item.lastError?.responseCode||null,
+                failureKinds:['tls','signature','auth','recipient','timeout','connect','socket','certificate','size'].filter(kind=>String(item.lastError?.message||'').toLowerCase().includes(kind))})),
         folders:overview.folders.map(folder=>({type:folder.type,count:folder.count,unread:folder.unread}))};
     const name='outlook-store-audit-'+Date.now()+'.json';await fs.writeFile(path.join(evidence,'windows',name),JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
-    console.log(JSON.stringify({audit:name,total:report.total,approvedSelfCount,inboundCount:report.inboundCount,selfHoldCount:report.selfHolds.length,outboxCount:report.outboxCount,items:items.map(({id,textSha256,...item})=>item)}));
+    console.log(JSON.stringify({audit:name,total:report.total,approvedSelfCount,wireMetrics,inboundCount:report.inboundCount,selfHoldCount:report.selfHolds.length,outboxCount:report.outboxCount,pendingSelf:report.pendingSelf,items:items.map(({id,textSha256,...item})=>item)}));
 };
