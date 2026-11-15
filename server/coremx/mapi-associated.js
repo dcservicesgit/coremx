@@ -60,7 +60,7 @@ function property(scope,box,object,tag,cache={}) {
     const stored=object.values?.has(id) ? {type:object.propertyTypes.get(id),value:object.values.get(id)} : record?.properties[id];
     if(stored) {
         const value=object.values?.has(id) ? stored.value : codec.decode(stored);
-        if(type===stored.type || ([30,31].includes(type)&&[30,31].includes(stored.type)))return value;
+        if(type===stored.type || ((type&0x1000)===(stored.type&0x1000)&&[30,31].includes(type&~0x1000)&&[30,31].includes(stored.type&~0x1000)))return value;
         return undefined;
     }
     const folder=object.folder||record?.folder;

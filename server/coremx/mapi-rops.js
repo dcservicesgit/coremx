@@ -262,6 +262,14 @@ function decode(bytes) {
     return { handles, ops,ropBytes:r.bytes };
 }
 async function property(mail, box, object, tag, cache = {}) {
+    if(object.mvInstance) {
+        if((tag>>>16)===(object.mvInstance.tag>>>16)&&(tag&0x3000)===0x3000) {
+            const type=tag&0xfff,storedType=object.mvInstance.tag&0xfff;
+            return type===storedType || ([30,31].includes(type)&&[30,31].includes(storedType)) ? object.mvInstance.value : undefined;
+        }
+        if(tag===0x674e0003)return object.mvInstance.number;
+        if(tag===0x0ff60102)return new Writer().u64(fid(box,object.id)).u16(object.mvInstance.tag>>>16).u32(object.mvInstance.number).finish();
+    }
     if(object.type==='permission')return permissions.property(object,tag);
     if (object.type === 'attachment') return attachment.property(mail, object, tag, cache);
     const scope = mail.store.forMailbox(box.id),
@@ -370,6 +378,7 @@ async function property(mail, box, object, tag, cache = {}) {
 function encodeValue(tag, value) {
     const w = new Writer();
     const type=tag&0xffff;
+    if((type&0x3000)===0x3000)return encodeValue((tag&~0x3000)>>>0,value);
     if ([0x1002,0x1003,0x1014,0x101e,0x101f,0x1040,0x1048,0x1102].includes(type)) {
         if (!Array.isArray(value) || value.length>256) return null;
         w.u32(value.length);
@@ -469,8 +478,8 @@ async function tableRows(scope, object, objects, mail, box) {
     } else items = scope
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
-    const selected=[];
-    for(const item of items) {
+    const selected=[],expanded=await tables.expand(items,tables.instanceTag(object.columns,object.orders),(item,tag)=>property(mail,box,item,tag));
+    for(const item of expanded) {
         const cache={};
         if(await restrictions.matches(object.restriction,tag=>property(mail,box,item,tag,cache)))selected.push(item);
     }
@@ -876,12 +885,18 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     case 0x12:
                         if (object.type !== 'table' || op.flags & ~1) fail();
+                        {
+                            const before=tables.instanceTag(object.columns,object.orders),after=tables.instanceTag(op.tags,object.orders);
+                            if(after!==undefined&&(object.hierarchy||object.permissions||object.rules))fail();
+                            if(before!==after)object.position=0;
+                        }
                         object.columns = op.tags;
                         body.u8(0);
                         break;
                     case 0x13:
                         if (object.type !== 'table' || object.hierarchy || object.attachmentTable || object.permissions) fail();
                         tables.validate(op);
+                        tables.instanceTag(object.columns,op.orders);
                         object.orders = op.orders;
                         object.position = 0;
                         body.u8(0);

@@ -132,6 +132,7 @@ function setProperties(entries) {
             properties.u32(value.length);
             for(const item of value)properties.string(item,true);
         }
+        else if ((tag&0xffff)===0x1003) {properties.u32(value.length);for(const item of value)properties.u32(item);}
         else properties.u32(value);
     }
     const bytes = properties.finish();
@@ -1741,4 +1742,55 @@ test('Outlook QueryRows reports read direction and end-of-table independently of
     const forward=await c.rop(0x15,2,new Writer().u8(0).u8(1).u16(10));assert.equal(forward.r.u8(),2);assert.equal(forward.r.u16(),1);
     const end=await c.rop(0x15,2,new Writer().u8(0).u8(1).u16(10));assert.equal(end.r.u8(),2);assert.equal(end.r.u16(),0);
     const backward=await c.rop(0x15,2,new Writer().u8(0).u8(0).u16(10));assert.equal(backward.r.u8(),0);assert.equal(backward.r.u16(),1);assert.equal((await c.rop(0x17,2)).r.u32(),0);
+});
+
+test('Outlook multivalue table instances sort real scalar values with distinct keys, filter/page correctly and survive restart', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    const registered=await c.rop(0x56,0,nameRequest([{nameKind:0,guid:'12345678123456781234567812345678',lid:10},{nameKind:0,guid:'12345678123456781234567812345678',lid:11}]));registered.r.u16();const id=registered.r.u16(),other=registered.r.u16();
+    for(const [subject,values] of [['Alpha',[30,10,10]],['Beta',[]],['Gamma',[20]],['Delta',null]]) {
+        await associatedMessage(c,inbox);await c.rop(0x0a,2,setProperties([[0x0037001f,subject],...(values===null?[]:[[id*65536+0x1003,values]])]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
+    }
+    const columns=new Writer().u8(0).u16(5).u32(0x0037001f).u32(id*65536+0x3003).u32(0x674d0014).u32(0x674e0003).u32(0x0ff60102);
+    async function setup(client) {
+        await client.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));await client.rop(5,1,new Writer().u8(2).u8(2));await client.rop(0x12,2,columns);
+        await client.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(id*65536+0x3003).u8(0));
+    }
+    async function read(client,count=100) {
+        const {r}=await client.rop(0x15,2,new Writer().u8(2).u8(1).u16(count));const origin=r.u8(),length=r.u16(),rows=[];
+        for(let i=0;i<length;i++) {
+            assert.equal(r.u8(),1);assert.equal(r.u8(),0);const subject=r.string(true),flag=r.u8();let value;
+            if(flag===10)assert.equal(r.u32(),0x8004010f);else {assert.equal(flag,0);value=r.u32();}
+            assert.equal(r.u8(),0);const instanceId=r.u64().toString();assert.equal(r.u8(),0);const number=r.u32();assert.equal(r.u8(),0);const key=r.take(r.u16()).toString('hex');
+            rows.push({subject,value,instanceId,number,key});
+        }
+        r.end();return {origin,rows};
+    }
+    await setup(c);assert.equal((await c.rop(0x17,2)).r.u32(),0);
+    const all=await read(c);assert.equal(all.origin,2);assert.equal(all.rows.length,6);assert.deepEqual(new Set(all.rows.filter(r=>r.value===undefined).map(r=>r.subject)),new Set(['Beta','Delta']));
+    assert.deepEqual(all.rows.filter(r=>r.value!==undefined).map(r=>r.value),[10,10,20,30]);assert.equal(new Set(all.rows.map(r=>r.key)).size,6);
+    const alpha=all.rows.filter(r=>r.subject==='Alpha');assert.equal(new Set(alpha.map(r=>r.instanceId)).size,1);assert.deepEqual(alpha.map(r=>r.number),[2,3,1]);
+    await c.rop(0x18,2,new Writer().u8(0).u32(0).u8(1));await read(c,1);const before=c.f.store.sequence;
+    await c.rop(0x13,2,new Writer().u8(0).u16(2).u16(0).u16(0).u32(id*65536+0x3003).u8(0).u32(other*65536+0x3003).u8(0),0x80040117);
+    assert.equal((await c.rop(0x17,2)).r.u32(),1);assert.equal(c.f.store.sequence,before);
+    const filter=new Writer().u8(4).u8(4).u32(id*65536+0x3003).u32(id*65536+3).u32(10).finish();await c.rop(0x14,2,new Writer().u8(0).u16(filter.length).bytes(filter));
+    const first=await read(c,1),second=await read(c,1);assert.equal(first.origin,1);assert.equal(second.origin,2);assert.equal(first.rows[0].value,10);assert.equal(second.rows[0].value,10);assert.notEqual(first.rows[0].key,second.rows[0].key);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await setup(next);assert.deepEqual((await read(next)).rows,all.rows);
+});
+
+test('Outlook multivalue Unicode/ANSI projections encode scalars and invalid instance definitions preserve the previous view', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0],registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'12345678123456781234567812345678',name:'Instance strings'}]));registered.r.u16();const id=registered.r.u16();
+    await associatedMessage(c,inbox);await c.rop(0x0a,2,setProperties([[id*65536+0x101f,['Zulu','Résumé']]]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(5,1,new Writer().u8(2).u8(2));
+    await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(id*65536+0x301e));await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(id*65536+0x301f).u8(0));
+    const read=await c.rop(0x15,2,new Writer().u8(0).u8(1).u16(100));assert.equal(read.r.u8(),2);assert.equal(read.r.u16(),2);const values=[];for(let i=0;i<2;i++){assert.equal(read.r.u8(),1);assert.equal(read.r.u8(),0);values.push(read.r.string());}assert.deepEqual(values,['Résumé','Zulu']);read.r.end();
+    await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(id*65536+0x2003),0x80070057);
+    await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(id*65536+0x7003),0x80070057);
+    await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(id*65536+0x3003),0x80070057);
+    assert.equal((await c.rop(0x17,2)).r.u32(),2);
+});
+
+test('Outlook multivalue expansion rejects excessive fan-out instead of dropping rows', async () => {
+    const table=require('../server/coremx/mapi-table'),values=Array.from({length:256},(_,i)=>i),items=Array.from({length:258},(_,id)=>({id}));
+    await assert.rejects(table.expand(items,0x80013003,async()=>values),error=>error.mapiCode===0x80040117);
+    assert.equal(items.some(item=>item.mvInstance),false);
 });
