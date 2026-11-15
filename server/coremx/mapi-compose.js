@@ -181,11 +181,23 @@ async function save(mail, auth, object,force=false) {
     const sensitivityValue=field(0x0036,sensitivity(parsed));if(sensitivityValue)headers.Sensitivity=SENSITIVITY[sensitivityValue];
     if(threadIndex)headers['Thread-Index']=Buffer.from(threadIndex).toString('base64');else if(!object.removedMetadata?.has(0x0071)&&parsed.headers?.get('thread-index'))headers['Thread-Index']=parsed.headers.get('thread-index');
     if(threadTopic)headers['Thread-Topic']=String(threadTopic).replace(/[\r\n]/g,' ');
+    const addresses=require('./mapi-message-addresses');
+    const identity=(emailId,smtpId,nameId,typeId,fallback)=>{
+        const smtp=headerField(smtpId,undefined),email=smtp||headerField(emailId,undefined);
+        if(!email)return fallback;
+        const kind=smtp?'SMTP':headerField(typeId,'SMTP');
+        const resolved=kind==='SMTP'?email:kind==='EX'?mail.store.list('mailboxes',box=>box.enabled&&require('./mapi-rops').dn(box).toLowerCase()===String(email).toLowerCase())[0]?.email:undefined;
+        if(!resolved)unsupported();
+        return {address:address(resolved),name:String(headerField(nameId,fallback?.name||'')).replace(/[\r\n]/g,' ')};
+    };
+    const originalFrom=addresses.list(parsed.from)[0],originalSender=addresses.list(parsed.sender||parsed.headers?.get('sender'))[0];
+    const from=identity(0x0065,0x5d02,0x0042,0x0064,originalFrom?{address:originalFrom.email,name:originalFrom.name}:{address:auth.mailbox.email});
+    const sender=identity(0x0c1f,0x5d01,0x0c1a,0x0c1e,originalSender?{address:originalSender.email,name:originalSender.name}:undefined);
     const files = object.attachments
         ? await require('./mapi-attachments').files(mail, object)
         : attachments(parsed);
     const bytes = await compose({
-        from: auth.mailbox.email,
+        from,sender,
         to: recipients(1),
         cc: recipients(2),
         bcc: recipients(3),
@@ -194,7 +206,7 @@ async function save(mail, auth, object,force=false) {
         text: field(0x1000, parsed.text || ''),
         html: html ? Buffer.from(html).toString('utf8') : undefined,
         attachments: files,
-        messageId: parsed.messageId,
+        messageId: headerField(0x1035,parsed.messageId),
         inReplyTo:headerField(0x1042,parsed.inReplyTo),references:headerField(0x1039,parsed.references),
         headers,
         priority: { 0: 'low', 1: 'normal', 2: 'high' }[field(0x0017, 1)]
@@ -252,7 +264,7 @@ async function save(mail, auth, object,force=false) {
                     subject: result.subject || '',
                     ...(object.values.has(0x003d) ? {subjectPrefix:object.values.get(0x003d)} : {}),
                     ...(object.values.has(0x0e1d) ? {normalizedSubject:object.values.get(0x0e1d)} : {}),
-                    from: auth.mailbox.email,
+                    from: result.from?.text||auth.mailbox.email,
                     to: result.to?.text || '',
                     date: new Date().toISOString(),
                     preview: String(result.text || '').slice(0, 240),
@@ -284,6 +296,8 @@ async function submit(mail, auth, object) {
         item = scope.get('messages', object.id);
     if (!item?.draft || item.queued || item.revision !== object.revision) unsupported();
     const bytes = await mail.store.getBlob(item.blob);
+    const parsed=await mail.parse(bytes),sender=require('./mapi-message-addresses').list(parsed.sender||parsed.headers?.get('sender'));
+    if(sender.some(identity=>address(identity.email)!==auth.mailbox.email))unsupported();
     await mail.submit(auth, bytes, 'mapi:' + item.id + ':' + item.revision, true, (store) => {
         if (store.get('messages', item.id)?.revision !== item.revision) throw new Error('Draft changed');
         const box = store.get('mailboxes', auth.mailbox.id);

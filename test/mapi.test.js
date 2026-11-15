@@ -2202,3 +2202,12 @@ test('Outlook upload output continuation and replay do not duplicate staged cont
     const put=await uploadPut(c,bytes);const replay=await c.handler({...put.response.request,body:Readable.from([put.wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),put.response.raw);
     await c.save();const named=c.f.scope.list('mapiNamedProperties').find(p=>p.name===name),item=c.f.scope.list('messages')[0];assert.notEqual(named.propertyId,0x8123);assert.equal(item.mapiProperties[named.propertyId].value,'Zoë!');
 });
+
+test('Outlook whole-message transfer derives recipient summaries and preserves foreign author identity without authorizing submission',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{from:{name:'Original Author',address:'author@example.test'},sender:{name:'Original Sender',address:'sender@example.test'},to:{name:'Zoë Recipient',address:c.f.box.email}});
+    await c.rop(3,0,openMessageFields(c,message));await c.rop(0x4d,1,ftFields(0x4d));const bytes=await ftAll(c);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await uploadPut(c,bytes);await c.save();
+    const copy=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(copy.blob));assert.equal(parsed.from.value[0].address,'author@example.test');assert.equal(parsed.from.value[0].name,'Original Author');assert.equal(parsed.headers.get('sender').value[0].address,'sender@example.test');assert.equal(parsed.to.value[0].name,'Zoë Recipient');assert.equal(parsed.text.trim(),'Complete body');
+    assert.equal(parsed.messageId,(await c.f.mail.parse(await c.f.store.getBlob(message.blob))).messageId);
+    const summary=await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:copy.id},0x0e04001f);assert.equal(summary,'Zoë Recipient');await c.rop(0x32,1,new Writer().u8(0),0x80040102);assert.equal(c.f.scope.list('outbox').length,0);
+    await c.f.restart();const persisted=c.f.scope.get('messages',copy.id);assert.equal(persisted.mapiProperties[0x0c1f].value,'sender@example.test');
+});

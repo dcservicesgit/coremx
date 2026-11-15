@@ -101,6 +101,8 @@ async function apply(mail,auth,object,continuing=false) {
     const set=(target,p)=>{
         const id=p.tag>>>16,type=p.tag&0xffff;
         if((id>=0x6600&&id<=0x67ff)||IDENTITY.has(id)||id===0x4008)return;
+        // Display summaries are computed from the transferred recipient rows.
+        if(target.type==='message'&&!target.associated&&[0x0e02,0x0e03,0x0e04].includes(id))return;
         if(target.type==='attachment') {if([0x0e20,0x0e21].includes(id))return;if(!require('./mapi-attachments').set(target,p))fail();return;}
         if(target.associated) {if(require('./mapi-associated').set(scope,target,[p]).length)fail();return;}
         if(([0x0037,0x003d,0x0e1d,0x1000].includes(id)&&[30,31].includes(type)) ||
