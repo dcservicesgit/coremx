@@ -260,6 +260,7 @@ class Webmail {
                     value: {
                         mailbox: box.id,
                         folder: folder.id,
+                        ...(old?.mapiProperties ? {mapiProperties:old.mapiProperties} : {}),
                         blob,
                         size: bytes.length,
                         draft: true,

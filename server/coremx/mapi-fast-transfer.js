@@ -1,6 +1,7 @@
 'use strict';
 const {Writer,ansi}=require('./mapi-binary');
 const names=require('./mapi-names'),addresses=require('./mapi-message-addresses'),attachments=require('./mapi-attachments');
+const messageProperties=require('./mapi-message-properties');
 const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI FastTransfer unavailable'),{mapiCode:code});};
 const MESSAGE_TAGS=[0x001a001f,0x00170003,0x00360003,0x0037001f,0x003d001f,0x0e1d001f,0x0e070003,0x0e080003,
     0x0e1b000b,0x0e04001f,0x0e03001f,0x0e02001f,0x0c1a001f,0x0c1e001f,0x0c1f001f,0x0c190102,0x0c1d0102,
@@ -74,7 +75,7 @@ async function source(mail,auth,object,op,property) {
     };
     if(object.type==='attachment')await write(object,requested(ATTACHMENT_TAGS));
     else {
-        const extra=object.associated ? [...(object.propertyTypes||[])].map(([id,type])=>id*65536+type) : [];
+        const extra=object.associated ? [...(object.propertyTypes||[])].map(([id,type])=>id*65536+type) : messageProperties.tags(scope,object);
         const tags=requested([...MESSAGE_TAGS,...extra,...(object.streamValues?.keys()||[])]);
         await write(object,tags);
         if(!op.level) {

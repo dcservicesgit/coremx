@@ -4,6 +4,7 @@ const { Reader,validServerId } = require('./mapi-binary');
 const { compose, attachments } = require('./mime');
 const { address } = require('./mail');
 const ERROR = 0x80040102;
+const messageProperties=require('./mapi-message-properties');
 const SENSITIVITY=['Normal','Personal','Private','Company-Confidential'];
 function sensitivity(mime) {
     return Math.max(0,SENSITIVITY.findIndex(value=>value.toLowerCase()===String(mime.headers?.get('sensitivity')||'').trim().toLowerCase()));
@@ -124,6 +125,7 @@ async function prepare(mail, auth, object) {
     const parsed = await mail.parse(await mail.store.getBlob(item.blob));
     object.revision = item.revision;
     object.values = new Map();
+    messageProperties.prepare(object,item);
     object.recipients = new Map();
     let index = 0;
     for (const [type, recipients] of [
@@ -131,8 +133,8 @@ async function prepare(mail, auth, object) {
         [2, parsed.cc],
         [3, parsed.bcc]
     ])
-        for (const recipient of recipients?.value || [])
-            object.recipients.set(index++, { type, email: address(recipient.address),name:recipient.name||recipient.address });
+        for (const recipient of require('./mapi-message-addresses').list(recipients))
+            object.recipients.set(index++, { type, email: address(recipient.email),name:recipient.name });
 }
 async function updateRecipients(mail, auth, object, rows) {
     await prepare(mail, auth, object);
@@ -173,6 +175,12 @@ async function save(mail, auth, object,force=false) {
         object.values.has(0x1000) ||
         [...(object.streamValues?.keys() || [])].some((tag) => tag >>> 16 === 0x1000);
     const html = field(0x1013, hasText ? undefined : parsed.html);
+    const headerField=(id,fallback)=>object.removedMetadata?.has(id)?undefined:field(id,fallback);
+    const threadIndex=headerField(0x0071,undefined),threadTopic=headerField(0x0070,parsed.headers?.get('thread-topic'));
+    const headers={};
+    const sensitivityValue=field(0x0036,sensitivity(parsed));if(sensitivityValue)headers.Sensitivity=SENSITIVITY[sensitivityValue];
+    if(threadIndex)headers['Thread-Index']=Buffer.from(threadIndex).toString('base64');else if(!object.removedMetadata?.has(0x0071)&&parsed.headers?.get('thread-index'))headers['Thread-Index']=parsed.headers.get('thread-index');
+    if(threadTopic)headers['Thread-Topic']=String(threadTopic).replace(/[\r\n]/g,' ');
     const files = object.attachments
         ? await require('./mapi-attachments').files(mail, object)
         : attachments(parsed);
@@ -187,7 +195,8 @@ async function save(mail, auth, object,force=false) {
         html: html ? Buffer.from(html).toString('utf8') : undefined,
         attachments: files,
         messageId: parsed.messageId,
-        headers:field(0x0036,sensitivity(parsed)) ? {Sensitivity:SENSITIVITY[field(0x0036,sensitivity(parsed))]} : undefined,
+        inReplyTo:headerField(0x1042,parsed.inReplyTo),references:headerField(0x1039,parsed.references),
+        headers,
         priority: { 0: 'low', 1: 'normal', 2: 'high' }[field(0x0017, 1)]
     });
     const blob = await mail.store.putBlob(bytes),
@@ -228,6 +237,7 @@ async function save(mail, auth, object,force=false) {
         if((!folder&&!require('./mapi-identifiers').virtualFolders.has(folderId))||folder?.searchFolder)
             throw Object.assign(new Error('Draft folder unavailable'),{mapiCode:0x8004010f});
         require('./quota').check(store, { ...box, usedBytes });
+        const metadata=messageProperties.serialize(object);messageProperties.check(store,object.id,metadata);
         return [
             {
                 collection: 'messages',
@@ -236,7 +246,7 @@ async function save(mail, auth, object,force=false) {
                     ...current,
                     folder: folderId,
                     draft: true,
-                    read: true,
+                    read: object.values.has(0x0e07) ? !!(object.values.get(0x0e07)&1) : current?.read ?? true,
                     blob,
                     size: bytes.length,
                     subject: result.subject || '',
@@ -247,6 +257,7 @@ async function save(mail, auth, object,force=false) {
                     date: new Date().toISOString(),
                     preview: String(result.text || '').slice(0, 240),
                     hasAttachments: result.attachments.length > 0,
+                    mapiProperties:metadata,
                     ...(attachmentMetadata
                         ? {
                               attachmentIds: attachmentMetadata.map((file) => file.identity),
@@ -284,7 +295,7 @@ async function submit(mail, auth, object) {
                 value: { ...box, usedBytes: Math.max(0, box.usedBytes - item.size) }
             }
         ];
-    });
+    },messageProperties.retained(item));
     object.submitted = true;
 }
 module.exports = { value, properties, recipients, prepare, updateRecipients, save, submit,sensitivity };

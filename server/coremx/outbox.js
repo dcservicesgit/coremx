@@ -226,7 +226,7 @@ async function manage(mail, auth, data) {
             {
                 collection: 'outbox',
                 id: entry.id,
-                value: { ...entry, blob: null, status: 'cancelled', cancelledAt: new Date().toISOString() }
+                value: { ...entry, mapiProperties: undefined, blob: null, status: 'cancelled', cancelledAt: new Date().toISOString() }
             }
         ];
         if (entry.draftId) {
@@ -244,6 +244,7 @@ async function manage(mail, auth, data) {
                     collection: 'messages',
                     id: entry.id,
                     value: {
+                        ...require('./mapi-message-properties').retained(entry),
                         folder: folder.id,
                         blob: entry.blob,
                         size: entry.size,

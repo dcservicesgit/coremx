@@ -71,4 +71,4 @@ async function property(mail,box,object,tag,cache) {
     if(field==='key')return Buffer.from('SMTP:'+item.email.toUpperCase()+'\0','utf8');
     return {name:item.name,type:'SMTP',email:item.email}[field];
 }
-module.exports={recipients,page,property,oneOff};
+module.exports={recipients,page,property,oneOff,list};

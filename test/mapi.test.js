@@ -2142,3 +2142,60 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     const large=await c.f.deliver('Too large',new Date(),'x'.repeat(1100000));await c.rop(3,0,openMessageFields(c,large));await c.rop(0x4d,1,ftFields(0x4d),0x8007000e);assert.equal(c.handles[2],0xffffffff);assert.equal(c.f.scope.get('messages',large.id).size,large.size);
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
+
+test('Outlook ordinary message metadata survives save, restart, typed reads and deletion without altering provider identities',async t=>{
+    const c=await mailboxSession(t);await c.draft();
+    const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'12345678123456781234567812345678',name:'Ordinary message values'}]));registered.r.u16();const named=registered.r.u16();
+    const metadata=[[named*65536+0x101f,['Work','Résumé']],[0x0070001f,'Original topic'],[0x00710102,Buffer.from('0102030405','hex')],[0x1042001f,'<parent@example.test>'],[0x1039001f,'<root@example.test> <parent@example.test>'],[0x10800003,261],[0x3016000b,true]];
+    const set=await c.rop(10,1,setProperties([[0x0037001f,'RE: Original topic'],[0x1000001f,'Exact body'],[0x0e070003,9],...metadata]));assert.equal(set.r.u16(),0);
+    const protectedSet=await c.rop(10,1,setProperties([[0x0ffe0003,99],[0x001a001f,'IPM.Contact'],[0xffff0003,1],[0x10090102,Buffer.from('Unsupported RTF')]]));assert.equal(protectedSet.r.u16(),4);
+    await c.save();let item=c.f.scope.list('messages')[0];const parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.inReplyTo,'<parent@example.test>');assert.deepEqual(parsed.references,['<root@example.test>','<parent@example.test>']);assert.equal(parsed.headers.get('thread-topic'),'Original topic');assert.equal(parsed.headers.get('thread-index'),'AQIDBAU=');
+    assert.equal(item.mapiProperties[named].type,0x101f);assert.equal(item.read,true);
+    await c.f.store.checkpoint();await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,item.folder)).u8(1).u64(fid(c.f.box,item.id)));
+    const getter=require('../server/coremx/mapi-rops').property;for(const [tag,expected] of metadata)assert.deepEqual(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},tag),expected);
+    assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x0ffe0003),5);
+    const deleted=await next.rop(0x0b,1,new Writer().u16(2).u32(named*65536+0x101f).u32(0x1042001f));assert.equal(deleted.r.u16(),0);await next.save();item=c.f.scope.get('messages',item.id);assert.equal(item.mapiProperties[named],undefined);assert.equal((await c.f.mail.parse(await c.f.store.getBlob(item.blob))).inReplyTo,undefined);
+});
+
+test('Outlook metadata and stable attachment identities survive durable queue, cancellation and Sent Items',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'Metadata send'],[0x1000001f,'Keep this'],[0x10800003,261]]));
+    const recipient=new Writer().u16(0x020b).string('bob@example.test',true).u16(0).u8(0).finish();await c.rop(14,1,new Writer().u16(0).u16(1).u32(0).u8(1).u16(recipient.length).bytes(recipient));
+    await c.rop(0x23,1,new Writer().u8(2));await c.rop(10,2,setProperties([[0x3707001f,'proof.bin'],[0x37010102,Buffer.from([0,255,128])]]));await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.save();
+    const draft=c.f.scope.list('messages')[0];await c.rop(0x32,1,new Writer().u8(0));let queued=c.f.scope.list('outbox')[0];assert.deepEqual(queued.mapiProperties,draft.mapiProperties);assert.deepEqual(queued.attachmentIds,draft.attachmentIds);
+    await require('../server/coremx/outbox').manage(c.f.mail,c.f.auth,{id:queued.id,action:'cancel'});const restored=c.f.scope.get('messages',queued.id);assert.deepEqual(restored.mapiProperties,draft.mapiProperties);assert.deepEqual(restored.attachmentIds,draft.attachmentIds);assert.equal(c.f.scope.get('outbox',queued.id).mapiProperties,undefined);
+    await c.f.restart();const next=await mailboxSession(t,c.f),current=c.f.scope.get('messages',restored.id);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,current.folder)).u8(1).u64(fid(c.f.box,current.id)));await next.rop(0x32,1,new Writer().u8(0));
+    await c.f.mail.flushOutbox({sendMail:async()=>({accepted:['bob@example.test']})});const sent=c.f.scope.list('messages')[0];assert.deepEqual(sent.mapiProperties,draft.mapiProperties);assert.deepEqual(sent.attachmentIds,draft.attachmentIds);assert.deepEqual(sent.mapiAttachmentNumbers,draft.mapiAttachmentNumbers);assert.deepEqual(sent.mapiAttachmentProperties,draft.mapiAttachmentProperties);
+});
+
+function ftUploadBytes() {
+    // Independent producer, including CP_UNICODE, WORD booleans, recipient
+    // markers and arbitrary binary content. It does not call the source codec.
+    const w=new Writer(),string=(id,value)=>{const b=Buffer.from(value+'\0','utf16le');w.u32(id*65536+0x84b0).u32(b.length).bytes(b);};
+    string(0x0037,'Uploaded résumé');string(0x1000,'Complete 🌍 body');w.u32(0x3016000b).u16(1);
+    w.u32(0x40160003).u32(0x0e12000d).u32(0x40030003).u32(0x30000003).u32(4).u32(0x0c150003).u32(1);string(0x3001,'Zoë');string(0x3002,'SMTP');string(0x3003,'bob@example.test');w.u32(0x40040003);
+    w.u32(0x40160003).u32(0x0e13000d).u32(0x40000003).u32(0x0e210003).u32(99).u32(0x37050003).u32(1);string(0x3707,'proof.bin');w.u32(0x37010102).u32(5).bytes(Buffer.from([0,255,128,13,10])).u32(0x400e0003);return w.finish();
+}
+async function uploadPut(c,bytes,expected=0,extended=false) {
+    const result=await c.rop(extended?0x9d:0x54,2,new Writer().u16(bytes.length).bytes(bytes),expected);result.r.u16();if(extended){result.r.u32();result.r.u32();}else{result.r.u16();result.r.u16();}assert.equal(result.r.u8(),0);assert.equal(result.r.u16(),expected?0:bytes.length);result.r.end();return result;
+}
+test('Outlook FastTransfer uploads stage split atoms, recipients and exact attachment bytes until durable save and survive restart',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await c.rop(0x86,2,new Writer().u16(16).u16(0).u16(0));const bytes=ftUploadBytes();
+    for(let offset=0;offset<bytes.length;offset+=7)await uploadPut(c,bytes.subarray(offset,offset+7),0,offset%2===0);
+    assert.equal(c.f.scope.list('messages').length,0);await c.save();const item=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.subject,'Uploaded résumé');assert.equal(parsed.text.trim(),'Complete 🌍 body');assert.equal(parsed.to.value[0].address,'bob@example.test');assert.equal(parsed.to.value[0].name,'Zoë');assert.deepEqual(parsed.attachments[0].content,Buffer.from([0,255,128,13,10]));assert.equal(item.mapiProperties[0x3016].value,true);assert.deepEqual(item.mapiAttachmentNumbers,[0]);
+    await c.f.store.checkpoint();await c.f.restart();assert.equal(c.f.scope.get('messages',item.id).subject,item.subject);assert.deepEqual((await c.f.mail.parse(await c.f.store.getBlob(item.blob))).attachments[0].content,parsed.attachments[0].content);
+});
+test('Outlook incomplete, malformed and unsupported uploads cannot publish a saved message or bypass context permissions',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));const bytes=ftUploadBytes();await uploadPut(c,bytes.subarray(0,9));await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);assert.equal(c.f.scope.list('messages').length,0);
+    await c.rop(1,2);await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0),0x80040109);
+    await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(3).u8(0),0x80040102);await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
+    await uploadPut(c,new Writer().u32(0x400e0003).finish(),0x80070057);await uploadPut(c,Buffer.alloc(0),0x80070057);
+    const unsupported=new Writer().u32(0x10090102).u32(3).bytes(Buffer.from('RTF')).finish();await uploadPut(c,unsupported,0x80040102);assert.equal(c.f.scope.list('messages').length,0);
+    const message=await c.f.deliver('Read only');await c.rop(3,0,openMessageFields(c,message));await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0),0x80040102);
+});
+test('Outlook upload output continuation and replay do not duplicate staged content and foreign named IDs map by definition',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(2).u8(0));
+    const name='Foreign transfer value',bytes=new Writer().u32(0x8123001f).bytes(Buffer.from('12345678123456781234567812345678','hex')).u8(1).string(name,true).u32(10).bytes(Buffer.from('Zoë!\0','utf16le')).finish();
+    const wire=new Writer().u8(0x54).u8(0).u8(2).u16(bytes.length).bytes(bytes).finish();const small=ropResponse((await c.call('Execute',executeBody(wire,c.handles,10+c.handles.length*4+14))).body).operations;assert.equal(small.u8(),0xff);
+    const put=await uploadPut(c,bytes);const replay=await c.handler({...put.response.request,body:Readable.from([put.wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),put.response.raw);
+    await c.save();const named=c.f.scope.list('mapiNamedProperties').find(p=>p.name===name),item=c.f.scope.list('messages')[0];assert.notEqual(named.propertyId,0x8123);assert.equal(item.mapiProperties[named.propertyId].value,'Zoë!');
+});

@@ -19,6 +19,8 @@ const associated = require('./mapi-associated');
 const categories=require('./mapi-categories');
 const bookmarks=require('./mapi-bookmarks');
 const messageAddresses=require('./mapi-message-addresses');
+const messageProperties=require('./mapi-message-properties');
+const transferUpload=require('./mapi-fast-transfer-upload');
 const fastTransfer=require('./mapi-fast-transfer');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
@@ -82,6 +84,9 @@ function decode(bytes) {
                 op.version=Array.from({length:3},()=>r.u16());break;
             case 0x53:
                 op.output=r.u8();op.sourceOperation=r.u8();op.flags=r.u8();break;
+            case 0x54:
+            case 0x9d:
+                op.transferData=Buffer.from(r.take(r.u16()));break;
             case 0x43: op.objectId=r.u64();break;
             case 0x44: op.longTermId=Buffer.from(r.take(24));break;
             case 0x7f:
@@ -323,6 +328,9 @@ async function property(mail, box, object, tag, cache = {}) {
         if (value !== undefined) return value;
     }
     if(object.type==='message') {
+        const metadata=messageProperties.read(scope,object,tag);
+        if(metadata===messageProperties.ABSENT)return undefined;
+        if(metadata!==undefined)return metadata;
         const value=await messageAddresses.property(mail,box,object,tag,cache);
         if(value!==undefined)return value;
     }
@@ -538,7 +546,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     // The client resumes an unexecuted tail through MS-OXCROPS RopBufferTooSmall.
     const reservation=op=>op.id===0x0a ? 8+op.properties.length*10
         : [0x0b,0x7a].includes(op.id) ? 8+op.tags.length*10
-        : op.id===0x0c ? 15 : op.id===0x32 || op.id===0x30 ? 6
+        : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
         : op.id===0x11 || op.id===0x1d ? 7 : op.id===0x1c ? 17
         : op.id===0x7f ? 28 : op.id===0x56 && op.flags===2 && op.names.length ? 8+op.names.length*2 : 0;
     let objects = state.clone(session.objects);
@@ -658,8 +666,13 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x4e:
                         body.bytes(fastTransfer.read(object,op.bufferSize,available-15));break;
                     case 0x86:
-                        if(object.type!=='ftdownload')fail();
+                        if(!['ftdownload','ftupload'].includes(object.type))fail();
                         object.peerVersion=op.version;break;
+                    case 0x53:
+                        put(op,await transferUpload.configure(mail,auth,object,op,objects,handles[op.input]));break;
+                    case 0x54:
+                    case 0x9d:
+                        body.bytes(await transferUpload.put(mail,auth,object,objects,op.transferData,op.id===0x9d));break;
                     case 0x43: {
                         if (object.type!=='logon') fail();
                         const bytes=new Writer().u64(op.objectId).finish(),replicaId=bytes.readUInt16LE();
@@ -877,6 +890,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 if (!attachment.set(object, p)) problems.push({ index, tag: p.tag });
                                 continue;
                             }
+                            if(id===0x0e07 && type===3 && !scope.get('messages',object.id) && !(p.value&0x80) && (p.value&8)) {
+                                object.values.set(id,p.value&9);object.dirty=true;continue;
+                            }
                             if (
                                 ([0x0037,0x003d,0x0e1d,0x1000].includes(id) && [30, 31].includes(type)) ||
                                 (id===0x001a && [30,31].includes(type) && p.value==='IPM.Note') ||
@@ -888,7 +904,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 for (const tag of object.streamValues?.keys() || [])
                                     if (tag >>> 16 === id) object.streamValues.delete(tag);
                                 object.dirty = true;
-                            } else problems.push({ index, tag: p.tag });
+                            } else if(!messageProperties.set(scope,object,p))problems.push({ index, tag: p.tag });
                         }
                         op.propertyProblems = problems.length;
                         body.u16(problems.length);
@@ -897,6 +913,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     }
                     case 0x0b:
                     case 0x7a: {
+                        if(object.type==='message'&&!object.associated) {
+                            await composition.prepare(mail,auth,object);
+                            const problems=messageProperties.remove(object,op.tags);op.propertyProblems=problems.length;
+                            body.u16(problems.length);for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);break;
+                        }
                         const valid=(current,candidate)=>candidate.type==='logon' ? candidate.id===box.id : candidate.type==='folder'&&folders(current).some(f=>f.id===candidate.id);
                         const present=async tag=>{
                             const cache={};
@@ -920,6 +941,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x0c: {
                         const mode=op.flags&7;
                         if (object.type !== 'message' || (mode&3)===3) fail();
+                        await transferUpload.apply(mail,auth,object);
                         if(object.associated)await associated.save(scope,object,(current,id)=>folders(current).some(f=>f.id===id),!!(mode&4));
                         else await composition.save(mail, auth, object,!!(mode&4));
                         if (!(mode&4) && (mode&3)===1) object.writable = false;
@@ -1169,6 +1191,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if ((mode&3)===3) fail();
                         const parent = await attachment.writable(mail, auth, object, objects);
                         if (handles[op.response] !== object.parent) fail(NOT_FOUND);
+                        await transferUpload.apply(mail,auth,object);
                         parent.attachments.set(object.number, {
                             number: object.number,
                             identity: object.identity,
@@ -1270,6 +1293,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
             if (op.id===0x1d) failed.u8(0);
             if(op.id===0x4e)failed.u16(0).u16(0).u16(0).u8(0).u16(0);
+            if([0x54,0x9d].includes(op.id)) {failed.u16(0);if(op.id===0x9d)failed.u32(0).u32(0);else failed.u16(0).u16(0);failed.u8(0).u16(0);}
             const bytes=failed.finish();
             if(bytes.length>available){retry(op,bytes.length+(opIndex+1<ops.length ? 3 : 0));break;}
             out.push(bytes);used+=bytes.length;

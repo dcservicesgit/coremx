@@ -380,7 +380,7 @@ class MailService {
         if (!recipients.length || recipients.length > 100) throw new Error('Invalid recipient count');
         return { sender: mailbox.email, recipients };
     }
-    async submit(auth, bytes, clientId, saveInSent = true, extraChanges = () => []) {
+    async submit(auth, bytes, clientId, saveInSent = true, extraChanges = () => [], retained = {}) {
         if (this.store.failed) throw new Error('Mail storage unavailable');
         if (!clientId || clientId.length > 128) throw new Error('Client submission id required');
         const operation = `send:${auth.mailbox.id}:${auth.device.id}:${hash(clientId)}`;
@@ -412,6 +412,7 @@ class MailService {
                     collection: 'outbox',
                     id: outboxId,
                     value: {
+                        ...require('./mapi-message-properties').retained(retained),
                         mailbox: auth.mailbox.id,
                         sender: auth.mailbox.email,
                         recipients,
@@ -439,7 +440,7 @@ class MailService {
                 {
                     collection: 'outbox',
                     id: entry.id,
-                    value: { ...entry, blob: null, status: 'queued', queuedAt: new Date().toISOString() }
+                    value: { ...entry, mapiProperties: undefined, blob: null, status: 'queued', queuedAt: new Date().toISOString() }
                 }
             ];
             if (entry.saveInSent) {
@@ -449,6 +450,7 @@ class MailService {
                     collection: 'messages',
                     id: entry.id,
                     value: {
+                        ...require('./mapi-message-properties').retained(entry),
                         mailbox: box.id,
                         folder: sent.id,
                         blob: entry.blob,
@@ -471,7 +473,7 @@ class MailService {
                         ),
                         attachmentIds: entry.draftId
                             ? store.get('messages', entry.draftId)?.attachmentIds
-                            : undefined,
+                            : entry.attachmentIds,
                         conversation: hash(
                             String(
                                 Array.isArray(parsed.references)
