@@ -7,10 +7,23 @@ const PROVIDER = Buffer.from('dca740c8c042101ab4b908002b2fe182', 'hex');
 const NOT_FOUND = 0x8004010f;
 const mid = entry => crypto.createHash('sha256').update(entry.id).digest().readUInt32LE() & 0x7fffffff;
 const DEFAULT_TAGS = [0x3001001f, 0x3002001f, 0x3003001f, 0x39fe001f, 0x0fff0102, 0x0ffe0003, 0x39000003];
+const GAL=Object.freeze({id:'coremx-global-address-list',container:true,name:'Global Address List'});
+const HIERARCHY_VERSION=1;
 
 function property(entry, tag, context = {}) {
     if (!entry) return null;
     const id = tag >>> 16, requested = tag & 0xffff;
+    if(entry.container) {
+        if([0x3001,0x3002,0x3003].includes(id)&&[0,30,31].includes(requested))
+            return {type:requested||31,value:{0x3001:entry.name,0x3002:'EX',0x3003:'/'}[id]};
+        const numbers={0x3600:9,0x3005:0,0xfffd:0,0x3000:0,0x0ffe:4,0x3900:0x100};
+        if(Object.hasOwn(numbers,id)&&[0,3].includes(requested))return {type:3,value:numbers[id]};
+        if(id===0xfffb&&[0,11].includes(requested))return {type:11,value:false};
+        if(id===0x0fff&&[0,258].includes(requested))return {type:258,value:context.ephemeral
+            ? new Writer().u32(0x87).bytes(guid(context.serverId)).u32(1).u32(0x100).u32(0).finish()
+            : new Writer().u32(0).bytes(PROVIDER).u32(1).u32(0x100).string('/').finish()};
+        return null;
+    }
     const strings = {
         0x3001: entry.name, 0x3002: 'EX', 0x3003: dn(entry), 0x39fe: entry.email,
         0x3a00: entry.email.split('@')[0], 0x3a06: entry.firstName || '',
@@ -45,6 +58,7 @@ function property(entry, tag, context = {}) {
 function encode(type, value) {
     const w = new Writer();
     if (type === 3 || type === 10) return w.u32(value).finish();
+    if (type===11)return w.u8(value ? 1 : 0).finish();
     if (type === 30 || type === 31) {
         if (typeof value !== 'string' || value.length > 8192) return null;
         return w.u8(255).string(value, type === 31).finish();
@@ -92,4 +106,4 @@ function row(entry, tags, context) {
     return w.finish();
 }
 
-module.exports = { mid, property, encode, tagged, row, DEFAULT_TAGS };
+module.exports = { mid, property, encode, tagged, row, DEFAULT_TAGS,GAL,HIERARCHY_VERSION };

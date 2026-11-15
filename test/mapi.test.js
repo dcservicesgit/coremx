@@ -1794,3 +1794,53 @@ test('Outlook multivalue expansion rejects excessive fan-out instead of dropping
     await assert.rejects(table.expand(items,0x80013003,async()=>values),error=>error.mapiCode===0x80040117);
     assert.equal(items.some(item=>item.mvInstance),false);
 });
+
+function specialTableRequest(flags=4,version=0,stat) {
+    const w=new Writer().u32(flags).u8(stat ? 255 : 0);if(stat)for(const n of stat)w.u32(n);
+    w.u8(version===null ? 0 : 255);if(version!==null)w.u32(version);return w.u32(0).finish();
+}
+function specialTableResponse(bytes) {
+    const r=new Reader(bytes);assert.equal(r.u32(),0);const error=r.u32(),codepage=r.u32(),version=r.u8() ? r.u32() : null,rows=[];
+    if(r.u8()) {
+        const count=r.u32();
+        for(let i=0;i<count;i++) {
+            assert.equal(r.u32(),6);assert.equal(r.u32(),0x0fff0102);assert.equal(r.u8(),255);const entryId=Buffer.from(r.take(r.u32()));
+            assert.equal(r.u32(),0x36000003);const flags=r.u32();assert.equal(r.u32(),0x30050003);const depth=r.u32();assert.equal(r.u32(),0xfffd0003);const id=r.u32();
+            assert.equal(r.u32(),codepage===1200 ? 0x3001001f : 0x3001001e);assert.equal(r.u8(),255);const name=r.string(codepage===1200);
+            assert.equal(r.u32(),0xfffb000b);const master=r.u8();rows.push({entryId,flags,depth,id,name,master});
+        }
+    }
+    assert.equal(r.u32(),0);r.end();return {error,codepage,version,rows};
+}
+
+test('Outlook NSPI GetSpecialTable returns the real read-only GAL hierarchy with permanent container IDs and exact replay', async t => {
+    const c=await client(t);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const wire=specialTableRequest(0x80000004),response=await c.call('GetSpecialTable',wire,{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');
+    const table=specialTableResponse(response.body);assert.equal(table.error,0);assert.equal(table.codepage,1200);assert.equal(table.version,1);assert.equal(table.rows.length,1);
+    const row=table.rows[0];assert.equal(row.name,'Global Address List');assert.equal(row.flags,9);assert.equal(row.depth,0);assert.equal(row.id,0);assert.equal(row.master,0);
+    const id=new Reader(row.entryId);assert.equal(id.u32(),0);assert.equal(id.take(16).toString('hex'),'dca740c8c042101ab4b908002b2fe182');assert.equal(id.u32(),1);assert.equal(id.u32(),0x100);assert.equal(id.string(),'/');id.end();
+    const replay=await c.handler({...response.request,body:Readable.from([wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),response.raw);
+    const unchanged=specialTableResponse((await c.call('GetSpecialTable',specialTableRequest(4,1),{target:'/mapi/nspi/'})).body);assert.equal(unchanged.version,1);assert.equal(unchanged.rows.length,0);
+    await c.f.restart();const next=await client(t,c.f);await next.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const again=specialTableResponse((await next.call('GetSpecialTable',specialTableRequest(),{target:'/mapi/nspi/'})).body);assert.deepEqual(again.rows,table.rows);assert.equal(again.version,table.version);
+});
+
+test('Outlook NSPI hierarchy respects ANSI/Unicode flags, empty template locales and explicit codepage errors', async t => {
+    const c=await client(t);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const ansi=specialTableResponse((await c.call('GetSpecialTable',specialTableRequest(0,null),{target:'/mapi/nspi/'})).body);assert.equal(ansi.codepage,1252);assert.equal(ansi.rows[0].name,'Global Address List');
+    const stat=[0,0,0,0,0,0,1200,1041,1041],templates=specialTableResponse((await c.call('GetSpecialTable',specialTableRequest(6,0,stat),{target:'/mapi/nspi/'})).body);assert.equal(templates.error,0);assert.equal(templates.version,null);assert.equal(templates.rows.length,0);assert.equal(templates.codepage,1252);
+    const bad=specialTableResponse((await c.call('GetSpecialTable',specialTableRequest(0,0,stat),{target:'/mapi/nspi/'})).body);assert.equal(bad.error,0x8004011e);assert.equal(bad.rows.length,0);
+    const malformed=await c.call('GetSpecialTable',new Writer().u32(4).u8(1).u32(0).finish(),{target:'/mapi/nspi/'});assert.equal(malformed.headers['x-responsecode'],'12');
+    const valid=await c.call('GetSpecialTable',specialTableRequest(),{target:'/mapi/nspi/'});assert.equal(valid.headers['x-responsecode'],'0');assert.equal(specialTableResponse(valid.body).rows.length,1);
+});
+
+test('Outlook can read the GAL container properties without receiving a user entry or granting directory writes', async t => {
+    const c=await client(t);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const stat=[0,0,0,0,0,0,1252,1033,1033],request=new Writer().u32(0).u8(255);for(const n of stat)request.u32(n);
+    const tags=[0xfffd0003,0x0ffe0003,0x39000003,0xfffb000b];request.u8(255).u32(tags.length);for(const tag of tags)request.u32(tag);request.u32(0);
+    const result=await c.call('GetProps',request.finish(),{target:'/mapi/nspi/'}),r=new Reader(result.body);assert.equal(r.u32(),0);assert.equal(r.u32(),0);assert.equal(r.u32(),1252);assert.equal(r.u8(),255);assert.equal(r.u32(),4);
+    assert.equal(r.u32(),tags[0]);assert.equal(r.u32(),0);assert.equal(r.u32(),tags[1]);assert.equal(r.u32(),4);assert.equal(r.u32(),tags[2]);assert.equal(r.u32(),0x100);assert.equal(r.u32(),tags[3]);assert.equal(r.u8(),0);assert.equal(r.u32(),0);r.end();
+    const ephemeral=new Writer().u32(2).u8(255);for(const n of stat)ephemeral.u32(n);ephemeral.u8(255).u32(1).u32(0x0fff0102).u32(0);
+    const typed=new Reader((await c.call('GetProps',ephemeral.finish(),{target:'/mapi/nspi/'})).body);typed.u32();assert.equal(typed.u32(),0);typed.u32();typed.u8();assert.equal(typed.u32(),1);assert.equal(typed.u32(),0x0fff0102);assert.equal(typed.u8(),255);
+    const entry=new Reader(typed.take(typed.u32()));assert.equal(entry.u32(),0x87);entry.take(16);assert.equal(entry.u32(),1);assert.equal(entry.u32(),0x100);assert.equal(entry.u32(),0);entry.end();assert.equal(typed.u32(),0);typed.end();
+});

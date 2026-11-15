@@ -291,6 +291,8 @@ class Mapi {
                 body = await this.directoryIds(r);
             } else if (type === 'GetProps' && endpoint === 'directory') {
                 body = await this.directoryProperties(r, session);
+            } else if(type==='GetSpecialTable'&&endpoint==='directory') {
+                body=this.directorySpecialTable(r);
             } else if (type === 'QueryRows' && endpoint === 'directory') {
                 body = await this.directoryRows(r, session);
             } else {
@@ -322,10 +324,26 @@ class Mapi {
             return error(0x8004011e);
         const all = await this.mail.search.directory();
         if (new Set(all.map(mid)).size !== all.length) throw new Error('Directory identifier collision');
-        const entry = all.find(entry => mid(entry) === stat[2]);
+        const entry = stat[2]===0 ? directory.GAL : all.find(entry => mid(entry) === stat[2]);
         const result = directory.tagged(entry, tags, { ephemeral: !!(flags & 2), serverId: session.mailbox });
         if (result.bytes.length > 128 * 1024) return error(0x80040403);
         return new Writer().u32(0).u32(result.missing ? 0x00040380 : 0).u32(stat[6]).u8(255).bytes(result.bytes).u32(0).finish();
+    }
+    directorySpecialTable(r) {
+        const flags=r.u32(),stat=state(r),version=r.u8() ? r.u32() : null;
+        auxiliary(r);
+        const templates=!!(flags&2),unicode=!templates&&!!(flags&4),codepage=unicode ? 1200 : templates ? 1252 : stat[6];
+        const w=new Writer().u32(0);
+        if(!templates&&!unicode&&codepage!==1252)
+            return w.u32(0x8004011e).u32(codepage).u8(0).u8(0).u32(0).finish();
+        w.u32(0).u32(codepage).u8(templates ? 0 : 255);
+        if(!templates)w.u32(directory.HIERARCHY_VERSION);
+        const rows=templates||version===directory.HIERARCHY_VERSION ? [] : [directory.GAL];
+        w.u8(255).u32(rows.length);
+        const tags=[0x0fff0102,0x36000003,0x30050003,0xfffd0003,unicode ? 0x3001001f : 0x3001001e,0xfffb000b];
+        for(const entry of rows)w.bytes(directory.tagged(entry,tags).bytes);
+        this.diagnostic('directory-special-table',{flags,codepage,version,templates,rowCount:rows.length});
+        return w.u32(0).finish();
     }
     async directoryIds(r) {
         r.u32(); // Reserved: MS-OXCMAPIHTTP 2.2.5.4.1 requires the server to ignore it.
