@@ -2052,3 +2052,14 @@ test('Unsupported recipient diagnostics report only numeric flags/types and fixe
     const compose=require('../server/coremx/mapi-compose'),row=new Writer().u16(0x008b).string('synthetic@example.test').u16(0).u8(0).finish(),input=new Reader(new Writer().u16(1).u32(0).u8(1).u16(row.length).bytes(row).finish());
     assert.throws(()=>compose.recipients(input,[]),error=>error.mapiRecipientPhase==='flags'&&error.mapiRecipientFlags===0x008b&&error.mapiRecipientType===1&&!JSON.stringify(error).includes('synthetic'));
 });
+
+test('Outlook NoType recipient rows accept ASCII and Unicode SMTP labels and resolve EX labels without treating DNs as SMTP',async t=>{
+    const c=await mailboxSession(t);await c.draft();
+    for(const encoding of [false,true])for(const kind of ['SMTP','EX']) {
+        const recipient=new Writer().u16(0x8238).string(kind,encoding).string(kind==='SMTP'?'bob@example.test':dn(c.f.box),true).string('Recipient Name',true).string('Recipient Name',true).u16(0).u8(0).finish();
+        const fields=new Writer().u16(0).u16(1).u32(0).u8(1).u16(recipient.length).bytes(recipient);await c.rop(0x0e,1,fields);
+        const read=readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true);assert.equal(read[0].email,kind==='SMTP'?'bob@example.test':c.f.box.email);assert.equal(read[0].name,'Recipient Name');
+    }
+    const bad=new Writer().u16(0x8208).string('FAX').string('not-an-email',true).u16(0).u8(0).finish(),input=new Reader(new Writer().u16(1).u32(0).u8(1).u16(bad.length).bytes(bad).finish());
+    assert.throws(()=>require('../server/coremx/mapi-compose').recipients(input,[]),error=>error.mapiRecipientPhase==='address-kind');
+});

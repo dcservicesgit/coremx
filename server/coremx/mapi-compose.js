@@ -76,14 +76,25 @@ function recipients(r, columns) {
             addressType = flags & 7;
         const reject=phase=>unsupported(undefined,{mapiRecipientPhase:phase,mapiRecipientType:type,mapiRecipientFlags:flags});
         if (![0, 1, 3].includes(addressType) || flags & 0x7880) reject('flags');
-        let email, legacyDN,name;
+        let email, legacyDN,name,customKind;
         if (addressType === 1) {
             if (row.u8()) reject('prefix');
             row.u8();
             legacyDN = row.string();
         }
-        if (!addressType && flags & 0x8000 && row.string().toUpperCase() !== 'SMTP') reject('address-kind');
+        if (!addressType && flags & 0x8000) {
+            // Outlook can encode this protocol label in UTF-16 alongside the
+            // Unicode recipient fields. Accept only complete SMTP/EX labels;
+            // retain the documented ASCII representation as well.
+            for(const kind of ['SMTP','EX'])for(const encoding of ['latin1','utf16le']) {
+                const length=(kind.length+1)*(encoding==='utf16le'?2:1),bytes=row.bytes.subarray(row.offset,row.offset+length);
+                if(bytes.length===length&&bytes.toString(encoding).toUpperCase()===kind+'\0')customKind={kind,length};
+            }
+            if(!customKind)reject('address-kind');
+            row.take(customKind.length);
+        }
         if (flags & 8) email = row.string(unicode);
+        if(customKind?.kind==='EX'){legacyDN=email;email=undefined;}
         if (flags & 0x10) name=row.string(unicode);
         if (flags & 0x400) row.string(unicode);
         if (flags & 0x20) row.string(unicode);
