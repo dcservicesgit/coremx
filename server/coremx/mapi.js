@@ -296,6 +296,8 @@ class Mapi {
                 body=this.directorySpecialTable(r);
             } else if(type==='GetMatches'&&endpoint==='directory') {
                 body=await this.directoryMatches(r,session);
+            } else if(type==='ResolveNames'&&endpoint==='directory') {
+                body=await this.directoryResolve(r,session);
             } else if (type === 'QueryRows' && endpoint === 'directory') {
                 body = await this.directoryRows(r, session);
             } else {
@@ -406,6 +408,34 @@ class Mapi {
         const result=response(0,items);
         if(result.length>128*1024){stat[1]=0;return response(0x80040403);}
         return result;
+    }
+    async directoryResolve(r,session) {
+        r.u32();const stat=state(r),count=r.u8()?r.u32():null;
+        if(count>100)throw new Error('Directory column limit');
+        const columns=count===null?directory.DEFAULT_TAGS:Array.from({length:count},()=>r.u32());
+        const nameCount=r.u8()?r.u32():0;if(nameCount>1000)throw new Error('Directory name limit');
+        const values=Array.from({length:nameCount},()=>r.string(true,2048));auxiliary(r);
+        this.diagnostic('directory-resolve',{codepage:stat[6],nameCount,columnCount:columns.length});
+        const error=code=>new Writer().u32(0).u32(code).u32(stat[6]).u8(0).u8(0).u32(0).finish();
+        if(stat[1]!==0)return error(0x80040405);if(stat[6]!==1252)return error(0x8004011e);
+        const all=await this.mail.search.directory();
+        if(new Set(all.map(mid)).size!==all.length)throw new Error('Directory identifier collision');
+        const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase('en-US').trim();
+        const results=[],rows=[];let size=32+4*nameCount+4*columns.length;
+        for(const value of values) {
+            const name=normalize(value),address=name.replace(/^smtp:/,'');
+            let matches=name?all.filter(entry=>normalize(entry.email)===address||normalize(rops.dn(entry))===name):[];
+            if(!matches.length&&name)matches=all.filter(entry=>[entry.name,entry.firstName,entry.lastName,entry.email.split('@')[0]]
+                .some(field=>normalize(field).startsWith(name)));
+            results.push(matches.length===1?2:matches.length?1:0);
+            if(matches.length===1) {
+                const row=directory.row(matches[0],columns,{ephemeral:true,serverId:session.mailbox});size+=row.length;
+                if(size>128*1024)return error(0x80040403);rows.push(row);
+            }
+        }
+        const w=new Writer().u32(0).u32(0).u32(stat[6]).u8(255).u32(results.length);for(const result of results)w.u32(result);
+        w.u8(255).u32(columns.length);for(const tag of columns)w.u32(tag);w.u32(rows.length);for(const row of rows)w.bytes(row);
+        return w.u32(0).finish();
     }
     async directoryRows(r, session) {
         const flags = r.u32();

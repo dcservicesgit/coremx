@@ -123,4 +123,8 @@ function read(context,requested,budget) {
     if(done){context.parts=[];context.part=0;context.offset=0;}
     return new Writer().u16(done?3:used?1:2).u16(0).u16(0).u8(0).u16(used).bytes(Buffer.concat(chunks)).finish();
 }
-module.exports={source,read};
+function tags(scope,object) {
+    return object.type==='attachment'?ATTACHMENT_TAGS:[...MESSAGE_TAGS,...(object.associated
+        ?[...(object.propertyTypes||[])].map(([id,type])=>id*65536+type):messageProperties.tags(scope,object)),...(object.streamValues?.keys()||[])];
+}
+module.exports={source,read,tags};

@@ -21,6 +21,7 @@ const bookmarks=require('./mapi-bookmarks');
 const messageAddresses=require('./mapi-message-addresses');
 const messageProperties=require('./mapi-message-properties');
 const transferUpload=require('./mapi-fast-transfer-upload');
+const propertyCopy=require('./mapi-copy-properties');
 const fastTransfer=require('./mapi-fast-transfer');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
@@ -87,6 +88,9 @@ function decode(bytes) {
             case 0x54:
             case 0x9d:
                 op.transferData=Buffer.from(r.take(r.u16()));break;
+            case 0x39:
+            case 0x67:
+                op.destination=r.u8();op.asynchronous=r.u8();op.subobjects=op.id===0x39?r.u8():1;op.flags=r.u8();op.tags=tags(r,4096);break;
             case 0x43: op.objectId=r.u64();break;
             case 0x44: op.longTermId=Buffer.from(r.take(24));break;
             case 0x7f:
@@ -546,7 +550,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     // The client resumes an unexecuted tail through MS-OXCROPS RopBufferTooSmall.
     const reservation=op=>op.id===0x0a ? 8+op.properties.length*10
         : [0x0b,0x7a].includes(op.id) ? 8+op.tags.length*10
-        : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
+        : [0x39,0x67].includes(op.id) ? 10 : op.id===0x0c ? 15 : op.id===0x54 ? 15 : op.id===0x9d ? 19 : op.id===0x53 ? 6 : op.id===0x32 || op.id===0x30 ? 6
         : op.id===0x11 || op.id===0x1d ? 7 : op.id===0x1c ? 17
         : op.id===0x7f ? 28 : op.id===0x56 && op.flags===2 && op.names.length ? 8+op.names.length*2 : 0;
     let objects = state.clone(session.objects);
@@ -661,6 +665,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x39:
+                    case 0x67:
+                        await propertyCopy.copy(mail,auth,object,objects.get(handles[op.destination]),op,objects,handles[op.destination],(target,tag,cache)=>property(mail,box,target,tag,cache));
+                        op.propertyProblems=0;body.u16(0);break;
                     case 0x4d:
                     case 0x69:
                         put(op,await fastTransfer.source(mail,auth,object,op,(target,tag,cache)=>property(mail,box,target,tag,cache)));break;
@@ -1289,9 +1297,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             objects = before;
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
+            if([0x54,0x9d].includes(op.id)&&op.transferData.length)transferUpload.failed(objects.get(handles[op.input]),objects);
             if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;
             trace(error.mapiCode || 0x80004005);
             const failed=new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
+            if([0x39,0x67].includes(op.id)&&error.mapiCode===0x503)failed.u32(op.destination);
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
             if (op.id===0x1d) failed.u8(0);
             if(op.id===0x4e)failed.u16(0).u16(0).u16(0).u8(0).u16(0);

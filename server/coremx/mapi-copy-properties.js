@@ -1,0 +1,27 @@
+'use strict';
+const download=require('./mapi-fast-transfer'),upload=require('./mapi-fast-transfer-upload');
+const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI property copy unavailable'),{mapiCode:code});};
+async function copy(mail,auth,source,destination,op,objects,parent,property) {
+    if(!destination||destination.logon!==source.logon)fail(0x503);
+    if(source.type!==destination.type||!['message','attachment'].includes(source.type)||!!source.associated!==!!destination.associated)fail();
+    if(source===destination||(source.id&&source.id===destination.id)||(source.type==='attachment'&&source.parent===destination.parent&&source.number===destination.number))fail(0x80040604);
+    if(op.flags&~2)fail(); // Moving properties needs source deletion/save semantics.
+    const scope=mail.store.forMailbox(auth.mailbox.id),tags=download.tags(scope,source);
+    const excluded=new Set(op.tags.map(tag=>tag>>>16));
+    const include=op.id===0x67;
+    let selected=include?op.tags:[...tags,...op.subobjects?[0x0e12000d,0x0e13000d]:[]].filter(tag=>!excluded.has(tag>>>16));
+    if(op.flags&2) {
+        const result=[];
+        for(const tag of selected) {
+            if([0x0e12,0x0e13].includes(tag>>>16))continue;
+            if(await property(destination,tag,{})===undefined)result.push(tag);
+        }
+        selected=result;
+    }
+    const snapshot=await download.source(mail,auth,source,{id:0x69,tags:selected,level:op.id===0x39&&!op.subobjects?1:0,flags:0,sendOptions:8},property);
+    const context={...await upload.configure(mail,auth,destination,{sourceOperation:2,flags:0},objects,parent),logon:source.logon};
+    const bytes=Buffer.concat(snapshot.parts.map(part=>part.bytes));
+    for(let offset=0;offset<bytes.length;offset+=32768)await upload.put(mail,auth,context,objects,bytes.subarray(offset,offset+32768));
+    await upload.apply(mail,auth,destination);
+}
+module.exports={copy};

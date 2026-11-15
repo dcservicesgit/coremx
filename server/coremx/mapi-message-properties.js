@@ -24,7 +24,13 @@ function read(scope,object,tag) {
 }
 function set(scope,object,property) {
     const id=property.tag>>>16;
-    if(!id||id===0xffff||MAPPED.has(id)||PROTECTED.has(id)||(id>=0x6600&&id<=0x67ff)||(id>=0x4000&&id<=0x403f)||
+    if(id===0x6740) {
+        const bytes=property.value,sent=scope.list('folders',folder=>folder.type===5)[0];
+        if((property.tag&0xffff)!==251||!Buffer.isBuffer(bytes)||bytes.length!==21||bytes[0]!==1||!sent||
+            bytes.readBigUInt64LE(1)!==require('./mapi-identifiers').fid(scope.get('mailboxes',scope.mailbox),sent.id)||
+            bytes.readBigUInt64LE(9)!==0n||bytes.readUInt32LE(17)!==0)return false;
+    }
+    if(!id||id===0xffff||MAPPED.has(id)||PROTECTED.has(id)||(id>=0x6600&&id<=0x67ff&&id!==0x6740)||(id>=0x4000&&id<=0x403f)||
         (id>=0x8000&&!named.names(scope,[id])[0]))return false;
     const encoded=codec.encode(property);if(!encoded)return false;
     const properties=serialize(object),trial={...properties,[id]:encoded};

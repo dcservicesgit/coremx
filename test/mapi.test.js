@@ -2192,6 +2192,7 @@ test('Outlook incomplete, malformed and unsupported uploads cannot publish a sav
     await c.rop(1,2);await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0),0x80040109);
     await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(3).u8(0),0x80040102);await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
     await uploadPut(c,new Writer().u32(0x400e0003).finish(),0x80070057);await uploadPut(c,Buffer.alloc(0),0x80070057);
+    await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
     const unsupported=new Writer().u32(0x10090102).u32(3).bytes(Buffer.from('RTF')).finish();await uploadPut(c,unsupported,0x80040102);assert.equal(c.f.scope.list('messages').length,0);
     const message=await c.f.deliver('Read only');await c.rop(3,0,openMessageFields(c,message));await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0),0x80040102);
 });
@@ -2210,4 +2211,42 @@ test('Outlook whole-message transfer derives recipient summaries and preserves f
     assert.equal(parsed.messageId,(await c.f.mail.parse(await c.f.store.getBlob(message.blob))).messageId);
     const summary=await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:copy.id},0x0e04001f);assert.equal(summary,'Zoë Recipient');await c.rop(0x32,1,new Writer().u8(0),0x80040102);assert.equal(c.f.scope.list('outbox').length,0);
     await c.f.restart();const persisted=c.f.scope.get('messages',copy.id);assert.equal(persisted.mapiProperties[0x0c1f].value,'sender@example.test');
+});
+
+test('Outlook cannot save a partially accepted upload after a later unsupported property fails',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
+    const subject=Buffer.from('Accepted first property\0','utf16le');await uploadPut(c,new Writer().u32(0x0037001f).u32(subject.length).bytes(subject).finish());
+    await uploadPut(c,new Writer().u32(0x10090102).u32(3).bytes(Buffer.from('RTF')).finish(),0x80040102);
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0),0x80040109);assert.equal(c.f.scope.list('messages').length,0);
+    await c.rop(1,2);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);await c.rop(1,1);await c.draft();await c.save();assert.equal(c.f.scope.list('messages').length,1);
+});
+
+test('Outlook server-side CopyTo preserves body, recipients, attachments and destination save boundaries',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{attachments:[{filename:'copy.bin',content:Buffer.from([1,0,255])}]});await c.rop(3,0,openMessageFields(c,message));
+    const drafts=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,drafts.id)).u8(0));
+    const copied=await c.rop(0x39,1,new Writer().u8(3).u8(1).u8(1).u8(0).u16(0));assert.equal(copied.r.u16(),0);assert.equal(c.f.scope.list('messages',m=>m.draft).length,0);await c.rop(12,0,new Writer().u8(3).u8(2));
+    const draft=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(draft.blob));assert.equal(parsed.subject,'Recipient proof');assert.equal(parsed.text.trim(),'Complete body');assert.equal(parsed.to.value[0].address,c.f.box.email);assert.deepEqual(parsed.attachments[0].content,Buffer.from([1,0,255]));assert.notEqual(draft.id,message.id);
+    const cycle=await c.rop(0x39,3,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0),0x80040604);cycle.r.end();const missing=await c.rop(0x39,1,new Writer().u8(15).u8(0).u8(1).u8(0).u16(0),0x503);assert.equal(missing.r.u32(),15);
+    await c.rop(0x39,3,new Writer().u8(1).u8(0).u8(1).u8(0).u16(0),0x80040102);
+});
+
+test('Outlook CopyProperties filters values and NoOverwrite respects destination values',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Source subject',new Date(),'Source body');await c.rop(3,0,openMessageFields(c,message));const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,3,setProperties([[0x0037001f,'Keep destination']]));
+    await c.rop(0x67,1,new Writer().u8(3).u8(0).u8(2).u16(2).u32(0x0037001f).u32(0x1000001f));await c.rop(12,0,new Writer().u8(3).u8(2));const draft=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(draft.blob));assert.equal(parsed.subject,'Keep destination');assert.equal(parsed.text.trim(),'Source body');assert.equal(parsed.to,undefined);
+});
+
+test('Outlook SentMailSvrEID accepts only the owned default Sent folder and survives save',async t=>{
+    const c=await mailboxSession(t);await c.draft();const sent=c.f.scope.list('folders',f=>f.type===5)[0],valid=new Writer().u8(1).u64(fid(c.f.box,sent.id)).u64(0).u32(0).finish();assert.equal((await c.rop(10,1,setProperties([[0x674000fb,valid]]))).r.u16(),0);
+    for(const bytes of [new Writer().u8(1).u64(9).u64(0).u32(0).finish(),new Writer().u8(1).u64(fid(c.f.box,sent.id)).u64(1).u32(0).finish()])assert.equal((await c.rop(10,1,setProperties([[0x674000fb,bytes]]))).r.u16(),1);
+    await c.save();const item=c.f.scope.list('messages')[0];assert.deepEqual(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:item.id},0x674000fb),valid);
+});
+
+test('Outlook ResolveNames returns ordered unresolved, ambiguous and resolved outcomes with real Unicode directory rows',async t=>{
+    const c=await client(t),bob=await c.f.mail.createMailbox({email:'bob@example.test',owner:'bob'}),bobby=await c.f.mail.createMailbox({email:'bobby@example.test',owner:'bobby'}),hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});
+    await c.f.store.transaction('resolve-names-profile',()=>[{collection:'mailboxes',id:bob.id,value:{...bob,displayName:'Bób Example'}},{collection:'mailboxes',id:hidden.id,value:{...hidden,hiddenFromAddressBook:true}}]);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const request=(names,container=0,codepage=1252)=>{const w=new Writer().u32(77).u8(1);for(const v of [0,container,0,0,0,0,codepage,1033,1033])w.u32(v);w.u8(1).u32(2).u32(0x3001001f).u32(0x39fe001f).u8(1).u32(names.length);for(const name of names)w.string(name,true);return w.u32(0).finish();};
+    const response=await c.call('ResolveNames',request(['','missing','bob','bob@example.test','Bób','SMTP:BOB@example.test',dn(bobby),'hidden@example.test']),{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const r=new Reader(response.body);assert.equal(r.u32(),0);assert.equal(r.u32(),0);assert.equal(r.u32(),1252);assert.equal(r.u8(),255);assert.equal(r.u32(),8);assert.deepEqual(Array.from({length:8},()=>r.u32()),[0,0,1,2,2,2,2,0]);assert.equal(r.u8(),255);assert.equal(r.u32(),2);assert.equal(r.u32(),0x3001001f);assert.equal(r.u32(),0x39fe001f);assert.equal(r.u32(),4);
+    const rows=[];for(let i=0;i<4;i++){assert.equal(r.u8(),1);const values=[];for(let j=0;j<2;j++){assert.equal(r.u8(),0);assert.equal(r.u8(),255);values.push(r.string(true));}rows.push(values);}assert.deepEqual(rows,[['Bób Example','bob@example.test'],['Bób Example','bob@example.test'],['Bób Example','bob@example.test'],['bobby@example.test','bobby@example.test']]);assert.equal(r.u32(),0);r.end();
+    const replay=await c.call('ResolveNames',request(['','missing','bob','bob@example.test','Bób','SMTP:BOB@example.test',dn(bobby),'hidden@example.test']),{...response.request,body:Readable.from([request(['','missing','bob','bob@example.test','Bób','SMTP:BOB@example.test',dn(bobby),'hidden@example.test'])])});assert.deepEqual(replay.raw,response.raw);
+    for(const [container,cp,code] of [[42,1252,0x80040405],[0,1200,0x8004011e]]){const fail=await c.call('ResolveNames',request(['bob'],container,cp),{target:'/mapi/nspi/'}),r=new Reader(fail.body);assert.equal(r.u32(),0);assert.equal(r.u32(),code);r.u32();assert.equal(r.u8(),0);assert.equal(r.u8(),0);assert.equal(r.u32(),0);r.end();}
 });

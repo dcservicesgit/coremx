@@ -68,7 +68,7 @@ async function configure(mail,auth,object,op,objects,parent) {
         await require('./mapi-attachments').writable(mail,auth,object,objects);
     } else if(!object.associated)await composition.prepare(mail,auth,object);
     else if(!object.writable)fail(0x80070005);
-    if(object.upload?.events.length||object.upload?.pending.length)fail(0x80040109);
+    if(object.upload?.failed||object.upload?.events.length||object.upload?.pending.length)fail(0x80040109);
     const id=crypto.randomUUID();object.upload={id,events:[],pending:Buffer.alloc(0),total:0,grammar:{kind:object.type,phase:0,child:null}};
     return {type:'ftupload',parent,uploadId:id};
 }
@@ -76,6 +76,7 @@ async function put(mail,auth,context,objects,bytes,extended=false) {
     if(context.type!=='ftupload'||!bytes.length)fail(0x80070057);
     const parent=objects.get(context.parent),previous=parent?.upload;
     if(!previous||previous.id!==context.uploadId||parent.logon!==context.logon)fail(0x8004010f);
+    if(previous.failed)fail(0x80040109);
     if(previous.total+bytes.length>LIMIT)fail(0x8007000e);
     const input=new Input(Buffer.concat([previous.pending,bytes])),events=[...previous.events];let state=previous.grammar,start=0;
     while(input.offset<input.bytes.length) {
@@ -93,6 +94,7 @@ async function put(mail,auth,context,objects,bytes,extended=false) {
 const IDENTITY=new Set([0x0fff,0x0ffb,0x0ff6,0x0ff9,0x0ffe,0x0ff4,0x0ff7,0x0e08,0x0e09,0x0e1b,0x3007,0x3008]);
 async function apply(mail,auth,object,continuing=false) {
     const upload=object.upload;if(!upload)return;
+    if(upload.failed)fail(0x80040109);
     if(upload.pending.length||upload.grammar.child)fail(0x80070057);
     const scope=mail.store.forMailbox(auth.mailbox.id),events=upload.events;
     const namedEvents=events.filter(e=>e.name),ids=await names.ids(scope,namedEvents.map(e=>e.name),true);
@@ -144,4 +146,9 @@ async function apply(mail,auth,object,continuing=false) {
         grammar:continuing?upload.grammar:{kind:object.type,phase:0,child:null}};
     if(events.length)object.dirty=true;
 }
-module.exports={configure,put,apply};
+function failed(context,objects) {
+    if(context?.type!=='ftupload')return;
+    const parent=objects.get(context.parent);
+    if(parent?.logon===context.logon&&parent.upload?.id===context.uploadId)parent.upload={...parent.upload,failed:true};
+}
+module.exports={configure,put,apply,failed};
