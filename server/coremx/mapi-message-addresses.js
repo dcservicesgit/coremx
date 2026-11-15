@@ -59,6 +59,10 @@ async function property(mail,box,object,tag,cache) {
     const id=tag>>>16,type=tag&0xffff,field=SENDER[id]||REPRESENTING[id];
     if(!field&&!DISPLAY[id])return undefined;
     if(!(['entry','key'].includes(field) ? type===258 : [30,31].includes(type)))return undefined;
+    if(DISPLAY[id]&&object.recipients) {
+        const recipientType={to:1,cc:2,bcc:3}[DISPLAY[id]];
+        return [...object.recipients.values()].filter(item=>item.type===recipientType).map(item=>item.name||item.email).join('; ');
+    }
     const mime=await parsed(mail,box,object,cache);
     if(DISPLAY[id])return list(mime[DISPLAY[id]]).map(item=>item.name).join('; ');
     const from=list(mime.from)[0],sender=list(mime.sender||mime.headers?.get('sender'))[0]||from,item=SENDER[id] ? sender : from;

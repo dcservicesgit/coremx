@@ -19,6 +19,7 @@ const associated = require('./mapi-associated');
 const categories=require('./mapi-categories');
 const bookmarks=require('./mapi-bookmarks');
 const messageAddresses=require('./mapi-message-addresses');
+const fastTransfer=require('./mapi-fast-transfer');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -72,6 +73,15 @@ function decode(bytes) {
         const op = { start:r.offset,id: r.u8(), logon: r.u8(), input: r.u8() };
         try {
         switch (op.id) {
+            case 0x4d:
+            case 0x69:
+                op.output=r.u8();op.level=r.u8();op.flags=op.id===0x4d?r.u32():r.u8();op.sendOptions=r.u8();op.tags=tags(r,4096);break;
+            case 0x4e:
+                op.bufferSize=r.u16();if(op.bufferSize===0xbabe)op.bufferSize=r.u16();break;
+            case 0x86:
+                op.version=Array.from({length:3},()=>r.u16());break;
+            case 0x53:
+                op.output=r.u8();op.sourceOperation=r.u8();op.flags=r.u8();break;
             case 0x43: op.objectId=r.u64();break;
             case 0x44: op.longTermId=Buffer.from(r.take(24));break;
             case 0x7f:
@@ -596,7 +606,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             expandedCategories:op.expanded ?? null,
             propertyTag: op.tag?.toString(16) ?? null,
             propertyProblems: op.propertyProblems ?? null,
-            nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null
+            nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null,
+            level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null
         });
         const response = new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input);
         const before = state.clone(objects),
@@ -641,6 +652,14 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x4d:
+                    case 0x69:
+                        put(op,await fastTransfer.source(mail,auth,object,op,(target,tag,cache)=>property(mail,box,target,tag,cache)));break;
+                    case 0x4e:
+                        body.bytes(fastTransfer.read(object,op.bufferSize,available-15));break;
+                    case 0x86:
+                        if(object.type!=='ftdownload')fail();
+                        object.peerVersion=op.version;break;
                     case 0x43: {
                         if (object.type!=='logon') fail();
                         const bytes=new Writer().u64(op.objectId).finish(),replicaId=bytes.readUInt16LE();
@@ -1250,6 +1269,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             const failed=new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
             if (op.id===0x1d) failed.u8(0);
+            if(op.id===0x4e)failed.u16(0).u16(0).u16(0).u8(0).u16(0);
             const bytes=failed.finish();
             if(bytes.length>available){retry(op,bytes.length+(opIndex+1<ops.length ? 3 : 0));break;}
             out.push(bytes);used+=bytes.length;

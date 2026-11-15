@@ -2019,6 +2019,7 @@ test('Outlook recipient display names survive staged modification, save, restart
     let c=await mailboxSession(t);await c.draft();
     const recipient=new Writer().u16(0x021b).string('bob@example.test',true).string('Bób Recipient',true).u16(0).u8(0).finish(),modify=new Writer().u16(0).u16(1).u32(7).u8(2).u16(recipient.length).bytes(recipient);
     await c.rop(0x0e,1,modify);const staged=readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true);assert.deepEqual(staged,[{id:7,type:2,email:'bob@example.test',name:'Bób Recipient'}]);assert.equal(c.f.scope.list('messages').length,0);
+    const display=(await c.rop(7,1,new Writer().u16(32768).u16(1).u16(1).u32(0x0e03001f))).r;assert.equal(display.u8(),1);assert.equal(display.u8(),0);assert.equal(display.string(true),'Bób Recipient');display.end();
     await c.save();const message=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(message.blob));assert.equal(parsed.cc.value[0].name,'Bób Recipient');
     await c.f.restart();c=await mailboxSession(t,c.f);await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));assert.equal(readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true)[0].name,'Bób Recipient');
     await c.rop(0x0d,1,new Writer().u32(0x12345678));assert.deepEqual(readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true),[]);assert.equal((await c.f.mail.parse(await c.f.store.getBlob(message.blob))).cc.value.length,1);
@@ -2072,4 +2073,72 @@ test('Sender one-off entry IDs decode with Microsoft MAPIDefS.h Unicode and no-r
     assert.equal(bytes.subarray(22,24).toString('hex'),'0180');
     const r=new Reader(bytes);r.take(20);assert.equal(r.u16(),0);const flags=r.u16(),unicode=!!(flags&0x8000);assert.equal(!!(flags&0x0001),true);assert.equal(flags&~0x8001,0);
     assert.equal(r.string(unicode),'Zoë Sender');assert.equal(r.string(unicode),'SMTP');assert.equal(r.string(unicode),'zoe@example.test');r.end();
+});
+
+function ftFields(id,tags=[],level=0,options=8,flags=0,output=2) {
+    const w=new Writer().u8(output).u8(level);if(id===0x4d)w.u32(flags);else w.u8(flags);w.u8(options).u16(tags.length);for(const tag of tags)w.u32(tag);return w;
+}
+function ftChunk(r) {
+    const status=r.u16();r.u16();r.u16();assert.equal(r.u8(),0);const bytes=Buffer.from(r.take(r.u16()));r.end();return {status,bytes};
+}
+async function ftAll(c,handle=2,requested=32768) {
+    const chunks=[];for(let i=0;i<10000;i++){const chunk=ftChunk((await c.rop(0x4e,handle,new Writer().u16(requested))).r);chunks.push(chunk.bytes);if(chunk.status===3)return Buffer.concat(chunks);assert.equal(chunk.status,1);assert.ok(chunk.bytes.length);}throw new Error('Unbounded transfer');
+}
+function ftEvents(bytes) {
+    // Independent consumer: DWORD binary/string/multivalue sizes, WORD bools,
+    // uncounted named-property names and standalone 32-bit marker tags.
+    const r=new Reader(bytes),events=[],markers=new Set([0x40030003,0x40040003,0x40000003,0x400e0003]);
+    const scalar=type=>{
+        if(type===2)return r.u16();if(type===3)return r.u32();if(type===11)return !!r.u16();if([20,64].includes(type))return r.u64();if(type===72)return Buffer.from(r.take(16));
+        if([30,31,251,258,0x84b0].includes(type)){const raw=Buffer.from(r.take(r.u32()));if([30,31,0x84b0].includes(type))return new Reader(raw).string(type!==30);return raw;}
+        throw new Error('Unexpected transfer property type '+type.toString(16));
+    };
+    while(r.offset<r.bytes.length){const tag=r.u32();if(markers.has(tag)){events.push({marker:tag});continue;}const type=tag&0xffff,id=tag>>>16;let name;if(id>=0x8000){const guid=r.take(16).toString('hex'),kind=r.u8();name={guid,kind,value:kind?r.string(true):r.u32()};}const value=type&0x1000?Array.from({length:r.u32()},()=>scalar(type&~0x1000)):scalar(type);events.push({tag,value,...name?{name}:{}});}r.end();return events;
+}
+
+test('Outlook FastTransfer CopyProperties matches independent protocol bytes, field widths and string representation flags',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Hello',new Date(),'World');await c.rop(3,0,openMessageFields(c,message));
+    for(const [options,type,encoding] of [[0,30,'latin1'],[1,31,'utf16le'],[8,31,'utf16le'],[3,0x84b0,'utf16le']]) {
+        await c.rop(0x69,1,ftFields(0x69,[0x00370000,0x1000001f,0x0e1b000b],1,options));await c.rop(0x86,2,new Writer().u16(15).u16(0).u16(0));
+        const bytes=await ftAll(c),expected=new Writer().u32(0x00370000+type).u32(Buffer.byteLength('Hello\0',encoding)).bytes(Buffer.from('Hello\0',encoding)).u32(0x10000000+type).u32(Buffer.byteLength('World\0',encoding)).bytes(Buffer.from('World\0',encoding)).u32(0x0e1b000b).u16(0).finish();assert.deepEqual(bytes,expected);
+        const done=ftChunk((await c.rop(0x4e,2,new Writer().u16(100))).r);assert.equal(done.status,3);assert.equal(done.bytes.length,0);
+    }
+});
+
+test('Outlook FastTransfer CopyTo exports real recipients and by-value attachments and honors root subobject filters',async t=>{
+    const c=await mailboxSession(t),content=Buffer.from('Exact attachment bytes\0\xff','latin1'),message=await deliverRecipientFixture(c,{to:{name:'Zoë',address:c.f.box.email},cc:'copy@example.test',bcc:'private@example.test',attachments:[{filename:'proof.bin',content,contentType:'application/octet-stream'}]});await c.rop(3,0,openMessageFields(c,message));
+    await c.rop(0x4d,1,ftFields(0x4d));const events=ftEvents(await ftAll(c));assert.equal(events.find(e=>e.tag===0x0037001f).value,'Recipient proof');assert.equal(events.find(e=>e.tag===0x1000001f).value,'Complete body');assert.equal(events.some(e=>e.tag===0x10130102),false);
+    const rows=[];let row;for(const e of events){if(e.marker===0x40030003){row={};rows.push(row);}else if(e.marker===0x40040003)row=null;else if(row&&e.tag)row[e.tag]=e.value;}
+    assert.equal(rows.length,3);assert.deepEqual(rows.map(row=>[row[0x30000003],row[0x0c150003],row[0x3003001f]]),[[0,1,c.f.box.email],[1,2,'copy@example.test'],[2,3,'private@example.test']]);assert.equal(rows[0][0x3001001f],'Zoë');assert.equal(rows[0][0x0fff0102].readUInt16LE(22),0x8001);assert.equal(rows[0][0x3a40000b],false);
+    assert.deepEqual(events.find(e=>e.tag===0x37010102).value,content);assert.equal(events.find(e=>e.tag===0x3707001f).value,'proof.bin');assert.equal(events.filter(e=>e.marker===0x40000003).length,1);
+    await c.rop(0x4d,1,ftFields(0x4d,[0x0e12000d]));const filtered=ftEvents(await ftAll(c));assert.equal(filtered.some(e=>e.marker===0x40030003),false);assert.equal(filtered.some(e=>e.tag===0x40160003&&e.value===0x0e12000d),false);assert.equal(filtered.some(e=>e.marker===0x40000003),true);
+    await c.rop(0x69,1,ftFields(0x69,[0x0e12000d]));const only=ftEvents(await ftAll(c));assert.equal(only.some(e=>e.tag===0x0037001f),false);assert.equal(only.filter(e=>e.marker===0x40030003).length,3);assert.equal(only.some(e=>e.marker===0x40000003),false);
+    await c.rop(0x4d,1,ftFields(0x4d,[],1));assert.equal(ftEvents(await ftAll(c)).some(e=>e.marker),false);
+});
+
+test('Outlook FastTransfer snapshots are immutable across backend updates and small replies preserve atom boundaries, cursor state and exact replay',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Stable snapshot',new Date(),'Original body');await c.rop(3,0,openMessageFields(c,message));await c.rop(0x69,1,ftFields(0x69,[0x0037001f],1));
+    await c.f.scope.transaction('snapshot-change',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),subject:'Changed later'}}]);
+    const rejected=ftChunk((await c.rop(0x4e,2,new Writer().u16(0),0x80070057)).r);assert.equal(rejected.status,0);assert.equal(rejected.bytes.length,0);
+    const empty=ftChunk((await c.rop(0x4e,2,new Writer().u16(3))).r);assert.equal(empty.status,2);assert.equal(empty.bytes.length,0);
+    const first=await c.rop(0x4e,2,new Writer().u16(7)),firstChunk=ftChunk(first.r);assert.equal(firstChunk.bytes.toString('hex'),'1f003700');
+    const replay=await c.handler({...first.response.request,body:Readable.from([first.wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),first.response.raw);
+    const read=new Writer().u8(0x4e).u8(0).u8(2).u16(7).finish(),partial=ropResponse((await c.call('Execute',executeBody(read,c.handles,10+c.handles.length*4+14))).body).operations;assert.equal(partial.u8(),0xff);
+    const bytes=Buffer.concat([firstChunk.bytes,await ftAll(c,2,7)]);assert.equal(ftEvents(bytes)[0].value,'Stable snapshot');await c.rop(0x69,1,ftFields(0x69,[0x0037001f],1));assert.equal(ftEvents(await ftAll(c))[0].value,'Changed later');
+});
+
+test('Outlook FastTransfer associated named properties preserve GUID/name metadata, Unicode multivalues and WORD booleans',async t=>{
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'12345678123456781234567812345678',name:'Transfer values'}]));registered.r.u16();const id=registered.r.u16();await associatedMessage(c,inbox);await c.rop(0x0a,2,setProperties([[id*65536+0x101f,['Zoë','全体']],[0x7c06000b,true]]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
+    await c.rop(0x69,2,ftFields(0x69,[id*65536,0x7c06000b],1,8,0,3));const bytes=await ftAll(c,3,32768),events=ftEvents(bytes);assert.deepEqual(events[0].value,['Zoë','全体']);assert.deepEqual(events[0].name,{guid:'12345678123456781234567812345678',kind:1,value:'Transfer values'});assert.equal(events[1].value,true);assert.equal(bytes.subarray(-2).toString('hex'),'0100');
+    await c.rop(0x69,2,ftFields(0x69,[id*65536+0x101f],1,3,0,3));assert.equal(ftEvents(await ftAll(c,3))[0].tag&0xffff,0x94b0);
+});
+
+test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots before publishing a transfer handle',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Race proof',new Date(),'Body');await c.rop(3,0,openMessageFields(c,message));const handles=[...c.handles];
+    await c.rop(0x4d,1,ftFields(0x4d,[],0,0x80),0x80070057);await c.rop(0x4d,1,ftFields(0x4d,[],0,8,0x80000000),0x80070057);assert.deepEqual(c.handles,handles);
+    const parse=c.f.mail.parse.bind(c.f.mail);let change=true;c.f.mail.parse=async bytes=>{const result=await parse(bytes);if(change){change=false;await c.f.scope.transaction('source-race',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),subject:'Raced'}}]);}return result;};
+    await c.rop(0x4d,1,ftFields(0x4d),0x80040109);assert.deepEqual(c.handles,handles);c.f.mail.parse=parse;
+    const large=await c.f.deliver('Too large',new Date(),'x'.repeat(1100000));await c.rop(3,0,openMessageFields(c,large));await c.rop(0x4d,1,ftFields(0x4d),0x8007000e);assert.equal(c.handles[2],0xffffffff);assert.equal(c.f.scope.get('messages',large.id).size,large.size);
+    await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
