@@ -293,6 +293,8 @@ class Mapi {
                 body = await this.directoryProperties(r, session);
             } else if(type==='GetSpecialTable'&&endpoint==='directory') {
                 body=this.directorySpecialTable(r);
+            } else if(type==='GetMatches'&&endpoint==='directory') {
+                body=await this.directoryMatches(r,session);
             } else if (type === 'QueryRows' && endpoint === 'directory') {
                 body = await this.directoryRows(r, session);
             } else {
@@ -359,11 +361,56 @@ class Mapi {
         for (const name of names) w.u32(ids.get(name) || 0);
         return w.u32(0).finish();
     }
+    async directoryMatches(r,session) {
+        r.u32();
+        const stat=state(r),reservedCount=r.u8() ? r.u32() : 0;
+        if(reservedCount>1000)throw new Error('Directory identifier limit');
+        for(let i=0;i<reservedCount;i++)r.u32();
+        r.u32();
+        const restrictions=require('./mapi-restrictions');
+        this.diagnostic('directory-match-input',{sort:stat[0],codepage:stat[6],container:stat[1],reservedCount});
+        let filter;
+        try {filter=r.u8() ? restrictions.read(r) : null;}
+        catch(error) {
+            this.diagnostic('directory-match-decode-error',{offset:r.offset,code:error.mapiCode||0,restrictionType:error.mapiRestrictionType??null,valueType:error.mapiValueType??null});
+            throw error;
+        }
+        const named=!!r.u8();if(named){r.take(16);r.u32();}
+        const requested=r.u32(),columnCount=r.u8() ? r.u32() : null;
+        if(columnCount>100)throw new Error('Directory column limit');
+        const columns=columnCount===null ? null : Array.from({length:columnCount},()=>r.u32());
+        auxiliary(r);
+        this.diagnostic('directory-matches',{sort:stat[0],codepage:stat[6],filter:filter?.type??null,named,requested,columnCount});
+        const response=(code,items=[])=>{
+            this.diagnostic('directory-match-result',{code,rowCount:items.length});
+            const w=new Writer().u32(0).u32(code).u8(255);
+            for(const n of stat)w.u32(n);
+            w.u8(code ? 0 : 255);if(!code){w.u32(items.length);for(const item of items)w.u32(mid(item));}
+            w.u8(!code&&columns!==null ? 255 : 0);
+            if(!code&&columns!==null){w.u32(columns.length);for(const tag of columns)w.u32(tag);w.u32(items.length);for(const item of items)w.bytes(directory.row(item,columns,{ephemeral:true,serverId:session.mailbox}));}
+            return w.u32(0).finish();
+        };
+        if(stat[6]!==1252)return response(0x8004011e);
+        if(!filter)return response(0x80040102); // No object-valued directory links are advertised.
+        if(stat[0]!==0)return response(0x80040102);
+        if(stat[1]!==0)return response(0x80040405);
+        const all=await this.mail.search.directory();
+        if(new Set(all.map(mid)).size!==all.length || all.some(entry=>mid(entry)<16))throw new Error('Directory identifier collision');
+        const items=[];
+        for(const entry of all)if(await restrictions.matches(filter,tag=>directory.property(entry,tag)?.value))items.push(entry);
+        items.sort((a,b)=>require('./mapi-table').compare(a.name,b.name)||mid(a)-mid(b));
+        if(items.length>requested||items.length>1000)return response(0x80040403);
+        // GetMatches preserves every other STAT field, unlike QueryRows.
+        stat[1]=stat[2];
+        const result=response(0,items);
+        if(result.length>128*1024){stat[1]=0;return response(0x80040403);}
+        return result;
+    }
     async directoryRows(r, session) {
         const flags = r.u32();
         const stat = state(r),
             count = r.u32();
-        if (count > 1000 || stat[1] !== 0 || stat[6] !== 1252)
+        if (count > 1000 || (!count&&stat[1] !== 0) || stat[6] !== 1252)
             throw new Error('Unsupported directory request');
         const ids = Array.from({ length: count }, () => r.u32()),
             requested = r.u32();

@@ -1930,3 +1930,37 @@ test('Outlook bookmark and category bounds fail explicitly and bookmark retries 
     const category=require('../server/coremx/mapi-categories'),items=Array.from({length:4097},(_,id)=>({id:'bounded_'+id})),table={folder:c.inbox.id,columns:[],orders:[{tag:0x0037001f,direction:0}],categories:1,expanded:0};
     await assert.rejects(category.model(c.f.box,table,items,async(item,tag)=>tag===0x0037001f ? item.id : 0),error=>error.mapiCode===0x80040117);
 });
+function matchesRequest(filter,columns=null,stat=[0,0,0,0,0,0,1252,1033,1033],requested=1000) {
+    const w=new Writer().u32(0).u8(255);for(const n of stat)w.u32(n);
+    w.u8(255).u32(2).u32(42).u32(43).u32(0).u8(filter ? 255 : 0);if(filter)w.bytes(filter);
+    w.u8(0).u32(requested).u8(columns===null ? 0 : 255);if(columns!==null){w.u32(columns.length);for(const tag of columns)w.u32(tag);}
+    return w.u32(0).finish();
+}
+function matchesResponse(bytes) {
+    const r=new Reader(bytes);assert.equal(r.u32(),0);const error=r.u32(),stat=r.u8() ? Array.from({length:9},()=>r.u32()) : null;
+    const ids=r.u8() ? Array.from({length:r.u32()},()=>r.u32()) : null,columns=r.u8() ? Array.from({length:r.u32()},()=>r.u32()) : null,rows=[];
+    if(columns!==null)for(let i=0,n=r.u32();i<n;i++){assert.equal(r.u8(),1);rows.push(columns.map(tag=>{assert.equal(r.u8(),0);assert.equal(r.u8(),255);return r.string((tag&0xffff)===31);}));}
+    assert.equal(r.u32(),0);r.end();return {error,stat,ids,columns,rows};
+}
+test('Outlook NSPI GetMatches applies real directory restrictions, returns sorted visible identities and exact replay',async t=>{
+    const c=await client(t),a=await c.f.mail.createMailbox({email:'aaron@example.test',owner:'aaron'}),z=await c.f.mail.createMailbox({email:'zara@example.test',owner:'zara'});
+    const hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});await c.f.mail.store.transaction('hide-match-fixture',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,enabled:false}}]);
+    await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const stat=[0,0,0x123456,0,7,12,1252,1033,1033],filter=new Writer().u8(3).u32(0x10001).u32(0x39fe001f).u32(0x39fe001f).string('@example.test',true).finish();
+    const wire=matchesRequest(filter,[0x3001001f,0x39fe001f],stat),response=await c.call('GetMatches',wire,{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');
+    const result=matchesResponse(response.body),directory=require('../server/coremx/mapi-directory');assert.equal(result.error,0);assert.deepEqual(result.ids,[a,c.f.box,z].sort((x,y)=>x.email.localeCompare(y.email)).map(directory.mid));
+    assert.deepEqual(result.stat,stat.map((n,i)=>i===1 ? stat[2] : n));assert.deepEqual(result.rows.map(row=>row[1]),[a.email,c.f.box.email,z.email].sort());
+    const replay=await c.handler({...response.request,body:Readable.from([wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),response.raw);
+    const query=new Writer().u32(0).u8(255);for(const n of result.stat)query.u32(n);query.u32(result.ids.length);for(const id of result.ids)query.u32(id);query.u32(3).u8(255).u32(1).u32(0x39fe001f).u32(0);
+    const queried=await c.call('QueryRows',query.finish(),{target:'/mapi/nspi/'});assert.equal(queried.headers['x-responsecode'],'0');
+});
+test('Outlook NSPI GetMatches rejects oversized, unsupported and invalid requests without truncating the table or changing STAT',async t=>{
+    const c=await client(t);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const filter=equalsString(0x39fe001f,c.f.box.email),stat=[0,0,0,0,0,0,1252,1033,1033];
+    for(const [input,requested,expression,code] of [[stat,0,filter,0x80040403],[stat,100,null,0x80040102],[stat.map((n,i)=>i===1?99:n),100,filter,0x80040405],[stat.map((n,i)=>i===6?1200:n),100,filter,0x8004011e]]) {
+        const r=matchesResponse((await c.call('GetMatches',matchesRequest(expression,null,input,requested),{target:'/mapi/nspi/'})).body);assert.equal(r.error,code);assert.deepEqual(r.stat,input);assert.equal(r.ids,null);assert.equal(r.columns,null);
+    }
+    const none=matchesResponse((await c.call('GetMatches',matchesRequest(equalsString(0x39fe001f,'missing@example.test')),{target:'/mapi/nspi/'})).body);assert.equal(none.error,0);assert.deepEqual(none.ids,[]);
+    const nested=new Writer().u8(0).u16(2).bytes(filter).u8(2).bytes(equalsString(0x39fe001f,'other@example.test')).finish();assert.equal(matchesResponse((await c.call('GetMatches',matchesRequest(nested),{target:'/mapi/nspi/'})).body).ids.length,1);
+    const malformed=await c.call('GetMatches',new Writer().u32(0).u8(0).u8(0).u32(0).u8(255).u8(3).finish(),{target:'/mapi/nspi/'});assert.equal(malformed.headers['x-responsecode'],'12');
+});

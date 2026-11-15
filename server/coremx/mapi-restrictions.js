@@ -4,7 +4,11 @@ const {value:readValue}=require('./mapi-compose');
 const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:code});};
 function parse(bytes) {
     if (!bytes.length) return null;
-    const r=new Reader(bytes);let nodes=0;
+    const r=new Reader(bytes),result=read(r);r.end();return result;
+}
+// Address-book requests embed a restriction directly before further fields.
+function read(r) {
+    let nodes=0;
     function node(depth=0) {
         if (depth>16 || ++nodes>256) fail(0x80070057);
         const result={type:r.u8()};
@@ -34,7 +38,7 @@ function parse(bytes) {
         } else throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:0x80040102,mapiRestrictionType:result.type});
         return result;
     }
-    const result=node();r.end();return result;
+    return node();
 }
 function compare(a,b) {
     if(Buffer.isBuffer(a)&&Buffer.isBuffer(b))return Buffer.compare(a,b);
@@ -87,4 +91,4 @@ function serialize(node,unicode,encodeValue) {
     }
     write(node);return w.finish();
 }
-module.exports={parse,matches,serialize};
+module.exports={parse,read,matches,serialize};

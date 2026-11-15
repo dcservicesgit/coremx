@@ -47,6 +47,7 @@ try {
         $controls=@($window[0].FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition))
         $target=@($controls | Where-Object {
             (-not $_.Current.IsOffscreen) -and
+            $_.Current.IsEnabled -and
             ((-not $action.Name) -or $_.Current.Name -eq $action.Name) -and
             ((-not $action.AutomationId) -or $_.Current.AutomationId -eq $action.AutomationId) -and
             ((-not $action.ControlType) -or $_.Current.ControlType.ProgrammaticName -eq ('ControlType.'+$action.ControlType))
