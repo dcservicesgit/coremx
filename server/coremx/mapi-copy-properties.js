@@ -11,10 +11,10 @@ async function copy(mail,auth,source,destination,op,objects,parent,property) {
     const include=op.id===0x67;
     let selected=include?op.tags:[...tags,...op.subobjects?[0x0e12000d,0x0e13000d]:[]].filter(tag=>!excluded.has(tag>>>16));
     if(op.flags&2) {
-        const result=[];
+        const result=[],cache={};
         for(const tag of selected) {
             if([0x0e12,0x0e13].includes(tag>>>16))continue;
-            if(await property(destination,tag,{})===undefined)result.push(tag);
+            if(await property(destination,tag,cache)===undefined)result.push(tag);
         }
         selected=result;
     }
@@ -23,5 +23,11 @@ async function copy(mail,auth,source,destination,op,objects,parent,property) {
     const bytes=Buffer.concat(snapshot.parts.map(part=>part.bytes));
     for(let offset=0;offset<bytes.length;offset+=32768)await upload.put(mail,auth,context,objects,bytes.subarray(offset,offset+32768));
     await upload.apply(mail,auth,destination);
+    // This same-provider hint is deliberately absent from cross-provider
+    // FastTransfer. Ordinary CopyTo still carries the supported local value.
+    if(selected.some(tag=>tag===0x674000fb)) {
+        const value=await property(source,0x674000fb,{});
+        if(value!==undefined&&!require('./mapi-message-properties').set(scope,destination,{tag:0x674000fb,value}))fail();
+    }
 }
 module.exports={copy};

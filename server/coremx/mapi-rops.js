@@ -332,6 +332,17 @@ async function property(mail, box, object, tag, cache = {}) {
         if (value !== undefined) return value;
     }
     if(object.type==='message') {
+        if([0x1016,0x3fde,0x0e1f].includes(id)) {
+            if((tag&0xffff)!==(id===0x0e1f?11:3))return undefined;
+            if(id===0x0e1f)return false; // No synchronized compressed RTF body is advertised.
+            if(id===0x3fde)return object.dirty&&object.values?.has(id)?object.values.get(id):65001;
+            const html=streams.value(object,0x10130102)??object.values?.get(0x1013);
+            if(html?.length)return 3;
+            if(object.values?.has(0x1000)||streams.value(object,0x1000001f)!==undefined)return 1;
+            const item=scope.get('messages',object.id);
+            const parsed=cache.parsed||(item?.blob?(cache.parsed=await mail.parse(await mail.store.getBlob(item.blob))):{});
+            return parsed.html?3:1;
+        }
         const metadata=messageProperties.read(scope,object,tag);
         if(metadata===messageProperties.ABSENT)return undefined;
         if(metadata!==undefined)return metadata;
@@ -420,7 +431,7 @@ async function property(mail, box, object, tag, cache = {}) {
                 cache.parsed || (cache.parsed = await mail.parse(await mail.store.getBlob(item.blob)));
             return {
                 0x1000: parsed.text || '',
-                0x1013: Buffer.from(parsed.html || ''),
+                0x1013: parsed.html?Buffer.from(parsed.html):undefined,
                 0x0c1f: parsed.from?.value?.[0]?.address || '',
                 0x0e03: parsed.cc?.text || '',
                 0x0036:composition.sensitivity(parsed)
@@ -959,6 +970,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     }
                     case 0x32:
                         if (object.type !== 'message' || object.associated || op.flags) fail();
+                        await transferUpload.apply(mail,auth,object);
                         await composition.submit(mail, auth, object);
                         break;
                     case 0x04:

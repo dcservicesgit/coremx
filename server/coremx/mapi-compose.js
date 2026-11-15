@@ -175,6 +175,12 @@ async function save(mail, auth, object,force=false) {
         object.values.has(0x1000) ||
         [...(object.streamValues?.keys() || [])].some((tag) => tag >>> 16 === 0x1000);
     const html = field(0x1013, hasText ? undefined : parsed.html);
+    let htmlText;
+    if(html) {
+        const codepage=field(0x3fde,65001),encoding={1252:'windows-1252',1200:'utf-16le',65001:'utf-8'}[codepage];
+        if(!encoding)throw Object.assign(new Error('Unsupported HTML codepage'),{mapiCode:0x8004011e});
+        htmlText=typeof html==='string'?html:new TextDecoder(encoding,{fatal:true,ignoreBOM:true}).decode(html);
+    }
     const headerField=(id,fallback)=>object.removedMetadata?.has(id)?undefined:field(id,fallback);
     const threadIndex=headerField(0x0071,undefined),threadTopic=headerField(0x0070,parsed.headers?.get('thread-topic'));
     const headers={};
@@ -204,7 +210,7 @@ async function save(mail, auth, object,force=false) {
         subject: field(0x0037,object.values.has(0x0e1d) || object.values.has(0x003d)
             ? field(0x003d,previous?.subjectPrefix||'')+field(0x0e1d,previous?.normalizedSubject||parsed.subject||'') : parsed.subject || ''),
         text: field(0x1000, parsed.text || ''),
-        html: html ? Buffer.from(html).toString('utf8') : undefined,
+        html: htmlText,
         attachments: files,
         messageId: headerField(0x1035,parsed.messageId),
         inReplyTo:headerField(0x1042,parsed.inReplyTo),references:headerField(0x1039,parsed.references),
@@ -213,6 +219,13 @@ async function save(mail, auth, object,force=false) {
     });
     const blob = await mail.store.putBlob(bytes),
         result = await mail.parse(bytes);
+    // MIME is canonical UTF-8; property bytes and their reported codepage must
+    // agree on subsequent reads, including after restart.
+    if(object.propertyTypes?.has(0x3fde))object.values.set(0x3fde,65001);
+    if(html!==undefined) {
+        object.values.set(0x1013,Buffer.from(result.html||''));object.streamValues?.delete(0x10130102);
+    }
+    if(object.propertyTypes?.has(0x1016))object.values.set(0x1016,result.html?3:1);
     // MIME groups inline parts separately. Match the encoded part order rather
     // than assuming it is the same as the MAPI attachment table order.
     let attachmentMetadata;
@@ -291,7 +304,8 @@ async function save(mail, auth, object,force=false) {
     object.dirty = false;
 }
 async function submit(mail, auth, object) {
-    if (!object.writable || object.dirty || object.submitted) unsupported();
+    if (!object.writable || object.submitted) unsupported();
+    if(object.dirty)await save(mail,auth,object);
     const scope = mail.store.forMailbox(auth.mailbox.id),
         item = scope.get('messages', object.id);
     if (!item?.draft || item.queued || item.revision !== object.revision) unsupported();

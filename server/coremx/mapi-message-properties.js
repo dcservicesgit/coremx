@@ -24,6 +24,8 @@ function read(scope,object,tag) {
 }
 function set(scope,object,property) {
     const id=property.tag>>>16;
+    if(id===0x1016&&((property.tag&0xffff)!==3||![1,3].includes(property.value)))return false;
+    if(id===0x3fde&&((property.tag&0xffff)!==3||![1252,1200,65001].includes(property.value)))return false;
     if(id===0x6740) {
         const bytes=property.value,sent=scope.list('folders',folder=>folder.type===5)[0];
         if((property.tag&0xffff)!==251||!Buffer.isBuffer(bytes)||bytes.length!==21||bytes[0]!==1||!sent||

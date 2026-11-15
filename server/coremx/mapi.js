@@ -421,15 +421,16 @@ class Mapi {
         const all=await this.mail.search.directory();
         if(new Set(all.map(mid)).size!==all.length)throw new Error('Directory identifier collision');
         const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase('en-US').trim();
+        const indexed=all.map(entry=>({entry,email:normalize(entry.email),dn:normalize(rops.dn(entry)),
+            terms:[entry.name,entry.firstName,entry.lastName,entry.email.split('@')[0]].map(normalize)}));
         const results=[],rows=[];let size=32+4*nameCount+4*columns.length;
         for(const value of values) {
             const name=normalize(value),address=name.replace(/^smtp:/,'');
-            let matches=name?all.filter(entry=>normalize(entry.email)===address||normalize(rops.dn(entry))===name):[];
-            if(!matches.length&&name)matches=all.filter(entry=>[entry.name,entry.firstName,entry.lastName,entry.email.split('@')[0]]
-                .some(field=>normalize(field).startsWith(name)));
+            let matches=name?indexed.filter(item=>item.email===address||item.dn===name):[];
+            if(!matches.length&&name)matches=indexed.filter(item=>item.terms.some(field=>field.startsWith(name)));
             results.push(matches.length===1?2:matches.length?1:0);
             if(matches.length===1) {
-                const row=directory.row(matches[0],columns,{ephemeral:true,serverId:session.mailbox});size+=row.length;
+                const row=directory.row(matches[0].entry,columns,{ephemeral:true,serverId:session.mailbox});size+=row.length;
                 if(size>128*1024)return error(0x80040403);rows.push(row);
             }
         }

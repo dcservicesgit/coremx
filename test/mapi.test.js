@@ -2239,6 +2239,7 @@ test('Outlook SentMailSvrEID accepts only the owned default Sent folder and surv
     const c=await mailboxSession(t);await c.draft();const sent=c.f.scope.list('folders',f=>f.type===5)[0],valid=new Writer().u8(1).u64(fid(c.f.box,sent.id)).u64(0).u32(0).finish();assert.equal((await c.rop(10,1,setProperties([[0x674000fb,valid]]))).r.u16(),0);
     for(const bytes of [new Writer().u8(1).u64(9).u64(0).u32(0).finish(),new Writer().u8(1).u64(fid(c.f.box,sent.id)).u64(1).u32(0).finish()])assert.equal((await c.rop(10,1,setProperties([[0x674000fb,bytes]]))).r.u16(),1);
     await c.save();const item=c.f.scope.list('messages')[0];assert.deepEqual(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:item.id},0x674000fb),valid);
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(0x67,1,new Writer().u8(3).u8(0).u8(0).u16(1).u32(0x674000fb));await c.rop(12,0,new Writer().u8(3).u8(2));const copy=c.f.scope.list('messages',m=>m.id!==item.id)[0];assert.deepEqual(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:copy.id},0x674000fb),valid);
 });
 
 test('Outlook ResolveNames returns ordered unresolved, ambiguous and resolved outcomes with real Unicode directory rows',async t=>{
@@ -2249,4 +2250,23 @@ test('Outlook ResolveNames returns ordered unresolved, ambiguous and resolved ou
     const rows=[];for(let i=0;i<4;i++){assert.equal(r.u8(),1);const values=[];for(let j=0;j<2;j++){assert.equal(r.u8(),0);assert.equal(r.u8(),255);values.push(r.string(true));}rows.push(values);}assert.deepEqual(rows,[['Bób Example','bob@example.test'],['Bób Example','bob@example.test'],['Bób Example','bob@example.test'],['bobby@example.test','bobby@example.test']]);assert.equal(r.u32(),0);r.end();
     const replay=await c.call('ResolveNames',request(['','missing','bob','bob@example.test','Bób','SMTP:BOB@example.test',dn(bobby),'hidden@example.test']),{...response.request,body:Readable.from([request(['','missing','bob','bob@example.test','Bób','SMTP:BOB@example.test',dn(bobby),'hidden@example.test'])])});assert.deepEqual(replay.raw,response.raw);
     for(const [container,cp,code] of [[42,1252,0x80040405],[0,1200,0x8004011e]]){const fail=await c.call('ResolveNames',request(['bob'],container,cp),{target:'/mapi/nspi/'}),r=new Reader(fail.body);assert.equal(r.u32(),0);assert.equal(r.u32(),code);r.u32();assert.equal(r.u8(),0);assert.equal(r.u8(),0);assert.equal(r.u32(),0);r.end();}
+});
+
+test('Outlook submission automatically saves pending copied properties and refuses incomplete uploads',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await uploadPut(c,ftUploadBytes());
+    assert.equal(c.f.scope.list('messages').length,0);await c.rop(0x32,1,new Writer().u8(0));const entry=c.f.scope.list('outbox')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(entry.blob));assert.equal(parsed.subject,'Uploaded résumé');assert.equal(parsed.text.trim(),'Complete 🌍 body');assert.deepEqual(parsed.attachments[0].content,Buffer.from([0,255,128,13,10]));assert.equal(c.f.scope.list('messages').length,0);
+    await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await uploadPut(c,ftUploadBytes().subarray(0,9));await c.rop(0x32,1,new Writer().u8(0),0x80070057);assert.equal(c.f.scope.list('outbox').length,1);
+});
+
+test('Outlook HTML streams retain native format and Unicode across transfer, save, codepage conversion and restart',async t=>{
+    const c=await mailboxSession(t),getter=require('../server/coremx/mapi-rops').property;
+    for(const [cp,encoding,html] of [[1252,'windows-1252','<p><b>café — Zoë</b></p>'],[65001,'utf8','<p><b>café — Zoë 🌍</b></p>'],[1200,'utf16le','<p>全体</p>']]) {
+        await c.draft();assert.equal((await c.rop(10,1,setProperties([[0x3fde0003,cp]]))).r.u16(),0);
+        const bytes=encoding==='windows-1252'?require('../server/coremx/mapi-binary').ansi(html):Buffer.from(html,encoding);
+        await c.rop(0x2b,1,new Writer().u8(2).u32(0x10130102).u8(2));await c.rop(0x2d,2,new Writer().u16(bytes.length).bytes(bytes));
+        await c.save();const item=c.f.scope.list('messages').at(-1),parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.html.trimEnd(),html);
+        assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x10160003),3);assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x3fde0003),65001);assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id:item.id},0x0e1f000b),false);
+        await c.rop(0x69,1,ftFields(0x69,[0x10130102,0x3fde0003,0x10160003],1,8,0,3));const events=ftEvents(await ftAll(c,3));assert.deepEqual(events.find(e=>e.tag===0x10130102).value,Buffer.from(parsed.html));assert.equal(events.find(e=>e.tag===0x3fde0003).value,65001);assert.equal(events.find(e=>e.tag===0x10160003).value,3);
+    }
+    const ids=c.f.scope.list('messages').map(m=>m.id);await c.f.restart();for(const id of ids)assert.equal(await getter(c.f.mail,c.f.box,{type:'message',id},0x10160003),3);
 });
