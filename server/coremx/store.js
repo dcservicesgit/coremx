@@ -30,7 +30,8 @@ const MAILBOX_KINDS = new Set([
     'mapiNamedProperties',
     'mapiObjectProperties',
     'mapiReplicaState',
-    'mapiDeletedFolders'
+    'mapiDeletedFolders',
+    'mapiAssociatedMessages'
 ]);
 const id = () => crypto.randomUUID();
 const digest = (b) => crypto.createHash('sha256').update(b).digest('hex');

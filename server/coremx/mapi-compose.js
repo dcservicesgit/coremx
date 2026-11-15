@@ -138,11 +138,12 @@ async function updateRecipients(mail, auth, object, rows) {
     object.recipients = next;
     object.dirty = true;
 }
-async function save(mail, auth, object) {
+async function save(mail, auth, object,force=false) {
+    if(force&&!object.values)object.revision=mail.store.forMailbox(auth.mailbox.id).get('messages',object.id)?.revision;
     await prepare(mail, auth, object);
     const scope = mail.store.forMailbox(auth.mailbox.id),
         previous = scope.get('messages', object.id);
-    if (previous?.revision !== object.revision || (previous && (!previous.draft || previous.queued)))
+    if ((!force && previous?.revision !== object.revision) || (previous && (!previous.draft || previous.queued)))
         throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
     const parsed = previous ? await mail.parse(await mail.store.getBlob(previous.blob)) : {};
     const field = (id, fallback) => {
@@ -201,7 +202,7 @@ async function save(mail, auth, object) {
     await scope.transaction('mapi-save:' + crypto.randomUUID(), (store) => {
         const current = store.get('messages', object.id),
             box = store.get('mailboxes', auth.mailbox.id);
-        if (current?.revision !== previous?.revision)
+        if (!force && current?.revision !== previous?.revision)
             throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
         const usedBytes = box.usedBytes - (current?.size || 0) + bytes.length;
         require('./quota').check(store, { ...box, usedBytes });

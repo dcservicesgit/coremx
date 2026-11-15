@@ -28,7 +28,9 @@ async function data(mail, auth, object, tag, property) {
           : ansi(contents);
 }
 async function writable(mail, auth, object, objects, tag) {
-    if (object.type === 'attachment') {
+    if(object.associated) {
+        require('./mapi-associated').streamWritable(mail.store.forMailbox(auth.mailbox.id),object,tag);
+    } else if (object.type === 'attachment') {
         if (tag !== 0x37010102) fail(0x80040102);
         await attachment.writable(mail, auth, object, objects);
     } else if (object.type === 'message') {
@@ -42,6 +44,10 @@ function set(object, tag, bytes) {
     for (const existing of object.streamValues.keys())
         if (existing >>> 16 === tag >>> 16) object.streamValues.delete(existing);
     object.values.delete(tag >>> 16);
+    if(object.associated) {
+        object.propertyTypes.set(tag>>>16,tag&0xffff);
+        object.deletedProperties=new Set(object.deletedProperties);object.deletedProperties.delete(tag>>>16);
+    }
     object.streamValues.set(tag, bytes);
     object.dirty = true;
 }

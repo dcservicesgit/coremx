@@ -15,7 +15,7 @@ function enqueue(session,handle,object,data,key) {
     session.wake?.();
 }
 function eventData(box,kind,before,after,type) {
-    const message = kind === 'messages', item = after || before;
+    const message = ['messages','mapiAssociatedMessages'].includes(kind), item = after || before;
     const folder = message ? item.folder : item.recordId;
     const w = new Writer().u16(type | (message ? 0x8000 : 0)).u64(fid(box,folder));
     if (message) w.u64(fid(box,item.recordId));
@@ -40,8 +40,8 @@ function change(mail,session,record,previous=[]) {
         }
         if (change.collection!=='mailbox_'+session.mailbox) continue;
         const before=previous[index], after=change.value, kind=(after || before)?.kind;
-        if (!['messages','folders'].includes(kind)) continue;
-        const item=after || before, message=kind==='messages';
+        if (!['messages','folders','mapiAssociatedMessages'].includes(kind)) continue;
+        const item=after || before,associated=kind==='mapiAssociatedMessages',message=kind==='messages'||associated;
         const folder = message ? item.folder : item.recordId;
         const oldFolder = before && (message ? before.folder : before.recordId);
         const type = !before ? 4 : !after ? 8
@@ -56,10 +56,10 @@ function change(mail,session,record,previous=[]) {
                      [folder,oldFolder].filter(Boolean).some(id => fid(box,id)===object.folder));
                 if (!matches) continue;
                 if (object.notificationTypes&type) enqueue(session,handle,object,eventData(box,kind,before,after,type));
-                if (message && !before && after && !after.draft && object.notificationTypes&2 &&
+                if (message && !associated && !before && after && !after.draft && object.notificationTypes&2 &&
                     mail.store.forMailbox(box.id).get('folders',after.folder)?.type===2)
                     enqueue(session,handle,object,eventData(box,kind,before,after,2));
-                if (message && !object.message && object.notificationTypes&0x10) {
+                if (message && !associated && !object.message && object.notificationTypes&0x10) {
                     for (const folderId of new Set([folder,oldFolder].filter(Boolean))) {
                         if (!object.wholeStore && object.folder!==fid(box,folderId)) continue;
                         const items=mail.store.forMailbox(box.id).list('messages',m=>m.folder===folderId);
@@ -70,8 +70,8 @@ function change(mail,session,record,previous=[]) {
             }
             if (object.type==='table' && !object.noNotifications && !object.attachmentTable) {
                 const parents=message ? [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
-                const searchChanged=!object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
-                if (searchChanged || ((object.hierarchy ? !message : message) && parents.includes(object.folder)))
+                const searchChanged=!associated && !object.associated && !object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
+                if (searchChanged || ((object.hierarchy ? !message : message&&!!object.associated===associated) && parents.includes(object.folder)))
                     enqueue(session,handle,object,new Writer().u16(object.hierarchy ? 0x100 : 0x8100).u16(1).finish(),'table:'+handle);
             }
         }
@@ -87,4 +87,4 @@ function prepare(session,objects,capacity) {
     if (count<queue.length && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
     return {bytes,remaining:queue.slice(count)};
 }
-module.exports = { change,pending,prepare,MAX_EVENTS };
+module.exports = { change,pending,prepare,prune,MAX_EVENTS };

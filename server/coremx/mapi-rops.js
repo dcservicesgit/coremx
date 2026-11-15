@@ -15,6 +15,7 @@ const notifications = require('./mapi-notifications');
 const restrictions = require('./mapi-restrictions');
 const searchFolders = require('./mapi-search-folders');
 const permissions = require('./mapi-permissions');
+const associated = require('./mapi-associated');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -54,6 +55,7 @@ function tags(r) {
     return Array.from({ length: count }, () => r.u32());
 }
 function decode(bytes) {
+    if (!bytes.length) return {handles:[],ops:[],ropBytes:Buffer.alloc(0)};
     const all = new Reader(unpack(bytes)),
         size = all.u16();
     if (size < 2) throw new Error('Invalid ROP size');
@@ -64,7 +66,7 @@ function decode(bytes) {
     const ops = [];
     while (r.offset < r.bytes.length) {
         if (ops.length >= 256) throw new Error('MAPI operation limit');
-        const op = { id: r.u8(), logon: r.u8(), input: r.u8() };
+        const op = { start:r.offset,id: r.u8(), logon: r.u8(), input: r.u8() };
         switch (op.id) {
             case 0x43: op.objectId=r.u64();break;
             case 0x44: op.longTermId=Buffer.from(r.take(24));break;
@@ -254,13 +256,14 @@ function decode(bytes) {
             if (index >= handles.length) throw new Error('Invalid MAPI handle index');
         ops.push(op);
     }
-    return { handles, ops };
+    return { handles, ops,ropBytes:r.bytes };
 }
 async function property(mail, box, object, tag, cache = {}) {
     if(object.type==='permission')return permissions.property(object,tag);
     if (object.type === 'attachment') return attachment.property(mail, object, tag, cache);
     const scope = mail.store.forMailbox(box.id),
         id = tag >>> 16;
+    if(object.type==='message'&&object.associated)return associated.property(scope,box,object,tag,cache);
     if (object.type === 'folder' && !folders(scope).some(folder => folder.id === object.id)) return undefined;
     const clientValue = objectProperties.read(scope, object, tag);
     if(clientValue===objectProperties.DELETED)return undefined;
@@ -275,7 +278,7 @@ async function property(mail, box, object, tag, cache = {}) {
         0x3001, 0x3004, 0x3613, 0x0037, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
     ].includes(id)
         ? [30, 31]
-        : [0x6748, 0x6749, 0x674a].includes(id)
+          : [0x6748, 0x6749, 0x674a,0x674d].includes(id)
           ? [20]
           : [0x3008,0x0e06,0x0039].includes(id)
             ? [64]
@@ -302,10 +305,12 @@ async function property(mail, box, object, tag, cache = {}) {
         0x6748: fid(box, object.type === 'message' ? item.folder : item.id),
         0x6749: parent ? fid(box, parent) : 0n,
         0x674a: object.type === 'message' ? fid(box, item.id) : undefined,
+        0x674d: fid(box,item.id),
+        0x674e: 0,
         0x0ffe: object.type === 'message' ? 5 : object.type === 'folder' ? 3 : 1,
         0x0ff4: 63,
         0x0ff7: 1,
-        0x0ff9: guid(box.id),
+        0x0ff9: object.type==='logon' ? guid(box.id) : crypto.createHash('sha256').update(box.id+':'+object.type+':'+item.id).digest().subarray(0,16),
         0x3008:
             (BigInt(Date.parse(item.recordedAt || item.date || '2026-01-01T00:00:00Z')) + 11644473600000n) *
             10000n
@@ -321,6 +326,7 @@ async function property(mail, box, object, tag, cache = {}) {
             0x3601: item.searchFolder ? 2 : item.id==='mapi_root' ? 0 : 1,
             0x3602: messages.length,
             0x3603: messages.filter((m) => !m.read).length,
+            0x3617: scope.list('mapiAssociatedMessages',m=>m.folder===item.id).length,
             0x360a: folders(scope).some((f) => f.parent === item.id),
             0x3613: item.containerClass ||
                 { 7: 'IPF.Task', 8: 'IPF.Appointment', 9: 'IPF.Contact', 10: 'IPF.StickyNote' }[item.type] ||
@@ -431,6 +437,8 @@ async function tableRows(scope, object, objects, mail, box) {
         const folder=folders(scope).find(f=>f.id===object.folder);
         if(!folder)fail(NOT_FOUND);
         items=permissions.rows(box,folder,object.flags);
+    } else if(object.associated) {
+        items=scope.list('mapiAssociatedMessages',m=>m.folder===object.folder).map(m=>({type:'message',id:m.id,folder:m.folder,associated:true}));
     } else if (object.attachmentTable) {
         const parent = objects.get(object.parent);
         if (!parent) fail(NOT_FOUND);
@@ -453,51 +461,30 @@ async function tableRows(scope, object, objects, mail, box) {
     return tables.order(selected,object.orders,(item,tag) => property(mail,box,item,tag));
 }
 async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}) {
-    const { handles, ops } = decode(bytes),
+    const { handles, ops,ropBytes } = decode(bytes),
         box = auth.mailbox,
         scope = mail.store.forMailbox(box.id);
-    // Reserve every response before any durable mutation. A small client output
-    // buffer must never leave a saved/submitted message behind an unreturned handle.
-    if (ops.some((op) => [0x0a, 0x0b,0x7a,0x0c, 0x32, 0x11, 0x7f,0x1c,0x1d,0x30].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
-        const bound = ops.reduce(
-            (total, op) =>
-                total +
-                6 +
-                (op.id === 0xfe
-                    ? 160
-                    : op.id === 0x7f
-                      ? 22
-                    : op.id === 0x56
-                      ? 2 + (op.names.length || named.LIMIT) * 2
-                    : op.id === 0x55
-                      ? 2 + op.ids.length * 272
-                    : op.id === 0x0a
-                      ? 2 + op.properties.length * 10
-                    : [0x0b,0x7a].includes(op.id)
-                      ? 2 + op.tags.length*10
-                      : op.id === 0x07
-                        ? 1 + Math.min(48000,op.tags.length * (Math.max(5, op.limit || 32768) + 1)) + op.tags.length * 5
-                        : op.id === 0x15
-                          ? 48003
-                          : op.id === 0x4f
-                            ? 49283
-                          : op.id === 0x31
-                            ? 34830
-                          : op.id === 0x2c
-                            ? 2 + Math.min(op.count, 32768)
-                            : op.id === 0x03
-                              ? 16 +
-                                scope
-                                    .list('messages')
-                                    .reduce((n, m) => Math.max(n, String(m.subject || '').length * 2), 0)
-                              : 16),
-            10 + handles.length * 4
-        );
-        if (bound > Math.min(maxOut, 65543)) fail(0x8007007a);
-    }
+    const frame=10+handles.length*4,capacity=Math.min(maxOut,65543)-frame;
+    if(capacity<3)fail(0x8007007a);
+    // Reserve bounded durable replies individually; reads consume their actual sizes.
+    // The client resumes an unexecuted tail through MS-OXCROPS RopBufferTooSmall.
+    const reservation=op=>op.id===0x0a ? 8+op.properties.length*10
+        : [0x0b,0x7a].includes(op.id) ? 8+op.tags.length*10
+        : op.id===0x0c ? 15 : op.id===0x32 || op.id===0x30 ? 6
+        : op.id===0x11 || op.id===0x1d ? 7 : op.id===0x1c ? 17
+        : op.id===0x7f ? 28 : op.id===0x56 && op.flags===2 && op.names.length ? 8+op.names.length*2 : 0;
     let objects = state.clone(session.objects);
     let nextHandle = session.nextHandle;
     const out = [];
+    let used=0,continued=false;
+    const retry=(op,needed)=>{
+        const available=capacity-used;
+        if(available<3)fail(0x8007007a);
+        continued=true;
+        diagnostic('buffer-retry',{rop:op.id.toString(16),needed:frame+needed,available:Math.min(maxOut,65543)});
+        out.push(new Writer().u8(0xff).u16(Math.min(65535,frame+needed))
+            .bytes(ropBytes.subarray(op.start,op.start+available-3)).finish());
+    };
     const get = (op) => {
         const object = objects.get(handles[op.input]);
         if (!object || object.logon !== op.logon) fail(NOT_FOUND);
@@ -510,13 +497,16 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         objects.set(handle, { ...object, logon: op.logon });
         handles[op.output] = handle;
     };
-    for (const op of ops) {
+    for (const [opIndex,op] of ops.entries()) {
+        const available=capacity-used-(opIndex+1<ops.length ? 3 : 0),reserved=reservation(op);
+        if(reserved && reserved>available){retry(op,reserved+(opIndex+1<ops.length ? 3 : 0));break;}
         const trace = code => diagnostic('rop-result', {
             rop: op.id.toString(16), code, flags: op.flags ?? null,
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
             folderType: op.folderType ?? null,
+            associated: op.associated ?? null,
             propertyTag: op.tag?.toString(16) ?? null,
             propertyProblems: op.propertyProblems ?? null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null
@@ -526,6 +516,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             beforeHandles = [...handles],
             beforeNext = nextHandle;
         try {
+            if(reserved && state.size(objects)>state.LIMIT-4096)fail(0x8007000e);
             let body = new Writer();
             if (op.id === 0xfe) {
                 if (!(op.flags & 1) || op.openFlags & 3 || op.dn.toLowerCase() !== dn(box).toLowerCase())
@@ -688,8 +679,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             if (target.parent!==object.id) fail(NOT_FOUND);
                             if (target.virtual || target.type<12 || (target.name==='Junk' && target.parent==='mapi_ipm')) fail(0x80070005);
                             const messages=current.list('messages',m=>m.folder===target.id);
+                            const configs=current.list('mapiAssociatedMessages',m=>m.folder===target.id);
                             const children=current.list('folders',f=>f.parent===target.id);
-                            if ((messages.length && !(op.flags&1)) || (children.length && !(op.flags&4))) {partial=true;return [];}
+                            if (((messages.length||configs.length) && !(op.flags&1)) || (children.length && !(op.flags&4))) {partial=true;return [];}
                             if (messages.length || children.length) fail(NOT_SUPPORTED); // Recursive/recoverable content deletion remains explicit work.
                             const changes=[{collection:'folders',id:target.id,value:null}];
                             if (!(op.flags&0x10)) {
@@ -697,10 +689,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 changes.push({collection:'mapiDeletedFolders',id:target.id,value:{...current.get('folders',target.id),deletedAt:new Date().toISOString()}});
                             } else if (current.get('mapiObjectProperties','folder_'+target.id))
                                 changes.push({collection:'mapiObjectProperties',id:'folder_'+target.id,value:null});
+                            if(op.flags&0x10)for(const config of configs)changes.push({collection:'mapiAssociatedMessages',id:config.id,value:null});
                             return changes;
                         });
                         if (!partial) for (const [handle,candidate] of objects) {
-                            if ((candidate.type==='folder' && candidate.id===target.id) || (candidate.type==='table' && candidate.folder===target.id)) {
+                            if ((candidate.type==='folder' && candidate.id===target.id) || candidate.folder===target.id) {
                                 state.release(objects,handle);
                                 for(let i=0;i<handles.length;i++)if(handles[i]===handle)handles[i]=0xffffffff;
                             }
@@ -710,19 +703,20 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     }
                     case 0x03: {
                         if (!['folder', 'logon'].includes(object.type)) fail();
+                        lookup(folders(scope),box,op.folder);
                         const message = lookup(
-                            scope.list('messages', (m) => !!m.blob),
+                            [...scope.list('messages', (m) => !!m.blob),...scope.list('mapiAssociatedMessages')],
                             box,
                             op.message
                         );
                         if (fid(box, message.folder) !== op.folder || ![0, 1, 3].includes(op.flags)) fail();
-                        put(op, {
+                        put(op, message.associated ? associated.open(message,!!op.flags) : {
                             type: 'message',
                             id: message.id,
                             writable: !!op.flags,
                             revision: message.revision
                         });
-                        body.u8(0)
+                        body.u8(message.associated&&Object.keys(message.properties).some(id=>Number(id)>=0x8000) ? 1 : 0)
                             .u8(1)
                             .u8(4)
                             .string(message.subject || '', true)
@@ -732,10 +726,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x06: {
-                        if (!['logon', 'folder'].includes(object.type) || op.associated) fail();
+                        if (!['logon', 'folder'].includes(object.type) || ![1252,0xfff].includes(op.codepage)) fail();
                         const folder = lookup(folders(scope), box, op.folder);
-                        if (folder.type !== 3) fail();
-                        put(op, {
+                        if (!op.associated && folder.type !== 3) fail();
+                        put(op, op.associated ? associated.create(folder.id) : {
                             type: 'message',
                             id: crypto.randomUUID(),
                             folder: folder.id,
@@ -748,6 +742,12 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x0a: {
+                        if(object.type==='message'&&object.associated) {
+                            const problems=associated.set(scope,object,op.properties);
+                            op.propertyProblems=problems.length;body.u16(problems.length);
+                            for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);
+                            break;
+                        }
                         if (['folder','logon'].includes(object.type)) {
                             const problems = await objectProperties.set(scope, object, op.properties, (current, candidate) =>
                                 candidate.type === 'logon' ? candidate.id === box.id : candidate.type === 'folder' && folders(current).some(folder => folder.id === candidate.id));
@@ -794,32 +794,37 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             }
                             return false;
                         };
-                        const problems=await objectProperties.remove(scope,object,op.tags,valid,present,op.id===0x7a);
+                        const problems=object.associated ? associated.remove(object,op.tags) : await objectProperties.remove(scope,object,op.tags,valid,present,op.id===0x7a);
                         op.propertyProblems=problems.length;body.u16(problems.length);
                         for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);
                         break;
                     }
                     case 0x0e:
-                        if (object.type !== 'message') fail();
+                        if (object.type !== 'message' || object.associated) fail();
                         await composition.updateRecipients(mail, auth, object, op.recipients);
                         break;
-                    case 0x0c:
-                        if (object.type !== 'message' || ![0, 1, 2, 9, 10].includes(op.flags)) fail();
-                        await composition.save(mail, auth, object);
-                        if ((op.flags & 3) === 1) object.writable = false;
+                    case 0x0c: {
+                        const mode=op.flags&7;
+                        if (object.type !== 'message' || ![0,1,2,4].includes(mode)) fail();
+                        if(object.associated)await associated.save(scope,object,(current,id)=>folders(current).some(f=>f.id===id),mode===4);
+                        else await composition.save(mail, auth, object,mode===4);
+                        if (mode===1) object.writable = false;
                         body.u8(op.input).u64(fid(box, object.id));
                         break;
+                    }
                     case 0x32:
-                        if (object.type !== 'message' || op.flags) fail();
+                        if (object.type !== 'message' || object.associated || op.flags) fail();
                         await composition.submit(mail, auth, object);
                         break;
                     case 0x04:
                     case 0x05: {
-                        if (object.type !== 'folder' || op.flags) fail();
+                        if (object.type !== 'folder' || (op.id===4 ? op.flags!==0 : !!(op.flags&~0x5a))) fail();
                         const table = {
                             type: 'table',
                             folder: object.id,
                             hierarchy: op.id === 4,
+                            associated:op.id===5 && !!(op.flags&2),
+                            noNotifications:!!(op.flags&16),
                             position: 0,
                             columns: []
                         };
@@ -938,7 +943,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x23: {
-                        if (object.type !== 'message') fail();
+                        if (object.type !== 'message' || object.associated) fail();
                         await composition.prepare(mail, auth, object);
                         const files = await attachment.load(mail, auth, object);
                         if (
@@ -984,7 +989,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x25: {
-                        if (![0, 1, 2, 9, 10].includes(op.flags)) fail();
+                        const mode=op.flags&7;
+                        if (![0,1,2,4].includes(mode)) fail();
                         const parent = await attachment.writable(mail, auth, object, objects);
                         if (handles[op.response] !== object.parent) fail(NOT_FOUND);
                         parent.attachments.set(object.number, {
@@ -999,7 +1005,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         parent.dirty = true;
                         object.dirty = false;
                         object.created = false;
-                        if ((op.flags & 3) === 1) object.writable = false;
+                        if (mode===1) object.writable = false;
                         break;
                     }
                     case 0x18: {
@@ -1045,7 +1051,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         await streams.execute(mail, auth, op, object, objects, property, body);
                         break;
                     case 0x11: {
-                        if (object.type !== 'message' || op.flags & ~5) fail();
+                        if (object.type !== 'message' || object.associated || op.flags & ~5) fail();
                         await new (require('./webmail').Webmail)(mail, auth).mutate({
                             ids: [object.id],
                             action: 'read',
@@ -1059,21 +1065,31 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                 }
             }
             if (state.size(objects) > state.LIMIT) fail(0x8007000e);
+            const bytes=response.u32(0).bytes(body.finish()).finish();
+            if(bytes.length>available) {
+                objects=before;handles.splice(0,handles.length,...beforeHandles);nextHandle=beforeNext;
+                if(frame+bytes.length>65535)fail(0x80040305);
+                retry(op,bytes.length+(opIndex+1<ops.length ? 3 : 0));break;
+            }
             trace(0);
-            out.push(response.u32(0).bytes(body.finish()).finish());
+            out.push(bytes);used+=bytes.length;
         } catch (error) {
             if (mail.store.failed) throw error;
             objects = before;
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
             trace(error.mapiCode || 0x80004005);
-            response.u32(error.mapiCode || 0x80004005);
-            if ([0x2c, 0x2d].includes(op.id)) response.u16(0);
-            if (op.id===0x1d) response.u8(0);
-            out.push(response.finish());
+            const failed=new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
+            if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
+            if (op.id===0x1d) failed.u8(0);
+            const bytes=failed.finish();
+            if(bytes.length>available){retry(op,bytes.length+(opIndex+1<ops.length ? 3 : 0));break;}
+            out.push(bytes);used+=bytes.length;
         }
     }
-    const events = notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0));
+    // RequestBuffers occupies the rest of a BufferTooSmall response; nothing may follow it.
+    const events = continued ? {bytes:[],remaining:notifications.prune(session,objects)}
+        : notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0));
     const data = Buffer.concat([...out,...events.bytes]),
         result = new Writer().u16(data.length + 2).bytes(data);
     for (const handle of handles) result.u32(handle);

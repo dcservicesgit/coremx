@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const named = require('./mapi-names');
 const identifiers = require('./mapi-identifiers');
 const MAX_OBJECT_BYTES = 128 * 1024, MAX_MAILBOX_BYTES = 1024 * 1024;
-const CLIENT_PROPERTIES = new Set([0x7c04,0x35ff,0x36d0,0x36d1,0x36d2,0x36d3,0x36d4,0x36d5,0x36d7,0x36d8,0x36d9,0x36e4]);
+const CLIENT_PROPERTIES = new Set([0x7c04,0x35ff,0x36d0,0x36d1,0x36d2,0x36d3,0x36d4,0x36d5,0x36d7,0x36d8,0x36d9,0x36da,0x36e4]);
 const FOLDER_LINKS=new Set([0x35ff,0x36d0,0x36d1,0x36d2,0x36d3,0x36d4,0x36d5,0x36d7]);
 const fail = code => { throw Object.assign(new Error('MAPI object properties unavailable'), { mapiCode: code }); };
 const recordId = object => object.type + '_' + object.id;
@@ -134,4 +134,4 @@ async function remove(scope,object,tags,valid,present,noReplicate=false) {
     });
     return problems;
 }
-module.exports = { read,set,remove,DELETED };
+module.exports = { read,set,remove,DELETED,encode,decode };
