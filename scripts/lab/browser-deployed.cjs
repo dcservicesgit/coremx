@@ -133,6 +133,8 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
                 assert.equal(mailState.status, 100);
                 await fs.writeFile(path.join(evidence, 'deployed-passkey-browser.json'), JSON.stringify({ synthetic: true, authenticator: 'emulated', passwordSessionDenied: before, mailState }, null, 2));
                 console.log('Actual deployed passkey enrollment, logout and passkey-only mail access passed (emulated authenticator)');
+                if (process.argv.includes('--outlook-device') || process.argv.includes('--revoke-outlook-device'))
+                    await require('./outlook-device-deployed.cjs')(page, evidence, process.argv.includes('--revoke-outlook-device'));
                 if (process.argv.includes('--minimal-ui')) {
                     await page.getByRole('navigation', { name: 'Applications' }).waitFor();
                     assert.equal(await page.locator('.mx-brand, .mx-brand-mark').count(), 0);

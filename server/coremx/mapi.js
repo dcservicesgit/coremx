@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const { Reader, Writer, guid } = require('./mapi-binary');
 const rops = require('./mapi-rops');
+const directory = require('./mapi-directory');
 const TTL = 15 * 60000;
 const token = () => crypto.randomBytes(24).toString('base64url');
 const auxiliary = (reader) => {
@@ -10,11 +11,17 @@ const auxiliary = (reader) => {
 };
 const state = (reader) =>
     reader.u8() ? Array.from({ length: 9 }, () => reader.u32()) : [0, 0, 0, 0, 0, 0, 1252, 1033, 1033];
-const mid = (entry) => crypto.createHash('sha256').update(entry.id).digest().readUInt32LE() & 0x7fffffff;
+const { mid } = directory;
+const REQUEST_TYPES = new Set(('Connect Execute Disconnect NotificationWait PING Bind Unbind CompareMIds DNToMId GetMatches GetPropList GetProps GetSpecialTable GetTemplateInfo ModLinkAtt ModProps QueryColumns QueryRows ResolveNames ResortRestriction SeekEntries UpdateStat GetMailboxUrl GetAddressBookUrl').split(' '));
 class Mapi {
     constructor(mail) {
         this.mail = mail;
         this.sessions = new Map();
+    }
+    diagnostic(event, details) {
+        if (this.mail.configuration?.mapiDiagnostics !== true) return;
+        // Only explicit protocol metadata; never request bodies, names, cookies or credentials.
+        try { console.error('[coremx-mapi]', JSON.stringify({ event, ...details })); } catch {}
     }
     reply(headers, body, code = 0, session) {
         const requestType = /^[A-Za-z]{1,32}$/.test(headers['x-requesttype'] || '')
@@ -31,7 +38,8 @@ class Mapi {
             ['x-requesttype', requestType],
             ['x-requestid', clean(headers['x-requestid'])],
             ['x-responsecode', String(code)],
-            ['x-serverapplication', 'CoreMX/0.1'],
+            // Required wire syntax (MS-OXCMAPIHTTP 2.2.3.3.7), not product certification.
+            ['x-serverapplication', 'Exchange/15.00.0000.000'],
             ['x-pendingperiod', '15000'],
             ['x-expirationinfo', String(TTL)]
         ];
@@ -43,10 +51,10 @@ class Mapi {
             ])
                 output.push([
                     'set-cookie',
-                    `${name}=${value}; Path=/mapi/; Secure; HttpOnly; SameSite=Strict`
+                    `${name}=${value}; Path=/mapi/${session.endpoint === 'mail' ? 'emsmdb' : 'nspi'}/; Secure; HttpOnly; SameSite=Strict`
                 ]);
         const prefix = Buffer.from(
-            `PROCESSING\r\nDONE\r\nX-ResponseCode: ${code}\r\nX-ElapsedTime: 0\r\nX-StartTime: ${new Date().toISOString()}\r\n\r\n`
+            `PROCESSING\r\nDONE\r\nX-ResponseCode: ${code}\r\nX-ElapsedTime: 0\r\nX-StartTime: ${new Date().toUTCString()}\r\n\r\n`
         );
         return { status: 200, headers: output, body: Buffer.concat([prefix, body || Buffer.alloc(0)]) };
     }
@@ -103,9 +111,13 @@ class Mapi {
             (type === 'Connect' && endpoint === 'mail') || (type === 'Bind' && endpoint === 'directory');
         const r = new Reader(bytes);
         if (creating) {
+            const replacing = session && session.endpoint === endpoint &&
+                session.mailbox === auth.mailbox.id && session.owner === auth.mailbox.owner &&
+                session.device === auth.device.id ? session : null;
+            if (replacing?.busy) return this.reply(headers, null, 15);
             if (
-                this.sessions.size >= 32 ||
-                [...this.sessions.values()].filter((s) => s.device === auth.device.id).length >= 4
+                this.sessions.size - (replacing ? 1 : 0) >= 32 ||
+                [...this.sessions.values()].filter((s) => s.device === auth.device.id && s !== replacing).length >= 4
             )
                 return { status: 503, headers: [['retry-after', '60']], body: '' };
             try {
@@ -148,6 +160,7 @@ class Mapi {
                     nextHandle: 0,
                     busy: false
                 };
+                if (replacing) this.sessions.delete(replacing.id);
                 this.sessions.set(session.id, session);
                 return this.reply(headers, body, 0, session);
             } catch {
@@ -182,10 +195,12 @@ class Mapi {
                 if (flags & ~7 || max < 8 || max > 262144) throw new Error('Invalid Execute options');
                 try {
                     const result = await this.mail.store.withContext({ auth }, () =>
-                        rops.execute(this.mail, auth, session, buffer, max)
+                        rops.execute(this.mail, auth, session, buffer, max, (event, fields) => this.diagnostic(event, fields))
                     );
                     body = new Writer().u32(0).u32(0).u32(0).sized(result).u32(0).finish();
                 } catch (error) {
+                    this.diagnostic('execute-error', { code: error.mapiCode || 0,
+                        unsupportedRop: /^Unsupported ROP: ([a-f0-9]{1,2})$/.exec(error.message)?.[1] || null });
                     if (!error.mapiCode) throw error;
                     body = new Writer().u32(0).u32(error.mapiCode).u32(0).u32(0).u32(0).finish();
                 }
@@ -193,13 +208,20 @@ class Mapi {
                 (type === 'Disconnect' && endpoint === 'mail') ||
                 (type === 'Unbind' && endpoint === 'directory')
             ) {
-                r.u32();
+                if (type === 'Unbind') r.u32();
                 auxiliary(r);
                 this.sessions.delete(session.id);
                 body = new Writer().u32(0).u32(0).u32(0).finish();
+            } else if (type === 'DNToMId' && endpoint === 'directory') {
+                body = await this.directoryIds(r);
+            } else if (type === 'GetProps' && endpoint === 'directory') {
+                body = await this.directoryProperties(r, session);
             } else if (type === 'QueryRows' && endpoint === 'directory') {
-                body = await this.directoryRows(r);
-            } else return this.reply(headers, null, 5);
+                body = await this.directoryRows(r, session);
+            } else {
+                this.diagnostic('unsupported-request', { endpoint, requestType: REQUEST_TYPES.has(type) ? type : 'unknown' });
+                return this.reply(headers, null, 5);
+            }
             const sequence = session.sequence;
             session.sequence = token();
             session.expires = Date.now() + TTL;
@@ -212,8 +234,40 @@ class Mapi {
             session.busy = false;
         }
     }
-    async directoryRows(r) {
-        r.u32();
+    async directoryProperties(r, session) {
+        const flags = r.u32(), stat = state(r);
+        const count = r.u8() ? r.u32() : null;
+        if (count !== null && count > 100) throw new Error('Directory property limit');
+        const tags = count === null ? directory.DEFAULT_TAGS : Array.from({ length: count }, () => r.u32());
+        auxiliary(r);
+        this.diagnostic('directory-properties', { flags, codepage: stat[6], tags: tags.map(tag => tag.toString(16)) });
+        const error = code => new Writer().u32(0).u32(code).u32(stat[6]).u8(0).u32(0).finish();
+        if (stat[1] !== 0) return error(0x80040405);
+        if (![1252, 1200].includes(stat[6]) || (stat[6] === 1200 && tags.some(tag => (tag & 0xffff) === 30)))
+            return error(0x8004011e);
+        const all = await this.mail.search.directory();
+        if (new Set(all.map(mid)).size !== all.length) throw new Error('Directory identifier collision');
+        const entry = all.find(entry => mid(entry) === stat[2]);
+        const result = directory.tagged(entry, tags, { ephemeral: !!(flags & 2), serverId: session.mailbox });
+        if (result.bytes.length > 128 * 1024) return error(0x80040403);
+        return new Writer().u32(0).u32(result.missing ? 0x00040380 : 0).u32(stat[6]).u8(255).bytes(result.bytes).u32(0).finish();
+    }
+    async directoryIds(r) {
+        r.u32(); // Reserved: MS-OXCMAPIHTTP 2.2.5.4.1 requires the server to ignore it.
+        const count = r.u8() ? r.u32() : 0;
+        if (count > 1000) throw new Error('Directory name limit');
+        const names = Array.from({ length: count }, () => r.string().toLowerCase());
+        auxiliary(r);
+        const all = await this.mail.search.directory();
+        if (new Set(all.map(mid)).size !== all.length) throw new Error('Directory identifier collision');
+        const ids = new Map(all.map(entry => [rops.dn(entry).toLowerCase(), mid(entry)]));
+        const w = new Writer().u32(0).u32(0).u8(255).u32(count);
+        // NSPI preserves input order and represents unknown/hidden DNs with zero.
+        for (const name of names) w.u32(ids.get(name) || 0);
+        return w.u32(0).finish();
+    }
+    async directoryRows(r, session) {
+        const flags = r.u32();
         const stat = state(r),
             count = r.u32();
         if (count > 1000 || stat[1] !== 0 || stat[6] !== 1252)
@@ -243,27 +297,7 @@ class Mapi {
         w.u8(255).u32(columns.length);
         for (const tag of columns) w.u32(tag);
         w.u32(selected.length);
-        for (const entry of selected) {
-            w.u8(1);
-            for (const tag of columns) {
-                const value = {
-                    0x3001: entry.name,
-                    0x3002: 'EX',
-                    0x3003: rops.dn(entry),
-                    0x39fe: entry.email,
-                    0x3000: mid(entry),
-                    0x0ffe: 6,
-                    0x3900: 0
-                }[tag >>> 16];
-                const encoded = value === undefined ? null : rops.encodeValue(tag, value);
-                if (!encoded) w.u8(10).u32(0x8004010f);
-                else {
-                    w.u8(0);
-                    if ([30, 31, 258].includes(tag & 0xffff)) w.u8(255);
-                    w.bytes(encoded);
-                }
-            }
-        }
+        for (const entry of selected) w.bytes(directory.row(entry, columns, { ephemeral: !!(flags & 2), serverId: session.mailbox }));
         return w.u32(0).finish();
     }
 }

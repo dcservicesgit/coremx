@@ -1,0 +1,39 @@
+# Classic Outlook acceptance lab
+
+On 15 November 2026 the user explicitly authorized the existing Windows VM on the local Proxmox testserver for Office installation and Outlook testing. This expands the earlier CoreMX fixture scope; the historical statement that Windows VM 100 was unchanged applied to the preceding campaigns.
+
+## Owned test changes
+
+- Proxmox node: pinned `root@192.168.11.101`, hostname `testserver`.
+- Windows VM: **100**, `central-lab-win25`, hostname `CENTRAL-WIN25`, Windows Server 2025 Standard Evaluation, `192.168.11.50`.
+- A new disk snapshot, **`coremx-before-office-20261115`**, preserves the pre-install state. The original `clean-windows-20261109` snapshot remains. Do not restore either snapshot without coordinating other work on this shared test/build guest.
+- Office LTSC Professional Plus 2024 x64, English UK, installed from Microsoft's Office CDN using the official signed ODT `16.0.20430.20146`. Classic Outlook is **`16.0.17932.21140`**. Microsoft signatures were checked before running the downloader/extracted setup and on the installed Outlook executable.
+- After first launch the vendor licensing report showed **`OOB_GRACE`, 29 days / 43,197 minutes remaining**. No activation, KMS override, purchased key or grace reset was performed. This records the observed initial state; it does not provide a permanent Office licence.
+- Account `coremx-outlook` is a separate non-administrator, expires after 14 days, and belongs to Remote Desktop Users. Its generated credential is restricted campaign state. Existing Administrator access and profiles are retained.
+- NLA remains required. A dedicated RDP firewall rule permits only the Proxmox node IP, reached through a workstation loopback SSH tunnel. The previous RDP/service settings are retained at `C:\CoreMXLab\Outlook\desktop-before.json`.
+- Windows hosts mappings for `mail.coremx.test` and `autodiscover.alpha.coremx.test` point to the owned CoreMX VM. Original hosts content is preserved. The lab CA is trusted only in the test user's certificate store; its displayed fingerprint was checked before consent.
+- Only Windows VM 100 gains HTTPS access through the owned mail VM's lab firewall. Existing public-SMTP egress restrictions remain. No public DNS, production mailbox or internet SMTP destination is changed.
+
+## Installation and desktop tools
+
+`scripts/lab/windows-guest.py` launches PowerShell through the trusted Proxmox guest agent. Obtain the Windows SSH **public** host key through that channel before using `--ssh`; the campaign stores it in ignored `windows/known_hosts`. Never disable SSH host verification. Scripts refuse an unexpected node/VM/Windows hostname.
+
+The guarded setup scripts are `install-outlook.ps1`, `prepare-outlook-desktop.ps1`, `register-outlook-desktop.ps1`, `prepare-outlook-network.ps1` and `verify-outlook-install.ps1`. Installation refuses an existing Office product and never removes one or forces applications closed. A second installation is deliberately rejected. The verifier reads licensing status after first launch, when Office has provisioned its default initial licensing state.
+
+The desktop runner uses an owned scheduled task in the existing interactive test-user session. `outlook-desktop.py` submits private JSON actions, waits for matching results and writes screenshots/UI trees to restricted ignored campaign files. It supports inspection, launch, input and invocation; legacy Office controls use their observed bounds when UI Automation cannot invoke them. Windows credential prompts can require keyboard input through the RDP client. Passwords must travel through private files/stdin, never shell arguments or logs. RDP certificates are pinned using fingerprints read over trusted Windows SSH. Local RDP tools were extracted into the workspace cache; host system packages were not installed.
+
+The `--outlook-device` flag on `browser-deployed.cjs --login --passkey` issues a separate MAPI credential for **`admin@alpha.coremx.test`** through the actual passkey-authenticated administration API. It refuses to overwrite an existing credential. `--revoke-outlook-device` explicitly revokes it. Neither flag prints its secret.
+
+## Protocol diagnostics and deployment
+
+`install-outlook-diagnostics.sh` enables an owned nginx access log containing paths, method/status, MAPI request type/capability and user-agent metadata. Authentication headers, cookies and message bodies are excluded. The previous nginx site is retained under `/var/lib/coremx-lab-checkpoints/outlook-diagnostics-20261115`.
+
+`deploy-outlook-mapi.sh` deploys only CoreMX product modules from `incoming/outlook-coremx` into the owned mail VM, retaining the original modules and configuration. It enables explicit `coremx.mapiDiagnostics: true` for this fixture and waits for a new application PID plus strict-TLS readiness. Those diagnostics contain operation IDs/status, numeric flags, property tags and counts; they omit bodies, credentials, cookies, distinguished names and property-name strings. Normal deployments leave the flag unset/false.
+
+The campaign compares actual Outlook requests with Microsoft's [MAPI/HTTP specification](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmapihttp/d502edcf-0b22-42f2-8500-019f00d60245), [NSPI processing rules](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxnspi/fdad11ee-3b5d-41a8-852e-fc32f4a3eabe) and [named-property processing](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcprpt/6dc2435e-67ef-4403-80ca-002b1f081116). Copies of official specification downloads remain ignored research inputs.
+
+## Acceptance boundary
+
+Office installation, first launch, the initial grace state, actual private-domain Autodiscover/authentication, creation of an Exchange profile and progression to mailbox Execute requests have been observed. These results establish a real classic-Outlook test fixture. They do not yet establish mailbox opening, send/receive, cached/offline synchronization, notification delivery, attachment/PIM workflows or production compatibility. Consult [MAPI gaps](mapi.md) and the latest [acceptance ledger](live-acceptance.md) before making a client-support claim.
+
+Cached mode currently stops at `RopSynchronizationConfigure` (`0x70`). The synthetic profile was then switched to online mode using Account Settings → Change → clear **Use Cached Exchange Mode**; that setting is retained. Online mode exposes additional address-type, notification and sort requests and still cannot open the default folders. Re-enable cached mode through the same UI when qualifying synchronization; online-mode results cannot establish offline support.

@@ -1,0 +1,92 @@
+# Runs as the isolated interactive test user through its owned scheduled task.
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$root='C:\CoreMXLab\OutlookClient'
+if ($env:COMPUTERNAME -ne 'CENTRAL-WIN25' -or $env:USERNAME -ne 'coremx-outlook') { throw 'Wrong test desktop' }
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms,System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CoreMXWindow {
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+ public static void Click(int x, int y) { SetCursorPos(x,y); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
+}
+'@
+$result=@{ Completed=$false; User=$env:USERNAME; Session=(Get-Process -Id $PID).SessionId; At=[DateTime]::UtcNow.ToString('o') }
+try {
+    $action=Get-Content "$root\action.json" -Raw | ConvertFrom-Json
+    $result.RequestId=$action.RequestId
+    $result.Action=$action.Type
+    $desktop=[Windows.Automation.AutomationElement]::RootElement
+    if ($action.Type -eq 'prepare') {
+        $cert=New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$root\lab-ca.pem"
+        $store=New-Object Security.Cryptography.X509Certificates.X509Store 'Root','CurrentUser'
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        try { $store.Add($cert) } finally { $store.Close() }
+        $result.TrustedLabCA=$cert.Thumbprint
+        $response=Invoke-WebRequest -UseBasicParsing 'https://mail.coremx.test/healthz'
+        $result.HTTPSStatus=$response.StatusCode
+    } elseif ($action.Type -eq 'launch') {
+        $exe='C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE'
+        if (-not (Test-Path $exe)) { throw 'Classic Outlook not installed' }
+        Start-Process $exe -ArgumentList '/profiles'
+    } elseif ($action.Type -eq 'keys') {
+        if ($action.Window) {
+            $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -match $action.Window })
+            if ($windows.Count -ne 1) { throw 'Expected one keyboard target window' }
+            [CoreMXWindow]::SetForegroundWindow([IntPtr]$windows[0].Current.NativeWindowHandle) | Out-Null
+        }
+        [Windows.Forms.SendKeys]::SendWait($action.Keys)
+    } elseif ($action.Type -in @('invoke','set')) {
+        $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition))
+        $window=@($windows | Where-Object { $_.Current.Name -match $action.Window })
+        if ($window.Count -ne 1) { throw "Expected one target window; found $($window.Count)" }
+        [CoreMXWindow]::SetForegroundWindow([IntPtr]$window[0].Current.NativeWindowHandle) | Out-Null
+        $controls=@($window[0].FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition))
+        $target=@($controls | Where-Object {
+            (-not $_.Current.IsOffscreen) -and
+            ((-not $action.Name) -or $_.Current.Name -eq $action.Name) -and
+            ((-not $action.AutomationId) -or $_.Current.AutomationId -eq $action.AutomationId) -and
+            ((-not $action.ControlType) -or $_.Current.ControlType.ProgrammaticName -eq ('ControlType.'+$action.ControlType))
+        })
+        if ($target.Count -ne 1) { throw "Expected one target control; found $($target.Count)" }
+        if ($action.Type -eq 'set') {
+            try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
+            catch { $pattern=$null }
+            if ($pattern) { $pattern.SetValue($action.Value) }
+            else {
+                $bounds=$target[0].Current.BoundingRectangle
+                [CoreMXWindow]::Click([int]($bounds.X+$bounds.Width/2),[int]($bounds.Y+$bounds.Height/2))
+                [Windows.Forms.SendKeys]::SendWait('^a')
+                $escaped=[regex]::Replace([string]$action.Value,'[+^%~(){}\[\]]',{ param($m) '{'+$m.Value+'}' })
+                [Windows.Forms.SendKeys]::SendWait($escaped)
+            }
+        } else {
+            try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern) }
+            catch { $pattern=$null }
+            if ($pattern) { $pattern.Invoke() }
+            else {
+                $bounds=$target[0].Current.BoundingRectangle
+                [CoreMXWindow]::Click([int]($bounds.X+$bounds.Width/2),[int]($bounds.Y+$bounds.Height/2))
+            }
+        }
+    } elseif ($action.Type -ne 'inspect') { throw 'Unsupported desktop action' }
+    Start-Sleep -Milliseconds 700
+    $result.Completed=$true
+} catch { $result.Error=$_.Exception.Message }
+try {
+    $desktop=[Windows.Automation.AutomationElement]::RootElement
+    $result.Windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+        $w=$_
+        @{ Name=$w.Current.Name; Class=$w.Current.ClassName; ProcessId=$w.Current.ProcessId; Controls=@($w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | Select-Object -First 250 | ForEach-Object { @{ Name=$_.Current.Name; AutomationId=$_.Current.AutomationId; ControlType=$_.Current.ControlType.ProgrammaticName; Enabled=$_.Current.IsEnabled; Offscreen=$_.Current.IsOffscreen; Password=$_.Current.IsPassword } }) }
+    })
+    $bounds=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bitmap=New-Object Drawing.Bitmap $bounds.Width,$bounds.Height
+    $graphics=[Drawing.Graphics]::FromImage($bitmap)
+    $graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size)
+    $bitmap.Save("$root\desktop.png",[Drawing.Imaging.ImageFormat]::Png)
+    $graphics.Dispose(); $bitmap.Dispose()
+} catch { $result.CaptureError=$_.Exception.Message }
+$result | ConvertTo-Json -Depth 8 | Set-Content "$root\result.json" -Encoding UTF8

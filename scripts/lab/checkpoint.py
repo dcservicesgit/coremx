@@ -24,6 +24,14 @@ product_files = ['server/coremx/store.js', 'server/coremx/checkpoint.js', 'serve
     'portal/pages/mail/index.vue', 'portal/pages/coremx/index.vue', 'portal/pages/admin/auth/index.vue',
     'portal/assets/coremx-webmail.css', 'portal/assets/coremx-shell.css', 'portal/plugins/vuetify.ts',
     'portal/layouts/default.vue', 'portal/layouts/light.vue', 'portal/components/CentralAuthShell.vue']
+product_files += sorted(str(path.relative_to(ROOT)) for path in (ROOT / 'server/coremx').glob('mapi*.js'))
+product_files += ['test/mapi.test.js', 'scripts/lab/install-outlook.ps1',
+    'scripts/lab/verify-outlook-install.ps1', 'scripts/lab/prepare-outlook-desktop.ps1',
+    'scripts/lab/prepare-outlook-network.ps1', 'scripts/lab/register-outlook-desktop.ps1',
+    'scripts/lab/outlook-desktop-action.ps1', 'scripts/lab/outlook-desktop.py',
+    'scripts/lab/windows-guest.py', 'scripts/lab/install-outlook-diagnostics.sh',
+    'scripts/lab/deploy-outlook-mapi.sh', 'scripts/lab/outlook-device-deployed.cjs',
+    'scripts/lab/protocol-deployed.cjs', 'scripts/lab/browser-deployed.cjs']
 manifest = {'coremx_revision': git(ROOT, 'rev-parse', 'HEAD'),
     'central_revision': git(central, 'rev-parse', 'HEAD'),
     'central_patch_sha256': digest(RELEASE / 'central-integration.patch'),
@@ -65,5 +73,11 @@ manifest['minimal_ui_qualification_sha256'] = {name: digest(RELEASE.parent / nam
     'minimal-deployed-administration.png', 'minimal-deployed-security.png']
     if (RELEASE.parent / name).exists()}
 RELEASE.mkdir(parents=True, exist_ok=True)
+manifest['outlook_lab_qualification_sha256'] = {name: digest(RELEASE.parent / 'windows' / name) for name in [
+    'verified-install.json', 'coremx-outlook-regressions.log', 'mapi-replica-tests.log',
+    'mapi-replica-deploy.log', 'replica-client-diagnostics.log',
+    'replica-after-request-summary.log', 'replica-after-request.png',
+    'online-client-diagnostics.log', 'online-after-request-summary.log', 'online-after-request.png']
+    if (RELEASE.parent / 'windows' / name).exists()}
 (RELEASE / 'inputs.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(json.dumps(manifest, indent=2))

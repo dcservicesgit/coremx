@@ -127,7 +127,7 @@ async function mapi(api, prior, evidence) {
         assert.deepEqual(read.operations.take(8), Buffer.from('0201000000000000', 'hex'));
         assert.deepEqual(read.operations.take(8), Buffer.from('0701000000000100', 'hex'));
         assert.equal(read.operations.string(true), 'Inbox'); read.operations.end();
-        const disconnected = await call('Disconnect', new Writer().u32(0).u32(0).finish());
+        const disconnected = await call('Disconnect', new Writer().u32(0).finish());
         assert.equal(disconnected.headers['x-responsecode'], '0');
         await api('revokeDevice', { device: device.id }); revoked = true;
         assert.equal((await call('Connect', new Writer().string(dn(box)).u32(0).u32(1252).u32(1033).u32(1033).u32(0).finish())).status, 401);

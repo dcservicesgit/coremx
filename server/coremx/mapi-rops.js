@@ -5,6 +5,9 @@ const composition = require('./mapi-compose');
 const attachment = require('./mapi-attachments');
 const streams = require('./mapi-streams');
 const state = require('./mapi-state');
+const named = require('./mapi-names');
+const objectProperties = require('./mapi-object-properties');
+const replicas = require('./mapi-replicas');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -68,6 +71,24 @@ function decode(bytes) {
         if (ops.length >= 256) throw new Error('MAPI operation limit');
         const op = { id: r.u8(), logon: r.u8(), input: r.u8() };
         switch (op.id) {
+            case 0x7f:
+                op.idCount = r.u32();
+                break;
+            case 0x56:
+                op.flags = r.u8();
+                {
+                    const count = r.u16();
+                    if (count > 256) throw new Error('MAPI named-property limit');
+                    op.names = Array.from({ length: count }, () => named.decode(r));
+                }
+                break;
+            case 0x55:
+                {
+                    const count = r.u16();
+                    if (count > 256) throw new Error('MAPI named-property limit');
+                    op.ids = Array.from({ length: count }, () => r.u16());
+                }
+                break;
             case 0x01:
             case 0x7b:
             case 0x17:
@@ -202,6 +223,9 @@ async function property(mail, box, object, tag, cache = {}) {
     if (object.type === 'attachment') return attachment.property(mail, object, tag, cache);
     const scope = mail.store.forMailbox(box.id),
         id = tag >>> 16;
+    if (object.type === 'folder' && !folders(scope).some(folder => folder.id === object.id)) return undefined;
+    const clientValue = objectProperties.read(scope, object, tag);
+    if (clientValue !== undefined) return clientValue;
     const types = [
         0x3001, 0x3613, 0x0037, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
     ].includes(id)
@@ -350,19 +374,25 @@ function tableRows(scope, object, objects) {
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
 }
-async function execute(mail, auth, session, bytes, maxOut) {
+async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}) {
     const { handles, ops } = decode(bytes),
         box = auth.mailbox,
         scope = mail.store.forMailbox(box.id);
     // Reserve every response before any durable mutation. A small client output
     // buffer must never leave a saved/submitted message behind an unreturned handle.
-    if (ops.some((op) => [0x0c, 0x32, 0x11].includes(op.id))) {
+    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
         const bound = ops.reduce(
             (total, op) =>
                 total +
                 6 +
                 (op.id === 0xfe
                     ? 160
+                    : op.id === 0x7f
+                      ? 22
+                    : op.id === 0x56
+                      ? 2 + (op.names.length || named.LIMIT) * 2
+                    : op.id === 0x55
+                      ? 2 + op.ids.length * 272
                     : op.id === 0x0a
                       ? 2 + op.properties.length * 10
                       : op.id === 0x07
@@ -397,6 +427,14 @@ async function execute(mail, auth, session, bytes, maxOut) {
         handles[op.output] = handle;
     };
     for (const op of ops) {
+        const trace = code => diagnostic('rop-result', {
+            rop: op.id.toString(16), code, flags: op.flags ?? null,
+            propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
+            objectType: objects.get(handles[op.input])?.type || null,
+            rangeSize: op.idCount ?? null,
+            propertyProblems: op.propertyProblems ?? null,
+            nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null
+        });
         const response = new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input);
         const before = state.clone(objects),
             beforeHandles = [...handles],
@@ -439,9 +477,32 @@ async function execute(mail, auth, session, bytes, maxOut) {
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x7f: {
+                        if (object.type !== 'logon') fail();
+                        const range = await replicas.allocate(scope,op.idCount);
+                        body.bytes(guid(range.guid)).bytes(range.globalCount);
+                        break;
+                    }
+                    case 0x56: {
+                        if (!['logon', 'folder', 'message', 'attachment'].includes(object.type) ||
+                            ![0,2].includes(op.flags) || (!op.names.length && object.type !== 'logon')) fail(0x80070057);
+                        const ids = await named.ids(scope, op.names, op.flags === 2);
+                        op.unresolvedNames = ids.filter(id => !id).length;
+                        body.u16(ids.length);
+                        for (const id of ids) body.u16(id);
+                        break;
+                    }
+                    case 0x55: {
+                        if (!['logon', 'folder', 'message', 'attachment'].includes(object.type)) fail();
+                        const names = named.names(scope, op.ids);
+                        body.u16(names.length);
+                        for (const name of names) body.bytes(named.encode(name));
+                        break;
+                    }
                     case 0x01:
                         state.release(objects, handles[op.input]);
                         handles[op.input] = 0xffffffff;
+                        trace(0);
                         continue;
                     case 0x7b:
                         if (object.type !== 'logon') fail();
@@ -498,6 +559,14 @@ async function execute(mail, auth, session, bytes, maxOut) {
                         break;
                     }
                     case 0x0a: {
+                        if (['folder','logon'].includes(object.type)) {
+                            const problems = await objectProperties.set(scope, object, op.properties, (current, candidate) =>
+                                candidate.type === 'logon' ? candidate.id === box.id : candidate.type === 'folder' && folders(current).some(folder => folder.id === candidate.id));
+                            op.propertyProblems = problems.length;
+                            body.u16(problems.length);
+                            for (const p of problems) body.u16(p.index).u32(p.tag).u32(p.code);
+                            break;
+                        }
                         if (object.type === 'attachment')
                             await attachment.writable(mail, auth, object, objects);
                         else if (object.type === 'message') await composition.prepare(mail, auth, object);
@@ -521,6 +590,7 @@ async function execute(mail, auth, session, bytes, maxOut) {
                                 object.dirty = true;
                             } else problems.push({ index, tag: p.tag });
                         }
+                        op.propertyProblems = problems.length;
                         body.u16(problems.length);
                         for (const p of problems) body.u16(p.index).u32(p.tag).u32(NOT_SUPPORTED);
                         break;
@@ -750,12 +820,14 @@ async function execute(mail, auth, session, bytes, maxOut) {
                 }
             }
             if (state.size(objects) > state.LIMIT) fail(0x8007000e);
+            trace(0);
             out.push(response.u32(0).bytes(body.finish()).finish());
         } catch (error) {
             if (mail.store.failed) throw error;
             objects = before;
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
+            trace(error.mapiCode || 0x80004005);
             response.u32(error.mapiCode || 0x80004005);
             if ([0x2c, 0x2d].includes(op.id)) response.u16(0);
             out.push(response.finish());

@@ -125,10 +125,222 @@ function setProperties(entries) {
     const bytes = properties.finish();
     return new Writer().u16(bytes.length).bytes(bytes);
 }
+function nameRequest(names, flags = 2) {
+    const w = new Writer().u8(flags).u16(names.length);
+    for (const name of names) {
+        w.u8(name.nameKind).bytes(Buffer.from(name.guid, 'hex'));
+        if (name.nameKind === 0) w.u32(name.lid);
+        else {
+            const bytes = Buffer.from(name.name + '\0', 'utf16le');
+            w.u8(bytes.length).bytes(bytes);
+        }
+    }
+    return w;
+}
+
+test('Outlook named-property IDs survive restart and reverse correctly without changing native property IDs', async t => {
+    const c = await mailboxSession(t);
+    const common = '0820060000000000c000000000000046';
+    const a = { nameKind: 0, guid: common, lid: 0x8501 };
+    const b = { nameKind: 1, guid: common, name: 'Résumé' };
+    const headers = { nameKind: 1, guid: '8603020000000000c000000000000046', name: 'X-Lab-Header' };
+    const native = { nameKind: 0, guid: '2803020000000000c000000000000046', lid: 0x3001 };
+    const unmapped = await c.rop(0x56, 0, nameRequest([a], 0));
+    assert.equal(unmapped.r.u16(), 1); assert.equal(unmapped.r.u16(), 0); unmapped.r.end();
+    const result = await c.rop(0x56, 0, nameRequest([a, b, headers, { ...headers, name: 'x-lab-header' }, native, a]));
+    assert.equal(result.r.u16(), 6);
+    const ids = Array.from({ length: 6 }, () => result.r.u16()); result.r.end();
+    assert.ok(ids[0] > 0x8000 && ids[0] < 0xffff);
+    assert.equal(new Set(ids.slice(0,3)).size, 3);
+    assert.equal(ids[2], ids[3]); assert.equal(ids[4], 0x3001); assert.equal(ids[5], ids[0]);
+    const reverse = await c.rop(0x55, 0, new Writer().u16(4).u16(ids[0]).u16(ids[1]).u16(0x3001).u16(0xfffe));
+    assert.equal(reverse.r.u16(), 4);
+    assert.equal(reverse.r.u8(), 0); assert.equal(reverse.r.take(16).toString('hex'), common); assert.equal(reverse.r.u32(), a.lid);
+    assert.equal(reverse.r.u8(), 1); assert.equal(reverse.r.take(16).toString('hex'), common);
+    const text = new Reader(reverse.r.take(reverse.r.u8())); assert.equal(text.string(true), 'Résumé'); text.end();
+    assert.equal(reverse.r.u8(), 0); assert.equal(reverse.r.take(16).toString('hex'), native.guid); assert.equal(reverse.r.u32(), 0x3001);
+    assert.equal(reverse.r.u8(), 255); reverse.r.end();
+    const listed = await c.rop(0x56, 0, nameRequest([], 0));
+    assert.equal(listed.r.u16(), 3); assert.deepEqual([listed.r.u16(),listed.r.u16(),listed.r.u16()], ids.slice(0,3)); listed.r.end();
+    await c.f.store.checkpoint();
+    await c.f.restart();
+    const named = require('../server/coremx/mapi-names');
+    assert.deepEqual(await named.ids(c.f.scope, [b,a], false), [ids[1],ids[0]]);
+    assert.equal(c.f.scope.list('mapiNamedProperties').length, 3);
+});
+
+test('Outlook named-property registration is mailbox-scoped and serializes concurrent creation', async t => {
+    const f = await fixture(t), named = require('../server/coremx/mapi-names');
+    const a = { nameKind: 0, guid: '0820060000000000c000000000000046', lid: 1 };
+    const b = { ...a, lid: 2 };
+    const [first, second] = await Promise.all([named.ids(f.scope, [a,b], true), named.ids(f.scope, [b,a], true)]);
+    assert.deepEqual(first, second.slice().reverse());
+    assert.equal(f.scope.list('mapiNamedProperties').length, 2);
+    const box = await f.mail.createMailbox({ email: 'bob@example.test', owner: 'bob' });
+    const other = f.store.forMailbox(box.id);
+    assert.equal((await named.ids(other, [b], true))[0], first[0]);
+    assert.equal(named.names(f.scope, [first[0]])[0].lid, 1);
+    assert.equal(named.names(other, [first[0]])[0].lid, 2);
+});
+
+test('Outlook named-property creation rejects undersized replies and malformed names before durable mutation', async t => {
+    const c = await mailboxSession(t);
+    const name = { nameKind: 0, guid: '0820060000000000c000000000000046', lid: 0x8501 };
+    const op = new Writer().u8(0x56).u8(0).u8(0).bytes(nameRequest([name]).finish()).finish();
+    const response = await c.call('Execute', executeBody(op, c.handles, 32));
+    const r = new Reader(response.body); assert.equal(r.u32(), 0); assert.equal(r.u32(), 0x8007007a);
+    assert.equal(c.f.scope.list('mapiNamedProperties').length, 0);
+    const malformed = new Writer().u8(0x56).u8(0).u8(0).u8(2).u16(1).u8(1).bytes(Buffer.alloc(16)).u8(3).bytes(Buffer.from([65,0,0])).finish();
+    const bad = await c.call('Execute', executeBody(malformed, c.handles));
+    const error = new Reader(bad.body); assert.equal(error.u32(), 0); assert.equal(error.u32(), 0x80070057);
+    assert.equal(c.f.scope.list('mapiNamedProperties').length, 0);
+    const valid = await c.rop(0x56, 0, nameRequest([name]));
+    assert.equal(valid.r.u16(), 1); assert.ok(valid.r.u16() > 0x8000);
+});
+
+test('Outlook Disconnect consumes only its auxiliary buffer and invalidates the mailbox context', async t => {
+    const c = await client(t);
+    await c.connect();
+    const response = await c.call('Disconnect', new Writer().u32(0).finish());
+    assert.equal(response.headers['x-responsecode'], '0');
+    assert.equal((await c.call('Execute', executeBody(logon(c.f.box), [0xffffffff]))).headers['x-responsecode'], '10');
+});
+
+test('Outlook named-property exhaustion never partially registers a request', async t => {
+    const f = await fixture(t), named = require('../server/coremx/mapi-names');
+    const crypto = require('node:crypto');
+    const guid = '0820060000000000c000000000000046';
+    for (let start = 0; start < 4095; start += 500) {
+        await f.scope.transaction('named-quota-fixture:' + start, () => Array.from({ length: Math.min(500,4095-start) }, (_,offset) => {
+            const name = { nameKind: 0, guid, lid: start+offset };
+            return { collection:'mapiNamedProperties', id:crypto.createHash('sha256').update(JSON.stringify(name)).digest('hex'), value:{ ...name, propertyId:0x8001+start+offset } };
+        }));
+    }
+    await assert.rejects(named.ids(f.scope, [{ nameKind:0,guid,lid:5000 },{ nameKind:0,guid,lid:5001 }],true), error => error.mapiCode === 0x8007000e);
+    assert.equal(f.scope.list('mapiNamedProperties').length,4095);
+    assert.equal(f.store.failed,false);
+});
+
+test('Outlook named-property writes require a durable acknowledgement and recheck credential revocation', async t => {
+    const f = await fixture(t), named = require('../server/coremx/mapi-names');
+    const name = { nameKind:0,guid:'0820060000000000c000000000000046',lid:0x8501 };
+    await f.mail.revokeDevice(f.auth.device.id);
+    await assert.rejects(f.store.withContext({ auth:f.auth }, () => named.ids(f.scope,[name],true)), /Device unavailable/);
+    assert.equal(f.scope.list('mapiNamedProperties').length,0);
+    f.store.kv.setDurable = async () => { throw new Error('Synthetic durable write failure'); };
+    await assert.rejects(named.ids(f.scope,[name],true), /Synthetic durable write failure/);
+    assert.equal(f.store.failed,true);
+    assert.equal(f.scope.list('mapiNamedProperties').length,0);
+});
+
+test('Opt-in MAPI diagnostics contain operation metadata without credentials, DNs or property-name strings', async t => {
+    const c = await mailboxSession(t);
+    const lines = [], original = console.error;
+    console.error = (...args) => lines.push(args.join(' '));
+    try {
+        c.f.mail.configuration = { mapiDiagnostics:true };
+        const name = { nameKind:1,guid:'0820060000000000c000000000000046',name:'Private field name' };
+        await c.rop(0x56, 0, nameRequest([name]));
+        await c.call('PrivateSecretMethod');
+    } finally { console.error = original; }
+    const text = lines.join('\n');
+    assert.match(text,/"rop":"56"/);
+    assert.match(text,/"nameCount":1/);
+    for (const forbidden of [c.authorization,dn(c.f.box),'Private field name','PrivateSecretMethod']) assert.equal(text.includes(forbidden),false);
+});
+
+test('Outlook folder client metadata commits durably, reads back exactly and cannot replace service-owned properties', async t => {
+    const c = await mailboxSession(t);
+    const inbox = c.f.scope.list('folders', f => f.type === 2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    const payload = Buffer.from([0,255,128,1,2,3,0]);
+    const set = await c.rop(10,1,setProperties([[0x7c040102,payload],[0x36020003,999]]));
+    assert.equal(set.r.u16(),1); assert.equal(set.r.u16(),1); assert.equal(set.r.u32(),0x36020003); assert.equal(set.r.u32(),0x80040102); set.r.end();
+    const read = await c.rop(7,1,new Writer().u16(4096).u16(1).u16(2).u32(0x7c040102).u32(0x36020003));
+    assert.equal(read.r.u8(),1); assert.equal(read.r.u8(),0); assert.deepEqual(read.r.take(read.r.u16()),payload);
+    assert.equal(read.r.u8(),0); assert.equal(read.r.u32(),0); read.r.end();
+    await c.f.store.checkpoint(); await c.f.restart();
+    const props = require('../server/coremx/mapi-object-properties');
+    assert.deepEqual(props.read(c.f.scope,{ type:'folder',id:inbox.id },0x7c040102),payload);
+    const bob = await c.f.mail.createMailbox({ email:'bob@example.test',owner:'bob' });
+    assert.equal(props.read(c.f.store.forMailbox(bob.id),{ type:'folder',id:inbox.id },0x7c040102),undefined);
+});
+
+test('Outlook folder-property writes reserve reply space and reject stale objects without publication', async t => {
+    const c = await mailboxSession(t);
+    const inbox = c.f.scope.list('folders', f => f.type === 2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    const properties = setProperties([[0x7c040102,Buffer.from('private client metadata')]]);
+    const wire = new Writer().u8(10).u8(0).u8(1).bytes(properties.finish()).finish();
+    const rejected = await c.call('Execute',executeBody(wire,c.handles,32));
+    const r = new Reader(rejected.body); assert.equal(r.u32(),0); assert.equal(r.u32(),0x8007007a);
+    assert.equal(c.f.scope.list('mapiObjectProperties').length,0);
+    const props = require('../server/coremx/mapi-object-properties');
+    await assert.rejects(props.set(c.f.scope,{ type:'folder',id:'deleted-folder' },[{ tag:0x7c040102,value:Buffer.from('x') }],()=>false),error=>error.mapiCode===0x8004010f);
+    assert.equal(c.f.scope.list('mapiObjectProperties').length,0);
+});
+
+test('Outlook folder client metadata enforces per-object bounds and collects removed folder state', async t => {
+    const f = await fixture(t), props = require('../server/coremx/mapi-object-properties');
+    const root = { type:'folder',id:'mapi_root' }, old = { type:'folder',id:'removed-folder' };
+    const payload = Buffer.alloc(65500,7);
+    const [namedId] = await require('../server/coremx/mapi-names').ids(f.scope,[{ nameKind:0,guid:'0820060000000000c000000000000046',lid:0x8501 }],true);
+    const secondTag = namedId * 65536 + 258;
+    assert.deepEqual(await props.set(f.scope,old,[{ tag:0x7c040102,value:payload }],()=>true),[]);
+    const problems = await props.set(f.scope,root,[{ tag:0x7c040102,value:payload },{ tag:secondTag,value:payload }],(_,o)=>o.id!=='removed-folder');
+    assert.equal(problems.length,1); assert.equal(problems[0].tag,secondTag); assert.equal(problems[0].code,0x8007000e);
+    assert.equal(f.scope.list('mapiObjectProperties').length,1);
+    assert.equal(props.read(f.scope,old,0x7c040102),undefined);
+    assert.deepEqual(props.read(f.scope,root,0x7c040102),payload);
+});
+
+test('Outlook local replica ranges use big-endian counters, replay exactly and remain reserved after restart', async t => {
+    const c = await mailboxSession(t);
+    const first = await c.rop(0x7f,0,new Writer().u32(65536));
+    const replica = first.r.take(16);
+    assert.notDeepEqual(replica,require('../server/coremx/mapi-binary').guid(c.f.box.id));
+    assert.equal(first.r.take(6).toString('hex'),'000000000001'); first.r.end();
+    const before = c.f.scope.get('mapiReplicaState','local');
+    const replay = await c.call('Execute',first.wire,{ ...first.response.request,body:Readable.from([first.wire]) });
+    assert.deepEqual(replay.raw,first.response.raw);
+    assert.deepEqual(c.f.scope.get('mapiReplicaState','local'),before);
+    await c.f.store.checkpoint(); await c.f.restart();
+    const next = await require('../server/coremx/mapi-replicas').allocate(c.f.scope,512);
+    assert.deepEqual(require('../server/coremx/mapi-binary').guid(next.guid),replica);
+    assert.equal(next.first,65537); assert.equal(next.globalCount.toString('hex'),'000000010001');
+});
+
+test('Outlook replica ranges serialize concurrent allocation and never wrap or consume rejected requests', async t => {
+    const f = await fixture(t), replicas = require('../server/coremx/mapi-replicas');
+    const ranges = await Promise.all([replicas.allocate(f.scope,512),replicas.allocate(f.scope,65536)]);
+    assert.equal(ranges[0].guid,ranges[1].guid); assert.equal(ranges[1].first,ranges[0].first+512);
+    const prior = f.scope.get('mapiReplicaState','local');
+    for (const count of [0,65537,-1]) await assert.rejects(replicas.allocate(f.scope,count),error=>error.mapiCode===0x80070057);
+    assert.deepEqual(f.scope.get('mapiReplicaState','local'),prior);
+    await f.scope.transaction('replica-exhaustion-fixture',()=>[{ collection:'mapiReplicaState',id:'local',value:{ guid:prior.guid,next:0xffffffffffff } }]);
+    await assert.rejects(replicas.allocate(f.scope,2),error=>error.mapiCode===0x8007000e);
+    assert.equal((await replicas.allocate(f.scope,1)).globalCount.toString('hex'),'ffffffffffff');
+    await assert.rejects(replicas.allocate(f.scope,1),error=>error.mapiCode===0x8007000e);
+    assert.equal(f.store.failed,false);
+});
+
+test('Outlook replica allocation cannot reuse a range after an uncertain durable head acknowledgement', async t => {
+    const f = await fixture(t), replicas = require('../server/coremx/mapi-replicas');
+    const write = f.store.kv.setDurable.bind(f.store.kv);
+    f.store.kv.setDurable = async (key,value) => { await write(key,value); if (key==='coremx:v2:head') throw new Error('Synthetic lost head acknowledgement'); };
+    await assert.rejects(replicas.allocate(f.scope,512),/Synthetic lost head acknowledgement/);
+    assert.equal(f.store.failed,true); assert.equal(f.scope.get('mapiReplicaState','local'),null);
+    f.store.kv.setDurable = write;
+    await f.restart();
+    const next = await replicas.allocate(f.scope,512);
+    assert.equal(next.first,513);
+});
 test('MAPI Connect, Logon and folder property reads use binary wire formats and mailbox data', async (t) => {
     const c = await client(t);
     const connected = await c.connect();
     assert.equal(connected.headers['x-responsecode'], '0');
+    assert.match(connected.headers['x-serverapplication'], /^Exchange\/15\.\d{2}\.\d{4}\.\d{3}$/);
+    assert.match(connected.raw.toString('latin1').split('\r\n\r\n')[0], /X-StartTime: [A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT/);
     const connect = new Reader(connected.body);
     assert.equal(connect.u32(), 0);
     assert.equal(connect.u32(), 0);
@@ -165,6 +377,24 @@ test('MAPI Connect, Logon and folder property reads use binary wire formats and 
     assert.equal(read.operations.string(true), 'Inbox');
     read.operations.end();
 });
+test('MAPI reconnect replaces only its authenticated endpoint context without exhausting the device limit', async t => {
+    const c = await client(t);
+    const first = await c.connect();
+    assert.match(first.headers['set-cookie'], /Path=\/mapi\/emsmdb\//);
+    const second = await c.connect();
+    const originalCookies = second.request.headers.find(([key]) => key === 'cookie')[1];
+    for (let index = 0; index < 8; index++) assert.equal((await c.connect()).headers['x-responsecode'], '0');
+    const stale = await c.call('Execute', executeBody(logon(c.f.box), [0xffffffff]), {
+        headers: first.request.headers.map(([key, value]) => [key, key === 'cookie' ? originalCookies : key === 'x-requesttype' ? 'Execute' : value])
+    });
+    assert.equal(stale.headers['x-responsecode'], '10');
+    const directory = await c.call('Bind', new Writer().u32(0).u8(0).u32(0).finish(), { target: '/mapi/nspi/' });
+    assert.match(directory.headers['set-cookie'], /Path=\/mapi\/nspi\//);
+    const malformed = await c.call('Bind', Buffer.alloc(0), { target: '/mapi/nspi/' });
+    assert.equal(malformed.headers['x-responsecode'], '12');
+    assert.equal((await c.call('DNToMId', new Writer().u32(0).u8(0).u32(0).finish(), { target: '/mapi/nspi/' })).headers['x-responsecode'], '0');
+});
+
 test('MAPI retries replay exact responses and changed bodies cannot reuse old sequence cookies', async (t) => {
     const c = await client(t);
     await c.connect();
@@ -381,6 +611,68 @@ test('MAPI NSPI Bind and QueryRows return the visible organization directory', a
     }
     assert.equal(r.u32(), 0);
     r.end();
+});
+
+test('Outlook DNToMId resolves visible DNs in order, hides unavailable entries and replays exactly', async t => {
+    const c = await client(t);
+    const bob = await c.f.mail.createMailbox({ email: 'bob@example.test', owner: 'bob' });
+    await c.call('Bind', new Writer().u32(0).u8(0).u32(0).finish(), { target: '/mapi/nspi/' });
+    const names = [dn(c.f.box).toUpperCase(), dn(bob), '/o=unknown/cn=missing', dn(c.f.box)];
+    const query = new Writer().u32(0).u8(255).u32(names.length);
+    for (const name of names) query.string(name);
+    query.u32(0);
+    const wire = query.finish();
+    const first = await c.call('DNToMId', wire, { target: '/mapi/nspi/' });
+    assert.equal(first.headers['x-responsecode'], '0');
+    const r = new Reader(first.body);
+    assert.equal(r.u32(), 0); assert.equal(r.u32(), 0);
+    assert.equal(r.u8(), 255); assert.equal(r.u32(), 4);
+    const ids = [r.u32(), r.u32(), r.u32(), r.u32()];
+    assert.ok(ids[0] > 2); assert.ok(ids[1] > 2);
+    assert.notEqual(ids[0], ids[1]); assert.equal(ids[2], 0); assert.equal(ids[3], ids[0]);
+    assert.equal(r.u32(), 0); r.end();
+    const replay = await c.call('DNToMId', wire, { ...first.request, body: Readable.from([wire]) });
+    assert.deepEqual(replay.raw, first.raw);
+    await c.f.store.transaction('hide-bob-directory', () => [{ collection: 'mailboxes', id: bob.id, value: { ...bob, hiddenFromAddressBook: true } }]);
+    const hidden = await c.call('DNToMId', new Writer().u32(123).u8(1).u32(1).string(dn(bob)).u32(0).finish(), { target: '/mapi/nspi/' });
+    const h = new Reader(hidden.body); h.take(9); assert.equal(h.u32(), 1); assert.equal(h.u32(), 0); assert.equal(h.u32(), 0); h.end();
+    const oversized = await c.call('DNToMId', new Writer().u32(0).u8(1).u32(1001).u32(0).finish(), { target: '/mapi/nspi/' });
+    assert.equal(oversized.headers['x-responsecode'], '12');
+});
+
+test('Outlook NSPI GetProps preserves typed order, Unicode, missing-property errors and 32-bit binary lengths', async t => {
+    const c = await client(t);
+    await c.f.store.transaction('directory-display-name', () => [{ collection: 'mailboxes', id: c.f.box.id, value: { ...c.f.box, displayName: 'Jörg €' } }]);
+    await c.call('Bind', new Writer().u32(0).u8(0).u32(0).finish(), { target: '/mapi/nspi/' });
+    const ids = await c.call('DNToMId', new Writer().u32(0).u8(1).u32(1).string(dn(c.f.box)).u32(0).finish(), { target: '/mapi/nspi/' });
+    const id = new Reader(ids.body.subarray(13)).u32();
+    const request = (current, tags, flags = 0) => {
+        const w = new Writer().u32(flags).u8(1);
+        for (const value of [0, 0, current, 0, 0, 1, 1252, 1033, 1033]) w.u32(value);
+        w.u8(1).u32(tags.length);
+        for (const tag of tags) w.u32(tag);
+        return w.u32(0).finish();
+    };
+    const response = await c.call('GetProps', request(id, [0x30010000, 0x39fe001f, 0x0fff0102, 0x1234001f, 0x39fe001f]), { target: '/mapi/nspi/' });
+    assert.equal(response.headers['x-responsecode'], '0');
+    const r = new Reader(response.body);
+    assert.equal(r.u32(), 0); assert.equal(r.u32(), 0x00040380); assert.equal(r.u32(), 1252);
+    assert.equal(r.u8(), 255); assert.equal(r.u32(), 5);
+    assert.equal(r.u32(), 0x3001001f); assert.equal(r.u8(), 255); assert.equal(r.string(true), 'Jörg €');
+    assert.equal(r.u32(), 0x39fe001f); assert.equal(r.u8(), 255); assert.equal(r.string(true), c.f.box.email);
+    assert.equal(r.u32(), 0x0fff0102); assert.equal(r.u8(), 255);
+    const entry = new Reader(r.take(r.u32()));
+    assert.equal(entry.u32(), 0);
+    assert.equal(entry.take(16).toString('hex'), 'dca740c8c042101ab4b908002b2fe182');
+    assert.equal(entry.u32(), 1); assert.equal(entry.u32(), 0); assert.equal(entry.string(), dn(c.f.box)); entry.end();
+    assert.equal(r.u32(), 0x1234000a); assert.equal(r.u32(), 0x8004010f);
+    assert.equal(r.u32(), 0x39fe001f); assert.equal(r.u8(), 255); assert.equal(r.string(true), c.f.box.email);
+    assert.equal(r.u32(), 0); r.end();
+    const ephemeral = await c.call('GetProps', request(id, [0x0fff0102], 2), { target: '/mapi/nspi/' });
+    const e = new Reader(ephemeral.body); e.take(17); assert.equal(e.u32(), 0x0fff0102); assert.equal(e.u8(), 255);
+    assert.equal(e.u32(), 32); assert.equal(e.u32(), 0x87); e.take(16); assert.equal(e.u32(), 1); assert.equal(e.u32(), 0); assert.equal(e.u32(), id); assert.equal(e.u32(), 0); e.end();
+    const unknown = await c.call('GetProps', request(0, [0x39fe001f]), { target: '/mapi/nspi/' });
+    const u = new Reader(unknown.body); assert.equal(u.u32(), 0); assert.equal(u.u32(), 0x40380); u.take(9); assert.equal(u.u32(), 0x39fe000a); assert.equal(u.u32(), 0x8004010f); assert.equal(u.u32(), 0); u.end();
 });
 
 test('MAPI attachment saves, binary streams, table reads and restart preserve the exact content', async (t) => {
