@@ -77,7 +77,8 @@ manifest['outlook_lab_qualification_sha256'] = {name: digest(RELEASE.parent / 'w
     'verified-install.json', 'coremx-outlook-regressions.log', 'mapi-replica-tests.log',
     'mapi-replica-deploy.log', 'replica-client-diagnostics.log',
     'replica-after-request-summary.log', 'replica-after-request.png',
-    'online-client-diagnostics.log', 'online-after-request-summary.log', 'online-after-request.png']
+    'online-client-diagnostics.log', 'online-after-request-summary.log', 'online-after-request.png',
+    'post-outlook-webmail.log', 'revoke-outlook-device.log', 'desktop-transport-cleanup.json']
     if (RELEASE.parent / 'windows' / name).exists()}
 (RELEASE / 'inputs.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(json.dumps(manifest, indent=2))

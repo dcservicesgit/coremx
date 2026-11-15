@@ -24,6 +24,8 @@ The desktop runner uses an owned scheduled task in the existing interactive test
 
 The `--outlook-device` flag on `browser-deployed.cjs --login --passkey` issues a separate MAPI credential for **`admin@alpha.coremx.test`** through the actual passkey-authenticated administration API. It refuses to overwrite an existing credential. `--revoke-outlook-device` explicitly revokes it. Neither flag prints its secret.
 
+The initial campaign credential was revoked after acceptance readback. For a later campaign, verify its `.revoked` marker, archive the old private credential/marker together and issue a fresh device password; update the synthetic Outlook account's remembered password. Retaining an old Windows credential does not keep a revoked device usable. Local RDP/X display processes were stopped at the end of the initial campaign and must be reopened for interactive tests.
+
 ## Protocol diagnostics and deployment
 
 `install-outlook-diagnostics.sh` enables an owned nginx access log containing paths, method/status, MAPI request type/capability and user-agent metadata. Authentication headers, cookies and message bodies are excluded. The previous nginx site is retained under `/var/lib/coremx-lab-checkpoints/outlook-diagnostics-20261115`.
