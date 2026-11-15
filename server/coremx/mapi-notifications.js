@@ -48,6 +48,9 @@ function change(mail,session,record,previous=[]) {
             : (message ? before.folder!==after.folder : folderParent(before)!==folderParent(after)) ? 0x20 : 0x10;
         for (const [handle,object] of session.objects) {
             if (object.type==='subscription') {
+                const searchTarget=!object.wholeStore && !object.message && message && mail.store.forMailbox(box.id).list('folders',f=>f.searchFolder&&fid(box,f.id)===object.folder)[0];
+                if(searchTarget && object.notificationTypes&0x10)
+                    enqueue(session,handle,object,new Writer().u16(0x10).u64(object.folder).u16(0).finish(),'search-folder:'+handle);
                 const matches=object.wholeStore ||
                     ((!object.message || fid(box,item.recordId)===object.message) &&
                      [folder,oldFolder].filter(Boolean).some(id => fid(box,id)===object.folder));
@@ -67,7 +70,8 @@ function change(mail,session,record,previous=[]) {
             }
             if (object.type==='table' && !object.noNotifications && !object.attachmentTable) {
                 const parents=message ? [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
-                if ((object.hierarchy ? !message : message) && parents.includes(object.folder))
+                const searchChanged=!object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
+                if (searchChanged || ((object.hierarchy ? !message : message) && parents.includes(object.folder)))
                     enqueue(session,handle,object,new Writer().u16(object.hierarchy ? 0x100 : 0x8100).u16(1).finish(),'table:'+handle);
             }
         }

@@ -13,6 +13,7 @@ const identities = require('./mapi-object-identity');
 const { dn,fid } = require('./mapi-identifiers');
 const notifications = require('./mapi-notifications');
 const restrictions = require('./mapi-restrictions');
+const searchFolders = require('./mapi-search-folders');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -203,6 +204,14 @@ function decode(bytes) {
             case 0x4f:
                 op.flags=r.u8();op.restriction=restrictions.parse(r.take(r.u16()));
                 op.origin=r.u8();op.bookmark=Buffer.from(r.take(r.u16()));break;
+            case 0x30: {
+                op.restrictionBytes=Buffer.from(r.take(r.u16()));
+                restrictions.parse(op.restrictionBytes);
+                const count=r.u16();if(count>256)throw new Error('MAPI search scope limit');
+                op.searchFolders=Array.from({length:count},()=>r.u64());op.flags=r.u32();break;
+            }
+            case 0x31:
+                op.unicode=r.u8();op.includeRestriction=r.u8();op.includeFolders=r.u8();break;
             case 0x15:
                 op.flags = r.u8();
                 op.forward = r.u8();
@@ -295,11 +304,12 @@ async function property(mail, box, object, tag, cache = {}) {
     };
     if (Object.hasOwn(base, id)) return base[id];
     if (object.type === 'folder') {
-        const messages = scope.list('messages', (m) => m.folder === item.id);
+        const messages = item.searchFolder ? (cache.searchItems ||= await searchFolders.select(scope,item,folders(scope),(m,tag,cache)=>property(mail,box,{type:'message',id:m.id},tag,cache)))
+            : scope.list('messages', (m) => m.folder === item.id);
         return {
             0x3004: item.comment || '',
             0x10f4: !!item.hidden,
-            0x3601: 1,
+            0x3601: item.searchFolder ? 2 : item.id==='mapi_root' ? 0 : 1,
             0x3602: messages.length,
             0x3603: messages.filter((m) => !m.read).length,
             0x360a: folders(scope).some((f) => f.parent === item.id),
@@ -412,6 +422,9 @@ async function tableRows(scope, object, objects, mail, box) {
         const parent = objects.get(object.parent);
         if (!parent) fail(NOT_FOUND);
         items = [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
+    } else if (!object.hierarchy && scope.get('folders',object.folder)?.searchFolder) {
+        items=(await searchFolders.select(scope,scope.get('folders',object.folder),folders(scope),(m,tag,cache)=>property(mail,box,{type:'message',id:m.id},tag,cache)))
+            .map(m=>({type:'message',id:m.id}));
     } else items = object.hierarchy
         ? folders(scope)
               .filter((f) => f.parent === object.folder)
@@ -432,7 +445,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         scope = mail.store.forMailbox(box.id);
     // Reserve every response before any durable mutation. A small client output
     // buffer must never leave a saved/submitted message behind an unreturned handle.
-    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f,0x1c,0x1d].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
+    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f,0x1c,0x1d,0x30].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
         const bound = ops.reduce(
             (total, op) =>
                 total +
@@ -453,6 +466,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                           ? 48003
                           : op.id === 0x4f
                             ? 49283
+                          : op.id === 0x31
+                            ? 34830
                           : op.id === 0x2c
                             ? 2 + Math.min(op.count, 32768)
                             : op.id === 0x03
@@ -486,6 +501,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
+            folderType: op.folderType ?? null,
             propertyProblems: op.propertyProblems ?? null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null
         });
@@ -578,7 +594,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         continue;
                     case 0x7b:
                         if (object.type !== 'logon') fail();
-                        body.u32(0);
+                        body.u32(scope.list('folders',f=>f.searchFolder&&f.searchCriteria).length ? 0x01000000 : 0);
                         break;
                     case 0x49: {
                         if (object.type !== 'logon') fail();
@@ -607,7 +623,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x1c: {
-                        if (object.type!=='folder' || op.folderType!==1) fail();
+                        if (object.type!=='folder' || ![1,2].includes(op.folderType)) fail();
                         if (![0,1].includes(op.unicode) || ![0,1].includes(op.openExisting) || op.reserved ||
                             !op.displayName.trim() || op.displayName.length>255 || op.comment.length>1024) fail(0x80070057);
                         if (objects.size>=256 || nextHandle+1>=0xffffffff) fail(0x8007000e);
@@ -617,19 +633,35 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             if (!all.some(f=>f.id===object.id)) fail(NOT_FOUND);
                             folder=all.find(f=>f.parent===object.id && f.name.toLocaleLowerCase('en-US')===op.displayName.toLocaleLowerCase('en-US'));
                             if (folder) {
-                                if (!op.openExisting) fail(0x80040604);
+                                if (!op.openExisting || !!folder.searchFolder!==(op.folderType===2)) fail(0x80040604);
                                 existing=true;return [];
                             }
                             if (all.length>=512) fail(0x8007000e);
                             let id;
                             do {id=crypto.randomUUID();} while(all.some(f=>fid(box,f.id)===fid(box,id)));
-                            folder={id,parent:object.id==='mapi_ipm' ? '0' : object.id,type:12,name:op.displayName,comment:op.comment};
+                            folder={id,parent:object.id==='mapi_ipm' ? '0' : object.id,type:12,name:op.displayName,comment:op.comment,searchFolder:op.folderType===2};
                             return [{collection:'folders',id,value:folder}];
                         });
                         put(op,{type:'folder',id:folder.id});
                         body.u64(fid(box,folder.id)).u8(existing ? 1 : 0);
                         if (existing) body.u8(0).u8(0);
                         break;
+                    }
+                    case 0x30:
+                        if(object.type!=='folder')fail();
+                        await searchFolders.set(scope,object.id,op,folders,(all,id)=>lookup(all,box,id));
+                        break;
+                    case 0x31: {
+                        const folder=object.type==='folder' && scope.get('folders',object.id);
+                        if(!folder?.searchFolder)fail();
+                        if(![op.unicode,op.includeRestriction,op.includeFolders].every(value=>[0,1].includes(value)))fail(0x80070057);
+                        if(!folder.searchCriteria)fail(0x80040605);
+                        const criteria=folder.searchCriteria;
+                        const bytes=op.includeRestriction ? restrictions.serialize(restrictions.parse(Buffer.from(criteria.restriction,'base64')),!!op.unicode,encodeValue) : Buffer.alloc(0);
+                        if(bytes.length>32768)fail(0x80040305);
+                        body.u16(bytes.length).bytes(bytes).u8(op.logon).u16(op.includeFolders ? criteria.folders.length : 0);
+                        if(op.includeFolders)for(const id of criteria.folders)body.u64(fid(box,id));
+                        body.u32(0x08001000 | (criteria.recursive ? 4 : 0));break;
                     }
                     case 0x1d: {
                         if (object.type!=='folder') fail();

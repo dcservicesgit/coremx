@@ -1,5 +1,5 @@
 'use strict';
-const {Reader}=require('./mapi-binary');
+const {Reader,Writer}=require('./mapi-binary');
 const {value:readValue}=require('./mapi-compose');
 const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:code});};
 function parse(bytes) {
@@ -69,4 +69,22 @@ async function matches(node,get) {
     }
     fail();
 }
-module.exports={parse,matches};
+function serialize(node,unicode,encodeValue) {
+    if(!node)return Buffer.alloc(0);
+    const w=new Writer(),tag=value=>[30,31].includes(value&0xffff) ? ((value&0xffff0000)|(unicode?31:30))>>>0 : value;
+    function typed(original,value) {const converted=tag(original),bytes=encodeValue(converted,value);if(!bytes)fail();w.u32(converted).bytes(bytes);}
+    function write(n) {
+        w.u8(n.type);
+        if([0,1].includes(n.type)){w.u16(n.children.length);n.children.forEach(write);}
+        else if(n.type===2)write(n.child);
+        else if([3,4].includes(n.type)){if(n.type===3)w.u32(n.fuzzy);else w.u8(n.relop);w.u32(tag(n.tag));typed(n.valueTag,n.value);}
+        else if(n.type===5)w.u8(n.relop).u32(tag(n.tag)).u32(tag(n.otherTag));
+        else if(n.type===6)w.u8(n.relop).u32(n.tag).u32(n.mask);
+        else if(n.type===7)w.u8(n.relop).u32(tag(n.tag)).u32(n.size);
+        else if(n.type===8)w.u32(tag(n.tag));
+        else if(n.type===10){w.u8(n.comments.length);for(const p of n.comments)typed(p.tag,p.value);w.u8(n.child?1:0);if(n.child)write(n.child);}
+        else fail();
+    }
+    write(node);return w.finish();
+}
+module.exports={parse,matches,serialize};

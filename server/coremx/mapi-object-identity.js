@@ -32,7 +32,7 @@ function property(scope,box,object,item,tag) {
     }
     if (object.type === 'logon') {
         if (id === 0x661c && [30,31].includes(type)) return box.name || box.email;
-        if (id === 0x340e && type === 3) return 0; // No active search folders yet.
+        if (id === 0x340e && type === 3) return scope.list('folders',f=>f.searchFolder&&f.searchCriteria).length ? 0x01000000 : 0;
         if (id === 0x3602 && type === 3) return scope.list('messages').length;
         if (id === 0x0e08 && [3,20].includes(type)) {
             const size = scope.list('messages').reduce((total,m) => total+(m.size || 0),0);

@@ -313,8 +313,8 @@ test('Outlook event overflow forces context refresh while preserving every durab
     assert.equal(c.f.store.failed,false);
 });
 
-function createFolderFields(name,existing=1,output=2) {
-    return new Writer().u8(output).u8(1).u8(1).u8(existing).u8(0).string(name,true).string('Client folder',true);
+function createFolderFields(name,existing=1,output=2,type=1) {
+    return new Writer().u8(output).u8(type).u8(1).u8(existing).u8(0).string(name,true).string('Client folder',true);
 }
 test('Outlook folder creation persists nested Unicode folders and reopens existing siblings without duplicates', async t => {
     const c=await mailboxSession(t);
@@ -516,6 +516,74 @@ test('Outlook restrictions filter actual message rows and table counts, clear cl
     const op=new Writer().u8(0x14).u8(0).u8(2).u8(0).u16(deep.length).bytes(deep).finish();
     const denied=new Reader((await c.call('Execute',executeBody(op,c.handles))).body);assert.equal(denied.u32(),0);assert.equal(denied.u32(),0x80070057);
     assert.equal(c.f.store.sequence,sequence);
+});
+
+function searchFields(bytes,ids,flags=0x20002) {
+    const w=new Writer().u16(bytes.length).bytes(bytes).u16(ids.length);
+    for(const id of ids)w.u64(id);return w.u32(flags);
+}
+test('Outlook dynamic search folders return real matching mail, persist criteria and notify open views on new matches', async t => {
+    const c=await mailboxSession(t);
+    await c.f.deliver('Keep');await c.f.deliver('Discard');
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const created=await c.rop(0x1c,1,createFolderFields('Search matches',1,2,2)),searchId=created.r.u64();
+    await c.rop(0x31,2,new Writer().u8(1).u8(1).u8(1),0x80040605);
+    const bytes=equalsString(0x0037001f,'Keep');
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x20006));
+    const criteria=await c.rop(0x31,2,new Writer().u8(1).u8(1).u8(1));
+    assert.deepEqual(criteria.r.take(criteria.r.u16()),bytes);assert.equal(criteria.r.u8(),0);assert.equal(criteria.r.u16(),1);
+    assert.equal(criteria.r.u64(),fid(c.f.box,inbox.id));assert.equal(criteria.r.u32(),0x08001004);criteria.r.end();
+    const ansi=await c.rop(0x31,2,new Writer().u8(0).u8(1).u8(0));
+    const expression=require('../server/coremx/mapi-restrictions').parse(ansi.r.take(ansi.r.u16()));
+    assert.equal(expression.tag,0x0037001e);assert.equal(expression.value,'Keep');
+    const state=await c.rop(0x7b,0);assert.equal(state.r.u32(),0x01000000);
+    const table=await c.rop(5,2,new Writer().u8(3).u8(0));assert.equal(table.r.u32(),1);
+    await c.rop(0x12,3,new Writer().u8(0).u16(1).u32(0x0037001f));
+    await c.f.deliver('Keep');
+    const position=await c.rop(0x17,3);assert.equal(position.r.u32(),0);assert.equal(position.r.u32(),2);
+    assert.equal(position.r.u8(),0x2a);assert.equal(position.r.u32(),c.handles[3]);assert.equal(position.r.u8(),0);assert.equal(position.r.u16(),0x8100);assert.equal(position.r.u16(),1);position.r.end();
+    const counts=await c.rop(7,2,new Writer().u16(100).u16(0).u16(1).u32(0x36020003));
+    assert.equal(counts.r.u8(),1);assert.equal(counts.r.u8(),0);assert.equal(counts.r.u32(),2);counts.r.end();
+    await c.f.store.checkpoint();await c.f.restart();
+    const current=await mailboxSession(t,c.f);
+    await current.rop(2,0,new Writer().u8(1).u64(searchId).u8(0));
+    const reopened=await current.rop(5,1,new Writer().u8(2).u8(0));assert.equal(reopened.r.u32(),2);
+});
+
+test('Outlook recursive search scopes include actual child folders and deleting a search never deletes its linked messages', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    await c.rop(0x1c,1,createFolderFields('Nested scope',1,4));
+    const nested=c.f.scope.list('folders',f=>f.name==='Nested scope')[0];
+    const first=await c.f.deliver('Match'),second=await c.f.deliver('Match');
+    await new (require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).mutate({ids:[second.id],action:'move',folder:nested.id});
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const created=await c.rop(0x1c,1,createFolderFields('Recursive view',1,2,2)),id=created.r.u64();
+    const bytes=equalsString(0x0037001f,'Match');
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x2000a));
+    assert.equal((await c.rop(5,2,new Writer().u8(3).u8(0))).r.u32(),1);
+    await c.rop(1,3);
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x20006));
+    assert.equal((await c.rop(5,2,new Writer().u8(3).u8(0))).r.u32(),2);
+    await c.rop(0x1d,1,new Writer().u8(0x10).u64(id));
+    assert.ok(c.f.scope.get('messages',first.id));assert.ok(c.f.scope.get('messages',second.id));
+    assert.equal((await c.rop(0x7b,0)).r.u32(),0);
+});
+
+test('Outlook search-folder criteria reject foreign/self scopes, invalid flags and undersized replies without publication', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const created=await c.rop(0x1c,1,createFolderFields('Guarded search',1,2,2)),id=created.r.u64();
+    const bob=await c.f.mail.createMailbox({email:'bob@example.test',owner:'bob'}),foreign=c.f.store.forMailbox(bob.id).list('folders')[0];
+    const bytes=equalsString(0x0037001f,'Test'),sequence=c.f.store.sequence;
+    await c.rop(0x30,2,searchFields(bytes,[fid(bob,foreign.id)]),0x8004010f);
+    await c.rop(0x30,2,searchFields(bytes,[id]),0x490);
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x20003),0x80070057);
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x40002),0x80040102);
+    const op=new Writer().u8(0x30).u8(0).u8(2).bytes(searchFields(bytes,[fid(c.f.box,inbox.id)]).finish()).finish();
+    const result=new Reader((await c.call('Execute',executeBody(op,c.handles,90))).body);
+    assert.equal(result.u32(),0);assert.equal(result.u32(),0x8007007a);assert.equal(c.f.store.sequence,sequence);
 });
 
 test('Outlook named-property IDs survive restart and reverse correctly without changing native property IDs', async t => {
