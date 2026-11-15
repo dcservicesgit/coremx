@@ -530,7 +530,7 @@ test('Outlook dynamic search folders return real matching mail, persist criteria
     const created=await c.rop(0x1c,1,createFolderFields('Search matches',1,2,2)),searchId=created.r.u64();
     await c.rop(0x31,2,new Writer().u8(1).u8(1).u8(1),0x80040605);
     const bytes=equalsString(0x0037001f,'Keep');
-    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x20006));
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x26));
     const criteria=await c.rop(0x31,2,new Writer().u8(1).u8(1).u8(1));
     assert.deepEqual(criteria.r.take(criteria.r.u16()),bytes);assert.equal(criteria.r.u8(),0);assert.equal(criteria.r.u16(),1);
     assert.equal(criteria.r.u64(),fid(c.f.box,inbox.id));assert.equal(criteria.r.u32(),0x08001004);criteria.r.end();
@@ -580,6 +580,7 @@ test('Outlook search-folder criteria reject foreign/self scopes, invalid flags a
     await c.rop(0x30,2,searchFields(bytes,[fid(bob,foreign.id)]),0x8004010f);
     await c.rop(0x30,2,searchFields(bytes,[id]),0x490);
     await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x20003),0x80070057);
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x20036),0x80070057);
     await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,inbox.id)],0x40002),0x80040102);
     const op=new Writer().u8(0x30).u8(0).u8(2).bytes(searchFields(bytes,[fid(c.f.box,inbox.id)]).finish()).finish();
     const result=new Reader((await c.call('Execute',executeBody(op,c.handles,32))).body);

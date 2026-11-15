@@ -523,6 +523,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             rangeSize: op.idCount ?? null,
             folderType: op.folderType ?? null,
             associated: op.associated ?? null,
+            messageClassFamily:op.properties?.some(p=>p.tag>>>16===0x001a) ?
+                ['^IPM\\.Note$','^IPM\\.Configuration\\.','^IPM\\.Microsoft\\.FolderDesign\\.','^IPM\\.(?:ExtendedRule|Rule)\\.',
+                    '^IPM\\.Contact','^IPM\\.Appointment','^IPM\\.Task','^IPM\\.StickyNote','^IPM\\.Activity','^IPM\\.Post',
+                    '^IPM\\.Microsoft\\.ScheduleData\\.FreeBusy$']
+                    .findIndex(pattern=>new RegExp(pattern,'i').test(op.properties.find(p=>p.tag>>>16===0x001a).value))+1 : null,
             codepage: op.codepage ?? null,
             targetFolderType:op.folder ? folders(scope).find(f=>fid(box,f.id)===op.folder)?.type ?? null : null,
             sortOrders: op.orders?.map(order=>({tag:order.tag.toString(16),direction:order.direction})) ?? null,

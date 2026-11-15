@@ -17,7 +17,9 @@ async function select(scope,folder,allFolders,get) {
     return items;
 }
 async function set(scope,folderId,op,folders,resolve) {
-    if(op.flags&~0x7000f || (op.flags&3)===3 || (op.flags&12)===12 || (op.flags&0x30000)===0x30000)fail(0x80070057);
+    // Legacy Outlook also passes background/foreground scheduling hints (0x20/0x10).
+    // Results here are evaluated synchronously; accepting a hint does not change matching.
+    if(op.flags&~0x7003f || (op.flags&3)===3 || (op.flags&12)===12 || (op.flags&0x30)===0x30 || (op.flags&0x30000)===0x30000)fail(0x80070057);
     // Static and indexed searches require different result retention/index semantics.
     if(op.flags&0x50000)fail(0x80040102);
     if(op.restrictionBytes.length>32768)fail(0x80070057);

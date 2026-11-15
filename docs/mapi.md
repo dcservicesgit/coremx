@@ -39,7 +39,7 @@ The current folder-creation limit is 512 total virtual/physical folders per mail
 
 Empty-folder soft deletion retains a `mapiDeletedFolders` record, limited to 512 retained folders; hard deletion removes the active folder and its client metadata. Recovery/opening of those retained folders and recursive content deletion remain unimplemented. Nonempty requests either report partial completion according to their flags or return an explicit unsupported result; they do not discard content.
 
-Search criteria contain at most 32 KiB of restrictions and 256 scope folders. Restriction trees contain at most 256 nodes and 16 nesting levels. Definitions commit with the folder; dynamic results are evaluated against current authoritative messages, with links retaining their original message identities. Deleting a search folder never deletes the linked messages. There is no content index or static-result snapshot implementation yet.
+Search criteria contain at most 32 KiB of restrictions and 256 scope folders. Restriction trees contain at most 256 nodes and 16 nesting levels. Definitions commit with the folder; dynamic results are evaluated against current authoritative messages, with links retaining their original message identities. Legacy background/foreground scheduling hints are accepted; evaluation remains synchronous and does not introduce a search-priority scheduler. Deleting a search folder never deletes the linked messages. There is no content index or static-result snapshot implementation yet.
 
 ## Remaining implementation and acceptance
 
