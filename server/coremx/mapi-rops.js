@@ -12,6 +12,7 @@ const tables = require('./mapi-table');
 const identities = require('./mapi-object-identity');
 const { dn,fid } = require('./mapi-identifiers');
 const notifications = require('./mapi-notifications');
+const restrictions = require('./mapi-restrictions');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 const fail = (code = NOT_SUPPORTED) => {
@@ -63,6 +64,8 @@ function decode(bytes) {
         if (ops.length >= 256) throw new Error('MAPI operation limit');
         const op = { id: r.u8(), logon: r.u8(), input: r.u8() };
         switch (op.id) {
+            case 0x43: op.objectId=r.u64();break;
+            case 0x44: op.longTermId=Buffer.from(r.take(24));break;
             case 0x7f:
                 op.idCount = r.u32();
                 break;
@@ -193,6 +196,13 @@ function decode(bytes) {
                 op.output=r.u8();op.folderType=r.u8();op.unicode=r.u8();op.openExisting=r.u8();op.reserved=r.u8();
                 op.displayName=r.string(!!op.unicode);op.comment=r.string(!!op.unicode);
                 break;
+            case 0x1d:
+                op.flags=r.u8();op.folder=r.u64();break;
+            case 0x14:
+                op.flags=r.u8();op.restriction=restrictions.parse(r.take(r.u16()));break;
+            case 0x4f:
+                op.flags=r.u8();op.restriction=restrictions.parse(r.take(r.u16()));
+                op.origin=r.u8();op.bookmark=Buffer.from(r.take(r.u16()));break;
             case 0x15:
                 op.flags = r.u8();
                 op.forward = r.u8();
@@ -254,7 +264,7 @@ async function property(mail, box, object, tag, cache = {}) {
             ? [64]
             : [0x0ff9, 0x1013].includes(id)
               ? [258]
-              : [0x360a, 0x0e1b].includes(id)
+              : [0x360a, 0x0e1b,0x10f4].includes(id)
                 ? [11]
                 : [3];
     if (!types.includes(tag & 0xffff)) return undefined;
@@ -288,11 +298,12 @@ async function property(mail, box, object, tag, cache = {}) {
         const messages = scope.list('messages', (m) => m.folder === item.id);
         return {
             0x3004: item.comment || '',
+            0x10f4: !!item.hidden,
             0x3601: 1,
             0x3602: messages.length,
             0x3603: messages.filter((m) => !m.read).length,
             0x360a: folders(scope).some((f) => f.parent === item.id),
-            0x3613:
+            0x3613: item.containerClass ||
                 { 7: 'IPF.Task', 8: 'IPF.Appointment', 9: 'IPF.Contact', 10: 'IPF.StickyNote' }[item.type] ||
                 'IPF.Note'
         }[id];
@@ -328,6 +339,18 @@ async function property(mail, box, object, tag, cache = {}) {
 }
 function encodeValue(tag, value) {
     const w = new Writer();
+    const type=tag&0xffff;
+    if ([0x1002,0x1003,0x1014,0x101e,0x101f,0x1040,0x1048,0x1102].includes(type)) {
+        if (!Array.isArray(value) || value.length>256) return null;
+        w.u32(value.length);
+        let length=4;
+        for(const item of value) {
+            const bytes=encodeValue(type&0xfff,item);
+            if (!bytes || (length+=bytes.length)>65535) return null;
+            w.bytes(bytes);
+        }
+        return w.finish();
+    }
     switch (tag & 0xffff) {
         case 2:
             return w.u16(Number(value)).finish();
@@ -365,10 +388,11 @@ async function row(mail, box, object, columns, limit = 32768) {
             : typeof value === 'string'
               ? (value.length + 1) * ((tag & 0xffff) === 31 ? 2 : 1)
               : 16;
-        const encoded =
+        const candidate =
             value === undefined || size > (limit || 32768) || used + size > 48000
                 ? null
                 : encodeValue(tag, value);
+        const encoded=candidate && candidate.length <= (limit || 32768) && used+candidate.length+1<=48000 ? candidate : null;
         used += encoded ? encoded.length + 1 : 5;
         values.push(
             encoded && encoded.length <= (limit || 32768)
@@ -383,19 +407,24 @@ async function row(mail, box, object, columns, limit = 32768) {
 }
 async function tableRows(scope, object, objects, mail, box) {
     if (object.type !== 'table') fail();
+    let items;
     if (object.attachmentTable) {
         const parent = objects.get(object.parent);
         if (!parent) fail(NOT_FOUND);
-        return [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
-    }
-    const items = object.hierarchy
+        items = [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
+    } else items = object.hierarchy
         ? folders(scope)
               .filter((f) => f.parent === object.folder)
               .map((f) => ({ type: 'folder', id: f.id }))
         : scope
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
-    return tables.order(items,object.orders,(item,tag) => property(mail,box,item,tag));
+    const selected=[];
+    for(const item of items) {
+        const cache={};
+        if(await restrictions.matches(object.restriction,tag=>property(mail,box,item,tag,cache)))selected.push(item);
+    }
+    return tables.order(selected,object.orders,(item,tag) => property(mail,box,item,tag));
 }
 async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}) {
     const { handles, ops } = decode(bytes),
@@ -403,7 +432,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         scope = mail.store.forMailbox(box.id);
     // Reserve every response before any durable mutation. A small client output
     // buffer must never leave a saved/submitted message behind an unreturned handle.
-    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f,0x1c].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
+    if (ops.some((op) => [0x0a, 0x0c, 0x32, 0x11, 0x7f,0x1c,0x1d].includes(op.id) || (op.id === 0x56 && op.flags === 2 && op.names.length))) {
         const bound = ops.reduce(
             (total, op) =>
                 total +
@@ -422,6 +451,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         ? 1 + Math.min(48000,op.tags.length * (Math.max(5, op.limit || 32768) + 1)) + op.tags.length * 5
                         : op.id === 0x15
                           ? 48003
+                          : op.id === 0x4f
+                            ? 49283
                           : op.id === 0x2c
                             ? 2 + Math.min(op.count, 32768)
                             : op.id === 0x03
@@ -500,6 +531,24 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x43: {
+                        if (object.type!=='logon') fail();
+                        const bytes=new Writer().u64(op.objectId).finish(),replicaId=bytes.readUInt16LE();
+                        const local=scope.get('mapiReplicaState','local');
+                        const replica=replicaId===1 ? box.id : replicaId===2 ? local?.guid : undefined;
+                        if (!replica) fail(NOT_FOUND);
+                        body.bytes(guid(replica)).bytes(bytes.subarray(2)).u16(0);
+                        break;
+                    }
+                    case 0x44: {
+                        if (object.type!=='logon') fail();
+                        if (op.longTermId.readUInt16LE(22)) fail(0x80070057);
+                        const replica=op.longTermId.subarray(0,16),local=scope.get('mapiReplicaState','local');
+                        const replicaId=replica.equals(guid(box.id)) ? 1 : local && replica.equals(guid(local.guid)) ? 2 : 0;
+                        if (!replicaId) fail(NOT_FOUND);
+                        body.u16(replicaId).bytes(op.longTermId.subarray(16,22));
+                        break;
+                    }
                     case 0x7f: {
                         if (object.type !== 'logon') fail();
                         const range = await replicas.allocate(scope,op.idCount);
@@ -580,6 +629,35 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         put(op,{type:'folder',id:folder.id});
                         body.u64(fid(box,folder.id)).u8(existing ? 1 : 0);
                         if (existing) body.u8(0).u8(0);
+                        break;
+                    }
+                    case 0x1d: {
+                        if (object.type!=='folder') fail();
+                        if (op.flags&~0x15) fail(0x80070057);
+                        let partial=false,target;
+                        await scope.transaction('mapi-delete-folder:'+crypto.randomUUID(),current => {
+                            target=lookup(folders(current),box,op.folder);
+                            if (target.parent!==object.id) fail(NOT_FOUND);
+                            if (target.virtual || target.type<12 || (target.name==='Junk' && target.parent==='mapi_ipm')) fail(0x80070005);
+                            const messages=current.list('messages',m=>m.folder===target.id);
+                            const children=current.list('folders',f=>f.parent===target.id);
+                            if ((messages.length && !(op.flags&1)) || (children.length && !(op.flags&4))) {partial=true;return [];}
+                            if (messages.length || children.length) fail(NOT_SUPPORTED); // Recursive/recoverable content deletion remains explicit work.
+                            const changes=[{collection:'folders',id:target.id,value:null}];
+                            if (!(op.flags&0x10)) {
+                                if (current.list('mapiDeletedFolders').length>=512) fail(0x8007000e);
+                                changes.push({collection:'mapiDeletedFolders',id:target.id,value:{...current.get('folders',target.id),deletedAt:new Date().toISOString()}});
+                            } else if (current.get('mapiObjectProperties','folder_'+target.id))
+                                changes.push({collection:'mapiObjectProperties',id:'folder_'+target.id,value:null});
+                            return changes;
+                        });
+                        if (!partial) for (const [handle,candidate] of objects) {
+                            if ((candidate.type==='folder' && candidate.id===target.id) || (candidate.type==='table' && candidate.folder===target.id)) {
+                                state.release(objects,handle);
+                                for(let i=0;i<handles.length;i++)if(handles[i]===handle)handles[i]=0xffffffff;
+                            }
+                        }
+                        body.u8(partial ? 1 : 0);
                         break;
                     }
                     case 0x03: {
@@ -701,6 +779,25 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         object.position = 0;
                         body.u8(0);
                         break;
+                    case 0x14:
+                        if(object.type!=='table' || op.flags&~1)fail();
+                        object.restriction=op.restriction;object.position=0;body.u8(0);break;
+                    case 0x4f: {
+                        if(object.type!=='table' || !object.columns.length)fail();
+                        if(op.flags&~1)fail(0x80070057);
+                        if(op.origin>2 || op.bookmark.length)fail(0x80040405);
+                        const items=await tableRows(scope,object,objects,mail,box);
+                        let position=op.origin===0 ? 0 : op.origin===2 ? items.length : object.position;
+                        if(op.flags&1)position--;
+                        let found;
+                        for(;position>=0 && position<items.length;position+=op.flags&1 ? -1 : 1) {
+                            const cache={};
+                            if(await restrictions.matches(op.restriction,tag=>property(mail,box,items[position],tag,cache))) {found=items[position];break;}
+                        }
+                        if(!found)fail(NOT_FOUND);
+                        object.position=position;
+                        body.u8(0).u8(1).bytes(await row(mail,box,found,object.columns,4096));break;
+                    }
                     case 0x15: {
                         if (op.flags & ~1 || ![0, 1].includes(op.forward)) fail();
                         const items = await tableRows(scope, object, objects, mail, box),
@@ -900,6 +997,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             trace(error.mapiCode || 0x80004005);
             response.u32(error.mapiCode || 0x80004005);
             if ([0x2c, 0x2d].includes(op.id)) response.u16(0);
+            if (op.id===0x1d) response.u8(0);
             out.push(response.finish());
         }
     }

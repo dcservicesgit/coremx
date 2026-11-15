@@ -1,0 +1,72 @@
+'use strict';
+const {Reader}=require('./mapi-binary');
+const {value:readValue}=require('./mapi-compose');
+const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:code});};
+function parse(bytes) {
+    if (!bytes.length) return null;
+    const r=new Reader(bytes);let nodes=0;
+    function node(depth=0) {
+        if (depth>16 || ++nodes>256) fail(0x80070057);
+        const result={type:r.u8()};
+        if ([0,1].includes(result.type)) {
+            const count=r.u16();if(count>256)fail(0x80070057);
+            result.children=Array.from({length:count},()=>node(depth+1));
+        } else if (result.type===2) result.child=node(depth+1);
+        else if ([3,4].includes(result.type)) {
+            if(result.type===3) {result.fuzzy=r.u32();if((result.fuzzy&0xffff)>2 || result.fuzzy&~0x70003)fail(0x80070057);}
+            else {result.relop=r.u8();if(result.relop>5)fail();}
+            result.tag=r.u32();result.valueTag=r.u32();
+            if((result.tag&0xfff)!==(result.valueTag&0xfff) || (result.valueTag&0x1000))fail(0x80070057);
+            result.value=readValue(r,result.valueTag&0xffff);
+        } else if(result.type===5) {
+            result.relop=r.u8();result.tag=r.u32();result.otherTag=r.u32();
+            if(result.relop>5)fail();
+        } else if(result.type===6) {
+            result.relop=r.u8();result.tag=r.u32();result.mask=r.u32();
+            if(result.relop>1 || (result.tag&0xffff)!==3)fail(0x80070057);
+        } else if(result.type===7) {result.relop=r.u8();result.tag=r.u32();result.size=r.u32();if(result.relop>5)fail();}
+        else if(result.type===8) result.tag=r.u32();
+        else if(result.type===10) {
+            const count=r.u8();result.comments=[];
+            for(let i=0;i<count;i++){const tag=r.u32();if(tag&0x1000)fail(0x80070057);result.comments.push({tag,value:readValue(r,tag&0xffff)});}
+            const present=r.u8();if(present>1)fail(0x80070057);
+            result.child=present ? node(depth+1) : null;
+        } else fail(); // Subobject and count restrictions need a richer table model.
+        return result;
+    }
+    const result=node();r.end();return result;
+}
+function compare(a,b) {
+    if(Buffer.isBuffer(a)&&Buffer.isBuffer(b))return Buffer.compare(a,b);
+    if(typeof a==='string'&&typeof b==='string'){a=a.toLocaleLowerCase('en-US');b=b.toLocaleLowerCase('en-US');}
+    return a<b ? -1 : a>b ? 1 : 0;
+}
+const relation=(op,a,b)=>{const n=compare(a,b);return [n<0,n<=0,n>0,n>=0,n===0,n!==0][op];};
+function content(a,b,fuzzy) {
+    if(Buffer.isBuffer(a)&&Buffer.isBuffer(b))return (fuzzy&0xffff)===0 ? a.equals(b) : (fuzzy&0xffff)===1 ? a.includes(b) : a.subarray(0,b.length).equals(b);
+    if(typeof a!=='string'||typeof b!=='string')return false;
+    if(fuzzy&0x60000){a=a.normalize('NFD').replace(/\p{M}/gu,'');b=b.normalize('NFD').replace(/\p{M}/gu,'');}
+    if(fuzzy&0x50000){a=a.toLocaleLowerCase('en-US');b=b.toLocaleLowerCase('en-US');}
+    return (fuzzy&0xffff)===0 ? a===b : (fuzzy&0xffff)===1 ? a.includes(b) : a.startsWith(b);
+}
+async function matches(node,get) {
+    if(!node)return true;
+    if(node.type===0){for(const child of node.children)if(!await matches(child,get))return false;return true;}
+    if(node.type===1){for(const child of node.children)if(await matches(child,get))return true;return false;}
+    if(node.type===2)return !await matches(node.child,get);
+    if(node.type===10)return matches(node.child,get);
+    const value=await get(node.tag);
+    if(node.type===8)return value!==undefined;
+    if(value===undefined)return false;
+    if(node.type===3)return (Array.isArray(value)?value:[value]).some(item=>content(item,node.value,node.fuzzy));
+    if(node.type===4)return (Array.isArray(value)?value:[value]).some(item=>relation(node.relop,item,node.value));
+    if(node.type===5){const other=await get(node.otherTag);return other!==undefined&&relation(node.relop,value,other);}
+    if(node.type===6)return node.relop ? (Number(value)&node.mask)!==0 : (Number(value)&node.mask)===0;
+    if(node.type===7) {
+        const size=Buffer.isBuffer(value)?value.length : typeof value==='string'?Buffer.byteLength(value,(node.tag&0xffff)===31?'utf16le':'latin1')
+            : ({2:2,3:4,11:1,20:8,64:8,72:16}[node.tag&0xffff]);
+        if(size===undefined)fail();return relation(node.relop,size,node.size);
+    }
+    fail();
+}
+module.exports={parse,matches};

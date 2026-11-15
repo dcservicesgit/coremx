@@ -27,12 +27,12 @@ def main():
         assert p.parent.as_posix() == 'server/coremx', 'Unexpected module tree'
         data[p.name] = subprocess.check_output(['git','-C',str(ROOT),'show',f'{baseline}:{name}'])
     for p in (ROOT/'server/coremx').glob('mapi*.js'): data[p.name] = p.read_bytes()
-    for name in ['store.js','http.js']: data[name] = (ROOT/'server/coremx'/name).read_bytes()
+    for name in ['store.js','http.js','webmail.js']: data[name] = (ROOT/'server/coremx'/name).read_bytes()
     for old in modules.iterdir():
         assert old.is_file(), 'Unexpected stage content'
         if old.name not in data: old.unlink()
     for name,value in data.items(): (modules/name).write_bytes(value)
-    report = {'baseline':baseline,'overrides':'mapi*.js, store.js and http.js only',
+    report = {'baseline':baseline,'overrides':'mapi*.js, store.js, http.js and webmail.js only',
         'sha256':{name:hashlib.sha256(value).hexdigest() for name,value in sorted(data.items())}}
     (DEST/'inputs.json').write_text(json.dumps(report,indent=2)+'\n')
     print('Frozen Outlook modules with baseline',baseline[:7],'; concurrent mobile modules excluded')

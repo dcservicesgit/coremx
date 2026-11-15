@@ -8,6 +8,11 @@ function unsupported() {
     throw Object.assign(new Error('Unsupported MAPI message value'), { mapiCode: ERROR });
 }
 function value(r, type) {
+    if ([0x1002,0x1003,0x1014,0x101e,0x101f,0x1040,0x1048,0x1102].includes(type)) {
+        const count=r.u32();
+        if (count>256) throw new Error('MAPI multivalue limit');
+        return Array.from({length:count},()=>value(r,type&0xfff));
+    }
     switch (type) {
         case 2:
             return r.u16();
@@ -257,4 +262,4 @@ async function submit(mail, auth, object) {
     });
     object.submitted = true;
 }
-module.exports = { properties, recipients, prepare, updateRecipients, save, submit };
+module.exports = { value, properties, recipients, prepare, updateRecipients, save, submit };

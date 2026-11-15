@@ -14,7 +14,11 @@ function property(scope,box,object,item,tag) {
         if (id === 0x0ff6 && object.type !== 'logon') return new Writer().u64(ids.fid(box,item.id)).finish();
         if (object.type === 'logon') {
             if ([0x6619,0x661b].includes(id)) return directory.property(box,0x0fff0102).value;
-            if (id === 0x6638) return new Writer().u16(1).bytes(guid(box.id)).finish();
+            if (id === 0x6638) {
+                const map=new Writer().u16(1).bytes(guid(box.id)),local=scope.get('mapiReplicaState','local');
+                if (local) map.u16(2).bytes(guid(local.guid));
+                return map.finish();
+            }
         }
         if (['logon','folder'].includes(object.type)) {
             const special = { 0x35e0:'mapi_ipm',0x35e5:'mapi_views',0x35e6:'mapi_common',0x35e7:'mapi_search' }[id];

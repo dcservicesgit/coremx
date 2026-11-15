@@ -50,7 +50,7 @@ class Webmail {
         const items = this.scope.list('messages');
         return {
             mailbox: this.store.get('mailboxes', this.auth.mailbox.id),
-            folders: this.scope.list('folders').map((f) => ({
+            folders: this.scope.list('folders',f=>!f.hidden).map((f) => ({
                 ...f,
                 class: itemClass(f),
                 count: items.filter((m) => m.folder === f.id).length,
