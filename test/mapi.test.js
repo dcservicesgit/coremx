@@ -902,11 +902,14 @@ test('Opt-in MAPI diagnostics contain operation metadata without credentials, DN
         const name = { nameKind:1,guid:'0820060000000000c000000000000046',name:'Private field name' };
         await c.rop(0x56, 0, nameRequest([name]));
         await c.call('PrivateSecretMethod');
+        await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
+        const body=Buffer.from('Private unsupported transfer body');await uploadPut(c,new Writer().u32(0x10090102).u32(body.length).bytes(body).finish(),0x80040102);
     } finally { console.error = original; }
     const text = lines.join('\n');
     assert.match(text,/"rop":"56"/);
     assert.match(text,/"nameCount":1/);
-    for (const forbidden of [c.authorization,dn(c.f.box),'Private field name','PrivateSecretMethod']) assert.equal(text.includes(forbidden),false);
+    assert.match(text,/"transferPropertyTag":"10090102"/);
+    for (const forbidden of [c.authorization,dn(c.f.box),'Private field name','PrivateSecretMethod','Private unsupported transfer body']) assert.equal(text.includes(forbidden),false);
 });
 
 test('Outlook folder client metadata commits durably, reads back exactly and cannot replace service-owned properties', async t => {

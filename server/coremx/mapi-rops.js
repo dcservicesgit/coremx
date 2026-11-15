@@ -613,6 +613,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             categories: op.categories ?? null,
             expandedCategories:op.expanded ?? null,
             propertyTag: op.tag?.toString(16) ?? null,
+            transferPropertyTag:op.transferPropertyTag?.toString(16)??null,
             propertyProblems: op.propertyProblems ?? null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null,
             level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null
@@ -1288,6 +1289,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             objects = before;
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
+            if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;
             trace(error.mapiCode || 0x80004005);
             const failed=new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);

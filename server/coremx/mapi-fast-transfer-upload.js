@@ -80,7 +80,7 @@ async function put(mail,auth,context,objects,bytes,extended=false) {
     const input=new Input(Buffer.concat([previous.pending,bytes])),events=[...previous.events];let state=previous.grammar,start=0;
     while(input.offset<input.bytes.length) {
         start=input.offset;let event;
-        try{event=token(input);}catch(error){if(error===MORE){input.offset=start;break;}throw error;}
+        try{event=token(input);}catch(error){if(error===MORE){input.offset=start;break;}if(input.bytes.length-start>=4)error.mapiPropertyTag=input.bytes.readUInt32LE(start);throw error;}
         state=grammar(state,event);events.push(event);if(events.length>32768)fail(0x8007000e);
     }
     parent.upload={...previous,events,pending:Buffer.from(input.bytes.subarray(input.offset)),total:previous.total+bytes.length,grammar:state};parent.dirty=true;
@@ -133,8 +133,10 @@ async function apply(mail,auth,object,continuing=false) {
             else {await require('./mapi-attachments').load(mail,auth,object);object.attachments=new Map();}
         } else if(row) {
             if(![0x3000,0x0c15,0x3001,0x3002,0x3003,0x39fe,0x0fff,0x300b,0x3a40].includes(id))fail();row.set(id,p.value);
-        } else if(file) {if(id!==0x0e21)set(file,p);}
-        else set(object,p);
+        } else {
+            try {if(file){if(id!==0x0e21)set(file,p);}else set(object,p);}
+            catch(error){error.mapiPropertyTag=p.tag;throw error;}
+        }
     }
     object.upload={...upload,events:[],pending:Buffer.alloc(0),total:continuing?upload.total:0,
         grammar:continuing?upload.grammar:{kind:object.type,phase:0,child:null}};
