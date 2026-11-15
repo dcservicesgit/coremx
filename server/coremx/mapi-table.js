@@ -1,15 +1,12 @@
 'use strict';
 // Common scalar sorts. Categorization/multivalue expansion require their own row model.
 const TYPES = new Set([2,3,11,20,30,31,64,72,258]);
-const PROPERTIES = new Set([0x3001,0x0037,0x0e1d,0x001a,0x0e04,0x0c1a,0x1035,
-    0x0017,0x0e07,0x0e08,0x0e1b,0x6748,0x6749,0x674a,0x3008,0x0e06,0x0039]);
 const fail = code => { throw Object.assign(new Error('MAPI table sort unavailable'), { mapiCode:code }); };
 function validate(op) {
     if (op.flags & ~1 || op.categories > op.orders.length || op.expanded > op.categories) fail(0x80070057);
     if (op.categories || op.expanded) fail(0x80040102);
     for (const {tag,direction} of op.orders) {
         if (![0,1].includes(direction) || !TYPES.has(tag & 0xffff)) fail(0x80070057);
-        if (!PROPERTIES.has(tag >>> 16)) fail(0x80040102);
     }
 }
 function compare(a,b) {

@@ -304,6 +304,7 @@ async function property(mail, box, object, tag, cache = {}) {
     const parent = object.type === 'message' ? item.folder : item.parent;
     const base = {
         0x3001: item.name || item.subject || box.email,
+        0x3005: object.depthLevel || 0,
         0x6748: fid(box, object.type === 'message' ? item.folder : item.id),
         0x6749: parent ? fid(box, parent) : 0n,
         0x674a: object.type === 'message' ? fid(box, item.id) : undefined,
@@ -347,7 +348,7 @@ async function property(mail, box, object, tag, cache = {}) {
             0x0c1a: item.from || '',
             0x1035: item.messageId || '',
             0x0017: item.importance ?? 1,
-            0x0e06: (BigInt(Date.parse(item.recordedAt || item.date)) + 11644473600000n) * 10000n,
+            0x0e06: (BigInt(Date.parse(item.receivedAt || item.date || item.recordedAt)) + 11644473600000n) * 10000n,
             0x0039: (BigInt(Date.parse(item.date || item.recordedAt)) + 11644473600000n) * 10000n
         };
         if (Object.hasOwn(values, id)) return values[id];
@@ -448,11 +449,16 @@ async function tableRows(scope, object, objects, mail, box) {
     } else if (!object.hierarchy && scope.get('folders',object.folder)?.searchFolder) {
         items=(await searchFolders.select(scope,scope.get('folders',object.folder),folders(scope),(m,tag,cache)=>property(mail,box,{type:'message',id:m.id},tag,cache)))
             .map(m=>({type:'message',id:m.id}));
-    } else items = object.hierarchy
-        ? folders(scope)
-              .filter((f) => f.parent === object.folder)
-              .map((f) => ({ type: 'folder', id: f.id }))
-        : scope
+    } else if(object.hierarchy) {
+        const all=folders(scope),seen=new Set([object.folder]);
+        const children=(parent,depth)=>all.filter(f=>f.parent===parent).map(f=>({type:'folder',id:f.id,depthLevel:depth}));
+        const pending=children(object.folder,0).reverse();items=[];
+        while(pending.length&&items.length<512) {
+            const next=pending.pop();if(seen.has(next.id))continue;
+            seen.add(next.id);items.push(next);
+            if(object.depth)pending.push(...children(next.id,next.depthLevel+1).reverse());
+        }
+    } else items = scope
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
     const selected=[];
@@ -619,7 +625,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (op.notificationTypes & ~0x5fe || !(op.notificationTypes & 0x1fe) || ![0,1].includes(op.wholeStore)) fail(0x80070057);
                         if (!op.wholeStore) {
                             const folder=lookup(folders(scope),box,op.folder);
-                            if (op.message) lookup(scope.list('messages',m=>m.folder===folder.id),box,op.message);
+                            if (op.message) lookup([...scope.list('messages',m=>m.folder===folder.id),
+                                ...scope.list('mapiAssociatedMessages',m=>m.folder===folder.id)],box,op.message);
                         }
                         put(op,{type:'subscription',notificationTypes:op.notificationTypes,wholeStore:!!op.wholeStore,folder:op.folder,message:op.message});
                         break;
@@ -823,11 +830,12 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     case 0x04:
                     case 0x05: {
-                        if (object.type !== 'folder' || (op.id===4 ? op.flags!==0 : !!(op.flags&~0x5a))) fail();
+                        if (object.type !== 'folder' || (op.id===4 ? !!(op.flags&~0x5c) : !!(op.flags&~0x5a))) fail();
                         const table = {
                             type: 'table',
                             folder: object.id,
                             hierarchy: op.id === 4,
+                            depth:op.id===4 && !!(op.flags&4),
                             associated:op.id===5 && !!(op.flags&2),
                             noNotifications:!!(op.flags&16),
                             position: 0,

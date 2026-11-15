@@ -1619,3 +1619,54 @@ test('MAPI inline part regrouping preserves attachment identities and MIME metad
     assert.equal(read.u32(), 1);
     read.end();
 });
+
+test('Outlook configuration sorts use actual stored binary and missing values', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    for(const [subject,value] of [['Second',2],['First',1],['Missing',null]]) {
+        await associatedMessage(c,inbox);
+        await c.rop(0x0a,2,setProperties([[0x0037001f,subject],...(value===null?[]:[[0x684f0102,Buffer.from([value])]])]));
+        await c.rop(0x0c,0,new Writer().u8(2).u8(14));
+    }
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    await c.rop(5,1,new Writer().u8(2).u8(2));await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(0x0037001f));
+    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(0x684f0102).u8(0));
+    const result=await c.rop(0x15,2,new Writer().u8(2).u8(1).u16(100));assert.equal(result.r.u8(),2);assert.equal(result.r.u16(),3);
+    const names=[];for(let i=0;i<3;i++){assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),0);names.push(result.r.string(true));}
+    assert.deepEqual(names,['Missing','First','Second']);result.r.end();
+});
+
+test('Outlook can subscribe to its saved associated message without advertising new mail', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];await associatedMessage(c,inbox);
+    const saved=await c.rop(0x0c,0,new Writer().u8(2).u8(14));saved.r.u8();const mid=saved.r.u64();
+    await c.rop(0x29,0,new Writer().u8(3).u16(0x12).u8(0).u64(fid(c.f.box,inbox.id)).u64(mid));
+    await c.rop(0x0a,2,setProperties([[0x68490003,42]]));
+    const result=await c.rop(0x0c,0,new Writer().u8(2).u8(14));result.r.u8();assert.equal(result.r.u64(),mid);
+    assert.equal(result.r.u8(),0x2a);assert.equal(result.r.u32(),c.handles[3]);assert.equal(result.r.u8(),0);
+    assert.equal(result.r.u16(),0x8010);assert.equal(result.r.u64(),fid(c.f.box,inbox.id));assert.equal(result.r.u64(),mid);assert.equal(result.r.u16(),0);result.r.end();
+    assert.equal(c.f.scope.list('messages').length,0);
+});
+
+test('Outlook recursive hierarchy tables include descendants, relative depth and changes below direct children', async t => {
+    const c=await mailboxSession(t);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    await c.rop(0x1c,1,createFolderFields('Hierarchy parent',1,2));const parent=c.f.scope.list('folders',f=>f.name==='Hierarchy parent')[0];
+    await c.rop(0x1c,2,createFolderFields('Hierarchy child',1,3));const child=c.f.scope.list('folders',f=>f.name==='Hierarchy child')[0];
+    const shallow=await c.rop(4,1,new Writer().u8(4).u8(0));const shallowCount=shallow.r.u32();
+    const deep=await c.rop(4,1,new Writer().u8(5).u8(0x4c));assert.equal(deep.r.u32(),shallowCount+1);
+    await c.rop(0x12,5,new Writer().u8(0).u16(2).u32(0x3001001f).u32(0x30050003));
+    const result=await c.rop(0x15,5,new Writer().u8(2).u8(1).u16(100));result.r.u8();const count=result.r.u16(),rows=[];
+    for(let i=0;i<count;i++){assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),0);const name=result.r.string(true);assert.equal(result.r.u8(),0);rows.push([name,result.r.u32()]);}
+    const at=rows.findIndex(r=>r[0]==='Hierarchy parent');assert.deepEqual(rows.slice(at,at+2),[['Hierarchy parent',0],['Hierarchy child',1]]);
+    const rename=await c.rop(0x0a,3,setProperties([[0x3001001f,'Hierarchy renamed']]));assert.equal(rename.r.u16(),0);
+    assert.equal(rename.r.u8(),0x2a);assert.equal(rename.r.u32(),c.handles[5]);assert.equal(rename.r.u8(),0);assert.equal(rename.r.u16(),0x100);assert.equal(rename.r.u16(),1);rename.r.end();
+    assert.equal(c.f.scope.get('folders',child.id).parent,parent.id);
+    await c.rop(4,1,new Writer().u8(6).u8(0x20),0x80040102);
+});
+
+test('Outlook delivery time remains stable when reading a message updates its modification time', async t => {
+    const c=await mailboxSession(t),message=await c.f.deliver('Stable received date',new Date('2026-05-01T12:00:00Z'));
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    const date=async()=>{const result=await c.rop(7,1,new Writer().u16(100).u16(0).u16(1).u32(0x0e060040));assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),0);return result.r.u64();};
+    const before=await date();await c.rop(0x11,0,new Writer().u8(1).u8(0));assert.equal(await date(),before);
+    assert.equal(before,(BigInt(Date.parse('2026-05-01T12:00:00Z'))+11644473600000n)*10000n);
+});

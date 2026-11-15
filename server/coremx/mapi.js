@@ -268,7 +268,7 @@ class Mapi {
                 if (flags & ~7 || max < 8 || max > 262144) throw new Error('Invalid Execute options');
                 try {
                     const result = await this.mail.store.withContext({ auth }, () =>
-                        rops.execute(this.mail, auth, session, buffer, max, (event, fields) => this.diagnostic(event, fields))
+                        rops.execute(this.mail, auth, session, buffer, max, (event, fields) => this.diagnostic(event, {...fields,context:crypto.createHash('sha256').update(session.id).digest('hex').slice(0,12)}))
                     );
                     body = new Writer().u32(0).u32(0).u32(0).sized(result).u32(0).finish();
                 } catch (error) {

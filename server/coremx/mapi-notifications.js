@@ -3,6 +3,16 @@ const { Writer } = require('./mapi-binary');
 const { fid } = require('./mapi-identifiers');
 const MAX_EVENTS = 256;
 const folderParent = record => record.parent === '0' ? 'mapi_ipm' : record.parent;
+function below(scope,id,root) {
+    const seen=new Set();
+    while(id&&!seen.has(id)&&seen.size<512) {
+        if(id===root)return true;
+        seen.add(id);
+        const folder=scope.get('folders',id);
+        id=folder ? folderParent(folder) : id.startsWith('mapi_')&&id!=='mapi_root' ? 'mapi_root' : null;
+    }
+    return false;
+}
 function prune(session,objects=session.objects) {
     return (session.notifications || []).filter(event => objects.get(event.handle)?.logon === event.logon);
 }
@@ -71,7 +81,8 @@ function change(mail,session,record,previous=[]) {
             if (object.type==='table' && !object.noNotifications && !object.attachmentTable) {
                 const parents=message ? [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
                 const searchChanged=!associated && !object.associated && !object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
-                if (searchChanged || ((object.hierarchy ? !message : message&&!!object.associated===associated) && parents.includes(object.folder)))
+                const containsParent=object.hierarchy&&object.depth ? parents.some(id=>below(mail.store.forMailbox(box.id),id,object.folder)) : parents.includes(object.folder);
+                if (searchChanged || ((object.hierarchy ? !message : message&&!!object.associated===associated) && containsParent))
                     enqueue(session,handle,object,new Writer().u16(object.hierarchy ? 0x100 : 0x8100).u16(1).finish(),'table:'+handle);
             }
         }
