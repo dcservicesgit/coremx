@@ -2375,7 +2375,7 @@ test('Outlook upload output continuation and replay do not duplicate staged cont
 
 test('Outlook whole-message transfer derives recipient summaries and preserves foreign author identity without authorizing submission',async t=>{
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{from:{name:'Original Author',address:'author@example.test'},sender:{name:'Original Sender',address:'sender@example.test'},to:{name:'Zoë Recipient',address:c.f.box.email}});
-    await c.rop(3,0,openMessageFields(c,message));await c.rop(0x4d,1,ftFields(0x4d));const bytes=await ftAll(c);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await uploadPut(c,bytes);await c.save();
+    await c.rop(3,0,openMessageFields(c,message));await c.rop(0x4d,1,ftFields(0x4d));const bytes=await ftAll(c);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await uploadPut(c,bytes);await c.rop(10,1,setProperties([[0x0e070003,9]]));await c.save();
     const copy=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(copy.blob));assert.equal(parsed.from.value[0].address,'author@example.test');assert.equal(parsed.from.value[0].name,'Original Author');assert.equal(parsed.headers.get('sender').value[0].address,'sender@example.test');assert.equal(parsed.to.value[0].name,'Zoë Recipient');assert.equal(parsed.text.trim(),'Complete body');
     assert.equal(parsed.messageId,(await c.f.mail.parse(await c.f.store.getBlob(message.blob))).messageId);
     const summary=await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:copy.id},0x0e04001f);assert.equal(summary,'Zoë Recipient');await c.rop(0x32,1,new Writer().u8(0),0x80040102);assert.equal(c.f.scope.list('outbox').length,0);
@@ -2394,7 +2394,8 @@ test('Outlook server-side CopyTo preserves body, recipients, attachments and des
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{attachments:[{filename:'copy.bin',content:Buffer.from([1,0,255])}]});await c.rop(3,0,openMessageFields(c,message));
     const drafts=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,drafts.id)).u8(0));
     const copied=await c.rop(0x39,1,new Writer().u8(3).u8(1).u8(1).u8(0).u16(0));assert.equal(copied.r.u16(),0);assert.equal(c.f.scope.list('messages',m=>m.draft).length,0);await c.rop(12,0,new Writer().u8(3).u8(2));
-    const draft=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(draft.blob));assert.equal(parsed.subject,'Recipient proof');assert.equal(parsed.text.trim(),'Complete body');assert.equal(parsed.to.value[0].address,c.f.box.email);assert.deepEqual(parsed.attachments[0].content,Buffer.from([1,0,255]));assert.notEqual(draft.id,message.id);
+    const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(copy.blob));assert.equal(parsed.subject,'Recipient proof');assert.equal(parsed.text.trim(),'Complete body');assert.equal(parsed.to.value[0].address,c.f.box.email);assert.deepEqual(parsed.attachments[0].content,Buffer.from([1,0,255]));assert.notEqual(copy.id,message.id);
+    assert.equal(copy.draft,false);assert.equal(copy.read,message.read);assert.equal(copy.blob,message.blob);assert.equal(copy.date,message.date);assert.equal(copy.size,message.size);
     const cycle=await c.rop(0x39,3,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0),0x80040604);cycle.r.end();const missing=await c.rop(0x39,1,new Writer().u8(15).u8(0).u8(1).u8(0).u16(0),0x503);assert.equal(missing.r.u32(),15);
     await c.rop(0x39,3,new Writer().u8(1).u8(0).u8(1).u8(0).u16(0),0x80040102);
 });
@@ -2402,6 +2403,69 @@ test('Outlook server-side CopyTo preserves body, recipients, attachments and des
 test('Outlook CopyProperties filters values and NoOverwrite respects destination values',async t=>{
     const c=await mailboxSession(t),message=await c.f.deliver('Source subject',new Date(),'Source body');await c.rop(3,0,openMessageFields(c,message));const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,3,setProperties([[0x0037001f,'Keep destination']]));
     await c.rop(0x67,1,new Writer().u8(3).u8(0).u8(2).u16(2).u32(0x0037001f).u32(0x1000001f));await c.rop(12,0,new Writer().u8(3).u8(2));const draft=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(draft.blob));assert.equal(parsed.subject,'Keep destination');assert.equal(parsed.text.trim(),'Source body');assert.equal(parsed.to,undefined);
+});
+
+test('native CopyTo keeps received MIME, dates, flags and binary attachments across restart with new object identities',async t=>{
+    const c=await mailboxSession(t),content=Buffer.from(Array.from({length:65536},(_,i)=>i%256));
+    const message=await deliverRecipientFixture(c,{date:new Date('2020-03-29T00:30:00Z'),headers:{'X-Copy-Proof':'retain this transport header'},attachments:[{filename:'proof — café.bin',content}]});
+    await c.rop(3,0,openMessageFields(c,message));const key=await messageSearchKey(c),folder=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(1).u32(0x65c60003));
+    assert.equal(c.f.scope.list('messages').length,1);await c.rop(12,0,new Writer().u8(3).u8(0x10));
+    const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0];assert.equal(copy.draft,false);assert.equal(copy.read,message.read);assert.equal(copy.date,message.date);
+    assert.equal(copy.blob,message.blob);assert.equal(copy.size,message.size);assert.deepEqual(await messageSearchKey(c,3),key);
+    const identity=require('../server/coremx/mapi-attachments').partIdentity(c.f.box.id,message,0);assert.notEqual(copy.attachmentIds[0],identity);
+    assert.equal(c.f.store.get('mailboxes',c.f.box.id).usedBytes,message.size*2);
+    assert.equal((await c.rop(10,3,setProperties([[0x10800003,261],[0x1000001f,'forbidden after first save']]))).r.u16(),1);
+    await c.rop(12,0,new Writer().u8(3).u8(2));assert.equal(c.f.scope.get('messages',copy.id).blob,message.blob);assert.equal(c.f.scope.get('messages',copy.id).mapiProperties[0x1080].value,261);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,openMessageFields(next,copy));
+    const parsed=await c.f.mail.parse(await c.f.store.getBlob(copy.blob));assert.equal(parsed.headers.get('x-copy-proof'),'retain this transport header');assert.deepEqual(parsed.attachments[0].content,content);
+    assert.deepEqual(await messageSearchKey(next),key);assert.equal(c.f.scope.get('messages',message.id).revision,message.revision);
+});
+
+test('copying received content can initialize an unsent reply without retaining stale body or recipients',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{headers:{'X-Copy-Proof':'source-only'}});await c.rop(3,0,openMessageFields(c,message));
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0));
+    assert.equal((await c.rop(10,3,setProperties([[0x0e070003,9],[0x0037001f,'RE: new comment'],[0x1000001f,'New reply 🌍']]))).r.u16(),0);
+    await c.rop(0x0d,3,new Writer().u32(0));await c.rop(12,0,new Writer().u8(3).u8(2));
+    const draft=c.f.scope.list('messages',m=>m.draft)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(draft.blob));assert.ok(draft);assert.notEqual(draft.blob,message.blob);
+    assert.equal(parsed.subject,'RE: new comment');assert.equal(parsed.text.trim(),'New reply 🌍');assert.equal(parsed.to,undefined);assert.equal(parsed.headers.get('x-copy-proof'),undefined);
+    assert.equal((await c.rop(10,3,setProperties([[0x0e070003,0]]))).r.u16(),1,'flags are read-only after first save');
+});
+
+test('filtered CopyTo never smuggles excluded body or subobjects through raw MIME retention',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{attachments:[{filename:'excluded.bin',content:Buffer.from([255,0])}]});await c.rop(3,0,openMessageFields(c,message));
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(0).u8(0).u16(2).u32(0x1000001f).u32(0x0e070003));
+    await c.rop(12,0,new Writer().u8(3).u8(2));const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(copy.blob));
+    assert.equal(copy.draft,true);assert.notEqual(copy.blob,message.blob);assert.equal((parsed.text||'').trim(),'');assert.equal(parsed.to,undefined);assert.equal(parsed.attachments.length,0);
+});
+
+test('received source metadata stages, copies and saves without changing MIME, dates, draft state or quota',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{headers:{'X-Received-Proof':'exact bytes'},attachments:[{filename:'unchanged.bin',content:Buffer.from([0,255,128])}]});
+    const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'12345678123456781234567812345678',name:'Received client metadata'}]));registered.r.u16();const named=registered.r.u16(),tag=named*65536+258;
+    await c.rop(3,0,openMessageFields(c,message));await c.rop(10,1,setProperties([[tag,Buffer.from([1,2,0,255])]]),0x80040102);
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    assert.equal((await c.rop(10,1,setProperties([[tag,Buffer.from([1,2,0,255])],[0x10800003,261]]))).r.u16(),0);
+    assert.equal(c.f.scope.get('messages',message.id).mapiProperties,undefined,'unacknowledged metadata stays private');
+    const protectedWrite=await c.rop(10,1,setProperties([[0x0037001f,'tamper'],[0x1000001f,'tamper'],[0x0e070003,9],[0x1042001f,'<tamper>']]));assert.equal(protectedWrite.r.u16(),4);
+    await c.rop(0x0d,1,new Writer().u32(0),0x80040102);await c.rop(0x2b,1,new Writer().u8(4).u32(0x1000001f).u8(2),0x80040102);await c.rop(0x23,1,new Writer().u8(4),0x80040102);
+    const folder=c.f.scope.list('folders',f=>f.type===2)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0));await c.rop(12,0,new Writer().u8(3).u8(2));
+    const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0];assert.equal(copy.blob,message.blob);assert.equal(copy.draft,false);assert.equal(copy.mapiProperties[named].value,Buffer.from([1,2,0,255]).toString('base64'));
+    await c.save();let current=c.f.scope.get('messages',message.id);assert.equal(current.blob,message.blob);assert.equal(current.date,message.date);assert.equal(current.draft,message.draft);assert.equal(current.read,message.read);
+    assert.equal(c.f.store.get('mailboxes',c.f.box.id).usedBytes,message.size*2);
+    const removed=await c.rop(0x7a,1,new Writer().u16(2).u32(tag).u32(0x1042001f));assert.equal(removed.r.u16(),1);assert.equal(removed.r.u16(),1);assert.equal(removed.r.u32(),0x1042001f);assert.equal(removed.r.u32(),0x80040102);await c.save();
+    await c.f.restart();current=c.f.scope.get('messages',message.id);assert.equal(current.blob,message.blob);assert.equal(current.mapiProperties[named],undefined);assert.equal(current.mapiProperties[0x1080].value,261);
+});
+
+test('received metadata save rejects stale or deleted messages instead of overwriting acknowledged changes',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Received stale test',new Date(),'Preserve body');
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    await c.rop(10,1,setProperties([[0x10800003,261]]));await c.f.scope.transaction('concurrent-read',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),read:true}}]);
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);assert.equal(c.f.scope.get('messages',message.id).mapiProperties,undefined);assert.equal(c.f.scope.get('messages',message.id).read,true);
+    await c.f.scope.transaction('concurrent-delete',()=>[{collection:'messages',id:message.id,value:null}]);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040109);
 });
 
 test('Outlook SentMailSvrEID accepts only the owned default Sent folder and survives save',async t=>{
@@ -2513,7 +2577,7 @@ test('legacy message search keys survive FastTransfer copies with different reco
     const original=await messageSearchKey(c);assert.equal(c.f.scope.get('messages',message.id).mapiProperties,undefined);
     const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
     await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0));assert.deepEqual(await messageSearchKey(c,3),original);
-    await c.rop(12,0,new Writer().u8(3).u8(2));const copy=c.f.scope.list('messages',m=>m.draft)[0];assert.notEqual(copy.id,message.id);
+    await c.rop(12,0,new Writer().u8(3).u8(2));const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0];assert.notEqual(copy.id,message.id);
     await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,openMessageFields(next,copy));assert.deepEqual(await messageSearchKey(next),original);
     await next.rop(3,0,openMessageFields(next,message,3));
     const record=async input=>{const r=(await next.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(0x0ff90102))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);return Buffer.from(r.take(r.u16()));};

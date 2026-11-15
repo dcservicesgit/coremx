@@ -939,7 +939,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         }
                         if (object.type === 'attachment')
                             await attachment.writable(mail, auth, object, objects);
-                        else if (object.type === 'message') await composition.prepare(mail, auth, object);
+                        else if (object.type === 'message') await composition.prepare(mail, auth, object,true);
                         else fail();
                         const problems = [];
                         for (const [index, p] of op.properties.entries()) {
@@ -949,7 +949,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 if (!attachment.set(object, p)) problems.push({ index, tag: p.tag });
                                 continue;
                             }
-                            if(id===0x0e07 && type===3 && !scope.get('messages',object.id) && !(p.value&0x80) && (p.value&8)) {
+                            if(object.receivedOnly) {
+                                if(!messageProperties.set(scope,object,p))problems.push({index,tag:p.tag});
+                                continue;
+                            }
+                            if(id===0x0e07 && type===3 && !scope.get('messages',object.id) && !(p.value&0x80)) {
                                 object.values.set(id,p.value&9);object.dirty=true;continue;
                             }
                             if (
@@ -973,7 +977,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x0b:
                     case 0x7a: {
                         if(object.type==='message'&&!object.associated) {
-                            await composition.prepare(mail,auth,object);
+                            await composition.prepare(mail,auth,object,true);
                             const problems=messageProperties.remove(object,op.tags);op.propertyProblems=problems.length;
                             body.u16(problems.length);for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);break;
                         }

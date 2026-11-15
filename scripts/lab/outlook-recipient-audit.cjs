@@ -115,6 +115,9 @@ module.exports = async (page, evidence, mode = 'audit') => {
             holds.push({ fixture: definition.key, count: held.length });
         }
         const folders = (await mail(box, 'overview')).folders;
+        const copyFolders=folders.filter(folder=>folder.name==='CoreMX Outlook copy proof 20261115');
+        assert.ok(copyFolders.length<=1,'Unambiguous owned copy-test folder');
+        const copyFolder=copyFolders[0];
         const list = await mail(box, 'list', { limit: 100 });
         const items = [];
         for (const item of list.items.filter(item => definitions.some(definition => definition.subject === item.subject))) {
@@ -142,6 +145,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
         }
         const queue = await mail(box, 'outbox');
         boxes.push({ role: box.role, holds, fixtureCount: items.length, items,
+            copyFolder:copyFolder?{type:copyFolder.type,count:copyFolder.count,unread:copyFolder.unread,parentIsInbox:folders.find(folder=>folder.id===copyFolder.parent)?.type===2}:null,
             folderCounts: folders.filter(folder => [2,3,4,5].includes(folder.type)).map(folder => ({ type: folder.type, count: folder.count, unread: folder.unread })), outboxCount: queue.total,
             pending: queue.items.filter(item => definitions.some(definition => definition.subject === item.subject)).map(item => ({ status: item.status, attempts: item.attempts, code: item.lastError?.code || null })) });
     }

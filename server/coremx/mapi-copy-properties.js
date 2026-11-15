@@ -18,6 +18,10 @@ async function copy(mail,auth,source,destination,op,objects,parent,property) {
         }
         selected=result;
     }
+    const original=source.type==='message'&&!source.associated&&(!source.dirty||source.receivedOnly)
+        ?require('./mapi-message-record').get(scope,source):undefined;
+    const complete=original&&op.id===0x39&&op.subobjects&&!(op.flags&2)&&
+        !scope.get('messages',destination.id)&&tags.every(tag=>selected.some(value=>value>>>16===tag>>>16));
     const snapshot=await download.source(mail,auth,source,{id:0x69,tags:selected,level:op.id===0x39&&!op.subobjects?1:0,flags:0,sendOptions:8},property);
     const context={...await upload.configure(mail,auth,destination,{sourceOperation:2,flags:0},objects,parent),logon:source.logon};
     const bytes=Buffer.concat(snapshot.parts.map(part=>part.bytes));
@@ -29,5 +33,10 @@ async function copy(mail,auth,source,destination,op,objects,parent,property) {
         const value=await property(source,0x674000fb,{});
         if(value!==undefined&&!require('./mapi-message-properties').set(scope,destination,{tag:0x674000fb,value}))fail();
     }
+    // A same-provider, complete, unedited copy retains transport headers and
+    // exact MIME bytes. Any later content edit invalidates this hint; filtered
+    // copies and NoOverwrite must always honor their actual staged values.
+    delete destination.contentCopy;
+    if(complete)destination.contentCopy={item:{...original},signature:require('./mapi-message-content').signature(destination)};
 }
 module.exports={copy};

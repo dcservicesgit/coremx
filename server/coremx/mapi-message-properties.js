@@ -44,6 +44,7 @@ function retainSearchKey(scope,object) {
 }
 function set(scope,object,property,transfer=false) {
     const id=property.tag>>>16;
+    if(object.receivedOnly&&(require('./mapi-message-content').MIME_IDS.has(id)||id===0x1016))return false;
     const searchKeyTransfer=transfer&&id===0x300b&&(property.tag&0xffff)===258&&Buffer.isBuffer(property.value)&&property.value.length>0&&property.value.length<=256;
     if(id===0x1016&&((property.tag&0xffff)!==3||![1,3].includes(property.value)))return false;
     if(id===0x3fde&&((property.tag&0xffff)!==3||![1252,1200,65001].includes(property.value)))return false;
@@ -65,7 +66,8 @@ function remove(object,tags) {
     const problems=[];
     for(const [index,tag] of tags.entries()) {
         const id=tag>>>16;
-        if(MAPPED.has(id)||PROTECTED.has(id)||(id>=0x6600&&id<=0x67ff)) {problems.push({index,tag,code:0x80040102});continue;}
+        if(MAPPED.has(id)||PROTECTED.has(id)||(id>=0x6600&&id<=0x67ff)||
+            (object.receivedOnly&&(require('./mapi-message-content').MIME_IDS.has(id)||id===0x1016))) {problems.push({index,tag,code:0x80040102});continue;}
         object.propertyTypes?.delete(id);object.values.delete(id);
         object.removedMetadata=new Set(object.removedMetadata);object.removedMetadata.add(id);object.dirty=true;
     }

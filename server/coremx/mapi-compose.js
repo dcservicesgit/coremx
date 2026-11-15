@@ -115,16 +115,17 @@ function recipients(r, columns) {
     }
     return result;
 }
-async function prepare(mail, auth, object) {
+async function prepare(mail, auth, object,metadataOnly=false) {
     if (object.writable !== true || object.submitted) unsupported();
-    if (object.values) return;
+    if (object.values) {if(object.receivedOnly&&!metadataOnly)unsupported();return;}
     const item = mail.store.forMailbox(auth.mailbox.id).get('messages', object.id);
-    if (!item?.draft || item.queued) unsupported();
+    if (!item?.blob || item.queued || (!item.draft&&!metadataOnly)) unsupported();
     if (object.revision !== undefined && object.revision !== item.revision)
         throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
     const parsed = await mail.parse(await mail.store.getBlob(item.blob));
     object.revision = item.revision;
     object.values = new Map();
+    object.receivedOnly=!item.draft;
     messageProperties.prepare(object,item);
     object.recipients = new Map();
     let index = 0;
@@ -161,9 +162,20 @@ async function save(mail, auth, object,force=false) {
     if(object.revision!==undefined&&!mail.store.forMailbox(auth.mailbox.id).get('messages',object.id))
         throw Object.assign(new Error('Message was deleted'),{mapiCode:0x80040109});
     if(force&&!object.values)object.revision=mail.store.forMailbox(auth.mailbox.id).get('messages',object.id)?.revision;
-    await prepare(mail, auth, object);
+    await prepare(mail, auth, object,true);
     const scope = mail.store.forMailbox(auth.mailbox.id),
         previous = scope.get('messages', object.id);
+    if(object.receivedOnly) {
+        await scope.transaction('mapi-received-metadata:'+crypto.randomUUID(),store=>{
+            const current=store.get('messages',object.id);
+            if(!current?.blob||current.draft||current.queued||(!force&&current.revision!==object.revision))
+                throw Object.assign(new Error('Message changed'),{mapiCode:0x80040109});
+            messageProperties.retainSearchKey(scope,object);
+            const metadata=messageProperties.serialize(object);messageProperties.check(store,object.id,metadata);
+            return [{collection:'messages',id:object.id,value:{...current,mapiProperties:metadata}}];
+        });
+        object.revision=scope.get('messages',object.id).revision;object.dirty=false;return;
+    }
     if ((!force && previous?.revision !== object.revision) || (previous && (!previous.draft || previous.queued)))
         throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
     const parsed = previous ? await mail.parse(await mail.store.getBlob(previous.blob)) : {};
@@ -204,7 +216,8 @@ async function save(mail, auth, object,force=false) {
     const files = object.attachments
         ? await require('./mapi-attachments').files(mail, object)
         : attachments(parsed);
-    const bytes = await compose({
+    const source=object.contentCopy?.signature===require('./mapi-message-content').signature(object)?object.contentCopy.item:undefined;
+    const bytes = source ? await mail.store.getBlob(source.blob) : await compose({
         from,sender,
         to: recipients(1),
         cc: recipients(2),
@@ -219,7 +232,7 @@ async function save(mail, auth, object,force=false) {
         headers,
         priority: { 0: 'low', 1: 'normal', 2: 'high' }[field(0x0017, 1)]
     });
-    const blob = await mail.store.putBlob(bytes),
+    const blob = source?.blob || await mail.store.putBlob(bytes),
         result = await mail.parse(bytes);
     // MIME is canonical UTF-8; property bytes and their reported codepage must
     // agree on subsequent reads, including after restart.
@@ -273,7 +286,7 @@ async function save(mail, auth, object,force=false) {
                 value: {
                     ...current,
                     folder: folderId,
-                    draft: true,
+                    draft: previous?.draft ?? (object.values.has(0x0e07)?!!(object.values.get(0x0e07)&8):true),
                     read: object.values.has(0x0e07) ? !!(object.values.get(0x0e07)&1) : current?.read ?? true,
                     blob,
                     size: bytes.length,
@@ -282,7 +295,9 @@ async function save(mail, auth, object,force=false) {
                     ...(object.values.has(0x0e1d) ? {normalizedSubject:object.values.get(0x0e1d)} : {}),
                     from: result.from?.text||auth.mailbox.email,
                     to: result.to?.text || '',
-                    date: new Date().toISOString(),
+                    date: source?.date || new Date().toISOString(),
+                    ...(source?.receivedAt?{receivedAt:source.receivedAt}:{}),
+                    ...(source?.messageId?{messageId:source.messageId}:{}),
                     preview: String(result.text || '').slice(0, 240),
                     hasAttachments: result.attachments.length > 0,
                     mapiProperties:metadata,
@@ -304,7 +319,10 @@ async function save(mail, auth, object,force=false) {
         ];
     });
     object.revision = scope.get('messages', object.id).revision;
+    object.receivedOnly=!scope.get('messages',object.id).draft;
     object.dirty = false;
+    object.values.delete(0x0e07);
+    delete object.contentCopy;
 }
 async function submit(mail, auth, object) {
     if (!object.writable || object.submitted) unsupported();
