@@ -77,6 +77,8 @@ function decode(bytes) {
         const op = { start:r.offset,id: r.u8(), logon: r.u8(), input: r.u8() };
         try {
         switch (op.id) {
+            case 0x1f:
+                op.message=r.u64();break;
             case 0x1e:
             case 0x91:
                 op.asynchronous=r.u8();op.notify=r.u8();{const count=r.u16();if(count>1000)throw new Error('MAPI message deletion limit');op.messages=Array.from({length:count},()=>r.u64());}break;
@@ -420,6 +422,7 @@ async function property(mail, box, object, tag, cache = {}) {
             0x003d: item.subjectPrefix || '',
             0x001a: 'IPM.Note',
             0x0e07: (item.read ? 1 : 0) | (item.draft ? 8 : 0) | (item.hasAttachments ? 16 : 0),
+            0x0e17: 0,
             0x0e08: item.size || 0,
             0x0e1b: !!item.hasAttachments,
             0x0e04: item.to || '',
@@ -639,7 +642,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null,
             level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null
         });
-        const response = new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input);
+        // MS-OXCROPS 2.2.6.9.2 uses the SetMessageStatus response ID for Get too.
+        const responseId=op.id===0x1f?0x20:op.id;
+        const response = new Writer().u8(responseId).u8(op.response ?? op.output ?? op.input);
         const before = state.clone(objects),
             beforeHandles = [...handles],
             beforeNext = nextHandle;
@@ -682,6 +687,18 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x1f: {
+                        if(object.type!=='folder')fail(0x4b9);
+                        const folder=folders(scope).find(folder=>folder.id===object.id);
+                        if(!folder)fail(NOT_FOUND);
+                        const ordinary=folder.searchFolder
+                            ?await searchFolders.select(scope,folder,folders(scope),(item,tag,cache)=>property(mail,box,{type:'message',id:item.id},tag,cache))
+                            :scope.list('messages',item=>item.folder===folder.id);
+                        const items=[...ordinary,...scope.list('mapiAssociatedMessages',item=>item.folder===folder.id)];
+                        const item=lookup(items,box,op.message);
+                        body.u32(await property(mail,box,{type:'message',id:item.id,associated:!!item.associated},0x0e170003)??0);
+                        break;
+                    }
                     case 0x1e:
                     case 0x91:
                         body.u8(await messageDelete.remove(mail,auth,object,op)?1:0);break;
@@ -1323,7 +1340,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             if([0x54,0x9d].includes(op.id)&&op.transferData.length)transferUpload.failed(objects.get(handles[op.input]),objects);
             if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;
             trace(error.mapiCode || 0x80004005);
-            const failed=new Writer().u8(op.id).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
+            const failed=new Writer().u8(responseId).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);
             if([0x39,0x67].includes(op.id)&&error.mapiCode===0x503)failed.u32(op.destination);
             if ([0x2c, 0x2d].includes(op.id)) failed.u16(0);
             if (op.id===0x1d) failed.u8(0);

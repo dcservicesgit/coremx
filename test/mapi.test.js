@@ -1372,6 +1372,46 @@ test('Outlook NSPI GetProps preserves typed order, Unicode, missing-property err
     const u = new Reader(unknown.body); assert.equal(u.u32(), 0); assert.equal(u.u32(), 0x40380); u.take(9); assert.equal(u.u32(), 0x39fe000a); assert.equal(u.u32(), 0x8004010f); assert.equal(u.u32(), 0); u.end();
 });
 
+test('Outlook folder message-status reads do not require an open message and preserve scope and response IDs', async t => {
+    let c=await mailboxSession(t);
+    const f=c.f,message=await f.deliver('Status fixture'),inbox=f.scope.get('folders',message.folder);
+    const status=0xa5000008;
+    await c.f.scope.transaction('status-fixture',()=>[{collection:'messages',id:message.id,value:{...message,mapiProperties:{[0x0e17]:{type:3,value:status}}}}]);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    const read=async(input,id,expected=0)=>{
+        const ops=new Writer().u8(0x1f).u8(0).u8(input).u64(id).u8(0x7b).u8(0).u8(0).finish();
+        const result=ropResponse((await c.call('Execute',executeBody(ops,c.handles))).body).operations;
+        assert.equal(result.u8(),0x20,'Specified GetMessageStatus response ID');assert.equal(result.u8(),input);assert.equal(result.u32(),expected);
+        const value=expected?undefined:result.u32();assert.equal(result.u8(),0x7b);assert.equal(result.u8(),0);assert.equal(result.u32(),0);result.u32();result.end();return value;
+    };
+    assert.equal(await read(1,fid(c.f.box,message.id)),status);
+    const plain=await c.f.deliver('Default status');assert.equal(await read(1,fid(c.f.box,plain.id)),0);
+    await read(0,fid(c.f.box,message.id),0x4b9);
+    const draftFolder=c.f.scope.list('folders',folder=>folder.type===3)[0];
+    await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,draftFolder.id)).u8(0));
+    await read(2,fid(c.f.box,message.id),0x8004010f);
+    await read(1,0xffffffffffffffffn,0x8004010f);
+    await c.rop(2,0,new Writer().u8(4).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const search=(await c.rop(0x1c,4,createFolderFields('Status search',1,5,2))).r.u64();
+    await c.rop(0x30,5,searchFields(equalsString(0x0037001f,'Status fixture'),[fid(c.f.box,inbox.id)]));
+    assert.equal(await read(5,fid(c.f.box,message.id)),status);
+    await read(5,fid(c.f.box,plain.id),0x8004010f,'Only actual search links are visible');
+    const other=await c.f.mail.createMailbox({email:'status-other@example.test',owner:'status-other'});
+    await read(1,fid(other,message.id),0x8004010f);
+    await c.rop(6,0,new Writer().u8(3).u16(1252).u64(fid(c.f.box,inbox.id)).u8(1));
+    await c.rop(10,3,setProperties([[0x0e170003,0x10000]]));
+    await c.rop(12,0,new Writer().u8(3).u8(2));
+    const associated=c.f.scope.list('mapiAssociatedMessages')[0];
+    assert.equal(await read(1,fid(c.f.box,associated.id)),0x10000);
+    await f.restart();c=await mailboxSession(t,f);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    assert.equal(await read(1,fid(c.f.box,message.id)),status);
+    await c.rop(2,0,new Writer().u8(5).u64(search).u8(0));
+    assert.equal(await read(5,fid(c.f.box,message.id)),status);
+    await c.rop(0x1e,1,new Writer().u8(0).u8(0).u16(1).u64(fid(c.f.box,message.id)));
+    await read(1,fid(c.f.box,message.id),0x8004010f);
+});
+
 test('MAPI attachment saves, binary streams, table reads and restart preserve the exact content', async (t) => {
     const c = await mailboxSession(t);
     await c.draft();
