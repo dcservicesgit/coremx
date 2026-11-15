@@ -7,7 +7,9 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     const fixtures=[
         {key:'plain',subject:'CoreMX Outlook desktop acceptance 20261115',text:'CoreMX classic Outlook local delivery proof. Unicode: café — Zoë 🌍.'},
         {key:'html',subject:'CoreMX Outlook HTML acceptance 20261115',text:'CoreMX formatted HTML proof: café — Zoë 🌍.'},
-        {key:'attachment',subject:'CoreMX Outlook attachment acceptance 20261115',text:'CoreMX attachment proof: café — Zoë 🌍.'}
+        {key:'attachment',attachment:true,subject:'CoreMX Outlook attachment acceptance 20261115',text:'CoreMX attachment proof: café — Zoë 🌍.'},
+        {key:'cold-attachment',attachment:true,subject:'CoreMX Outlook cold attachment acceptance 20261115',text:'CoreMX cold attachment proof: café — Zoë 🌍.'},
+        {key:'direct-attachment',attachment:true,subject:'CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.'}
     ];
     const credential=JSON.parse(await fs.readFile(path.join(evidence,'windows/outlook-device.json'),'utf8'));
     assert.equal(credential.email,'admin@alpha.coremx.test');assert.equal(credential.synthetic,true);
@@ -38,7 +40,9 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         const inbound=await api('inbound'),matches=inbound.items.filter(item=>item.subject===fixture.subject&&item.sender===credential.email);
         assert.equal(matches.length,1,'Approve only the unique synthetic self-message');
         const held=await api('inbound',{action:'read',id:matches[0].id});
-        assert.equal(held.text.trim(),fixture.text);
+        // The review API replaces inline HTML tags with spaces. Compare every
+        // non-whitespace character, retaining exact sender/subject/uniqueness guards.
+        assert.equal(held.text.replace(/\s/g,''),fixture.text.replace(/\s/g,''));
         assert.equal((await api('inbound',{action:'approve',id:held.id})).approved,true);approvedSelfCount=1;
     }
     const overview=await api('overview'),list=await api('list',{limit:100}),inbound=await api('inbound'),outbox=await api('outbox');
@@ -46,7 +50,8 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     for(const item of list.items.filter(item=>fixtures.some(fixture=>fixture.subject===item.subject))) {
         const read=await api('read',{id:item.id,peek:true});
         const attachmentProof=[];
-        if(item.subject===fixtures[2].subject)for(const file of read.attachments) {
+        const visibleText=read.text||await page.evaluate(html=>new DOMParser().parseFromString(html,'text/html').body.textContent,read.html||'');
+        if(fixtures.find(fixture=>fixture.subject===item.subject)?.attachment)for(const file of read.attachments) {
             const download=await api('attachment',{id:item.id,index:file.index,offset:0});
             const bytes=Buffer.from(download.base64,'base64');assert.equal(bytes.length,download.total,'Complete bounded synthetic attachment');
             attachmentProof.push({bytes:bytes.length,filenamePreserved:download.filename==='CoreMX attachment proof — café.bin',
@@ -54,7 +59,7 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         }
         items.push({id:item.id,fixture:fixtures.find(fixture=>fixture.subject===item.subject).key,folderType:overview.folders.find(folder=>folder.id===item.folder)?.type,draft:item.draft,
             htmlBytes:Buffer.byteLength(read.html||''),textBytes:Buffer.byteLength(read.text||''),
-            unicodePreserved:read.text.includes('café — Zoë 🌍'),
+            unicodePreserved:visibleText.includes('café — Zoë 🌍'),
             textSha256:crypto.createHash('sha256').update(read.text||'').digest('hex'),attachmentCount:read.attachments.length,attachmentProof});
     }
     const report={at:new Date().toISOString(),synthetic:true,total:list.total,items,approvedSelfCount,wireMetrics,

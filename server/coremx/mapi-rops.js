@@ -907,7 +907,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             id: crypto.randomUUID(),
                             folder: folder.id,
                             writable: true,
-                            values: new Map(),
+                            values: new Map([[0x001a, 'IPM.Note']]),
                             recipients: new Map(),
                             dirty: true
                         });

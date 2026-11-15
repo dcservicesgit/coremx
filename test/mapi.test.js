@@ -2476,3 +2476,18 @@ test('Outlook large HTML property errors request the specified stream fallback a
     for(let count=0;count<10;count++){const read=await c.rop(0x2c,2,new Writer().u16(32768)),bytes=Buffer.from(read.r.take(read.r.u16()));chunks.push(bytes);if(bytes.length<32768)break;}
     const parsed=await c.f.mail.parse(await c.f.store.getBlob(message.blob));assert.deepEqual(Buffer.concat(chunks),Buffer.from(parsed.html));assert.equal(Buffer.concat(chunks).length,size);
 });
+
+test('new ordinary messages report their default class before first save',async t=>{
+    const c=await mailboxSession(t);await c.draft();
+    const tags=[0x001a001f,0x001a001e];
+    const read=await c.rop(7,1,new Writer().u16(4096).u16(1).u16(tags.length).u32(tags[0]).u32(tags[1]));
+    assert.equal(read.r.u8(),1);
+    for(const tag of tags){assert.equal(read.r.u8(),0);assert.equal(read.r.string((tag&0xffff)===31),'IPM.Note');}
+    read.r.end();
+    assert.equal(c.f.scope.list('messages').length,0,'Reading the default class must not publish an unsaved draft');
+    await c.save();
+    const message=c.f.scope.list('messages')[0];
+    const next=await mailboxSession(t,c.f);await next.rop(3,0,openMessageFields(next,message));
+    const saved=await next.rop(7,1,new Writer().u16(4096).u16(1).u16(1).u32(0x001a001f));
+    assert.equal(saved.r.u8(),1);assert.equal(saved.r.u8(),0);assert.equal(saved.r.string(true),'IPM.Note');saved.r.end();
+});

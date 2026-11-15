@@ -135,7 +135,7 @@ const { chromium } = require(path.join(root, '.cache/browser/node_modules/playwr
                 console.log('Actual deployed passkey enrollment, logout and passkey-only mail access passed (emulated authenticator)');
                 if (process.argv.includes('--outlook-device') || process.argv.includes('--revoke-outlook-device'))
                     await require('./outlook-device-deployed.cjs')(page, evidence, process.argv.includes('--revoke-outlook-device'));
-                if(process.argv.includes('--outlook-store-audit'))await require('./outlook-store-audit.cjs')(page,evidence,process.argv.includes('--outlook-approve-attachment-self')?'attachment':process.argv.includes('--outlook-approve-html-self')?'html':process.argv.includes('--outlook-approve-self'),process.argv.includes('--outlook-recover-html-queue'));
+                if(process.argv.includes('--outlook-store-audit'))await require('./outlook-store-audit.cjs')(page,evidence,process.argv.includes('--outlook-approve-direct-attachment-self')?'direct-attachment':process.argv.includes('--outlook-approve-cold-attachment-self')?'cold-attachment':process.argv.includes('--outlook-approve-attachment-self')?'attachment':process.argv.includes('--outlook-approve-html-self')?'html':process.argv.includes('--outlook-approve-self'),process.argv.includes('--outlook-recover-html-queue'));
                 if (process.argv.includes('--minimal-ui')) {
                     await page.getByRole('navigation', { name: 'Applications' }).waitFor();
                     assert.equal(await page.locator('.mx-brand, .mx-brand-mark').count(), 0);
