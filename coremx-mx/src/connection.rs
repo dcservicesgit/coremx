@@ -23,7 +23,11 @@ impl Connection {
         Ok(())
     }
     pub async fn say(&mut self, text: &str) -> Result<(), Error> {
-        self.put(text.as_bytes()).await
+        self.put(text.as_bytes()).await?;
+        // TLS may accept plaintext while encrypted records remain buffered.
+        // Drain command/reply boundaries before waiting for the peer to read.
+        tokio::time::timeout(wire::WAIT, self.io.get_mut().flush()).await??;
+        Ok(())
     }
     pub async fn read(&mut self, max: usize) -> Result<Vec<u8>, Error> {
         let mut bytes = tokio::time::timeout(wire::WAIT, wire::line(&mut self.io, max)).await??;

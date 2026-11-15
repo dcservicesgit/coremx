@@ -88,6 +88,47 @@ test(
     }
 );
 test(
+    'TLS SMTP drains attachment data under backpressure before waiting for the final reply',
+    { timeout: 20000 },
+    async (t) => {
+        const f = await fixture(t), cert = await certificates(t), dns = await dnsFixture(t);
+        for (const implicit of [false, true]) {
+            const upstream = await relay(t, cert, { implicit, auth: false, dataDelayMs: 100 });
+            const g = await gateway(t, f.mail, {
+                dnsServer: dns.server,
+                caFile: cert.ca,
+                delivery: {
+                    mode: 'relay',
+                    relay: { host: '127.0.0.1', port: upstream.port, tls: implicit ? 'implicit' : 'starttls' }
+                }
+            });
+            for (const size of [65536, 4 * 1024 * 1024]) {
+                const content = Buffer.alloc(size);
+                for (let index = 0; index < size; index++) content[index] = index % 256;
+                const bytes = await require('../server/coremx/mime').compose({
+                    from: f.box.email,
+                    to: 'good@destination.test',
+                    subject: 'TLS attachment fixture',
+                    text: 'Exact binary attachment',
+                    attachments: [{ filename: 'proof.bin', content }]
+                });
+                let timer;
+                const results = await Promise.race([
+                    g.worker.attempt({ sender: f.box.email, recipients: ['good@destination.test'], bytes }),
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('TLS final acknowledgement stalled after DATA')), 5000);
+                    })
+                ]).finally(() => clearTimeout(timer));
+                assert.equal(results[0].state, 'accepted');
+                assert.equal(upstream.received.at(-1), bytes.toString());
+                const decoded = await f.mail.parse(Buffer.from(upstream.received.at(-1)));
+                assert.deepEqual(decoded.attachments[0].content, content);
+            }
+            g.worker.close();
+        }
+    }
+);
+test(
     'relay certificate failure and missing STARTTLS never send credentials or message data',
     { timeout: 20000 },
     async (t) => {

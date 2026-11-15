@@ -208,7 +208,7 @@ async fn attempt(
         }
         for line in bytes.split_inclusive(|b| *b == b'\n') {
             if line.first() == Some(&b'.') {
-                stream.say(".").await?;
+                stream.put(b".").await?;
             }
             stream.put(line).await?;
         }

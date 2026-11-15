@@ -140,7 +140,7 @@ async function client(t, port) {
     await api.read();
     return api;
 }
-async function relay(t, cert, { implicit = false, auth = true, starttls = true, mechanism = 'PLAIN' } = {}) {
+async function relay(t, cert, { implicit = false, auth = true, starttls = true, mechanism = 'PLAIN', dataDelayMs = 0 } = {}) {
     const options = { key: await fs.readFile(cert.privateKey), cert: await fs.readFile(cert.certificate) };
     const context = tls.createSecureContext(options);
     const sockets = new Set(),
@@ -205,6 +205,10 @@ async function relay(t, cert, { implicit = false, auth = true, starttls = true, 
             else if (line === 'DATA') {
                 data = true;
                 socket.write('354 Continue\r\n');
+                if (dataDelayMs) {
+                    socket.pause();
+                    setTimeout(() => socket.resume(), dataDelayMs);
+                }
             } else if (line === 'QUIT') socket.end('221 Bye\r\n');
             else socket.write('250 OK\r\n');
         });
