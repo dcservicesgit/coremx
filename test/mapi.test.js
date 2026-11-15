@@ -1429,6 +1429,11 @@ async function attachmentParentMid(c,handle) {
     const r=(await c.rop(7,handle,new Writer().u16(0).u16(1).u16(1).u32(0x674a0014))).r;
     assert.equal(r.u8(),1);assert.equal(r.u8(),0);const mid=r.u64();r.end();return mid;
 }
+async function attachmentMimeTag(c,handle) {
+    const r=(await c.rop(7,handle,new Writer().u16(0).u16(1).u16(1).u32(0x370a0102))).r;
+    assert.equal(r.u8(),1);assert.equal(r.u8(),0);const oid=Buffer.from(r.take(r.u16()));r.end();
+    assert.deepEqual(oid,Buffer.from([42,134,72,134,247,20,3,10,4]));return oid;
+}
 
 test('Outlook attachment display flags and extension persist at save and copy boundaries',async t=>{
     let c=await mailboxSession(t);
@@ -1463,6 +1468,7 @@ test('Outlook attachment record and table instance keys survive legacy reopen, r
     await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
     await c.rop(0x22,1,new Writer().u8(3).u8(0).u32(1));
     const first=await attachmentKeys(c,2),second=await attachmentKeys(c,3);
+    await attachmentMimeTag(c,2);
     assert.equal(await attachmentParentMid(c,2),fid(f.box,message.id));
     assert.equal(await attachmentParentMid(c,3),fid(f.box,message.id),'MID names the containing message, not the attachment number');
     assert.deepEqual(first[0],first[1]);assert.notDeepEqual(first[0],second[0],'Identical parts remain different attachment objects');
@@ -1483,6 +1489,7 @@ test('Outlook attachment record and table instance keys survive legacy reopen, r
     assert.notDeepEqual((await attachmentKeys(c,6))[0],first[0],'A copied attachment is a new object');
     const copy=f.scope.list('messages').find(item=>item.id!==message.id);
     assert.equal(await attachmentParentMid(c,6),fid(f.box,copy.id));
+    await attachmentMimeTag(c,6);
 });
 
 test('MAPI attachment saves, binary streams, table reads and restart preserve the exact content', async (t) => {
@@ -1492,6 +1499,10 @@ test('MAPI attachment saves, binary streams, table reads and restart preserve th
     assert.equal(created.r.u32(), 0);
     created.r.end();
     const keys=await attachmentKeys(c,2);
+    const mimeTag=await attachmentMimeTag(c,2);
+    assert.equal((await c.rop(10,2,setProperties([[0x370a0102,mimeTag]]))).r.u16(),0);
+    assert.equal((await c.rop(10,2,setProperties([[0x370a0102,Buffer.from([1,2,3])]]))).r.u16(),1);
+    await attachmentMimeTag(c,2);
     assert.deepEqual(keys[0],keys[1]);
     const protectedKey=await c.rop(10,2,setProperties([[0x0ff90102,Buffer.from('spoof')]]));
     assert.equal(protectedKey.r.u16(),1);assert.deepEqual(await attachmentKeys(c,2),keys);
@@ -1561,6 +1572,7 @@ test('MAPI attachment saves, binary streams, table reads and restart preserve th
     await reopened.rop(3,0,openMessageFields(reopened,message));
     await reopened.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
     assert.deepEqual(await attachmentKeys(reopened,2),keys);
+    await attachmentMimeTag(reopened,2);
 });
 
 test('MAPI stream seek, resize, response rollback and replay do not corrupt staged bytes', async (t) => {

@@ -6,6 +6,8 @@ const fail = (code = 0x80040102) => {
 };
 const strings = new Set([0x3001, 0x3703, 0x3704, 0x3707, 0x370e, 0x3712]);
 const booleans=new Set([0x7ffe,0x7fff]);
+// MAPIOID.H OID_MIMETAG: the by-value content is represented by canonical MIME.
+const MIME_TAG=Buffer.from('2a864886f714030a04','hex');
 async function load(mail, auth, message) {
     if (message.attachments) return message.attachments;
     const item = require('./mapi-message-record').get(mail.store.forMailbox(auth.mailbox.id),message);
@@ -67,6 +69,7 @@ async function property(mail, object, tag, cache, box) {
         type = tag & 0xffff;
     if(id===0x674a && type===20 && box?.id && object.messageId)
         return require('./mapi-identifiers').fid(box,object.messageId);
+    if(id===0x370a)return type===258 ? Buffer.from(MIME_TAG) : undefined;
     if ([0x0ff9,0x0ff6].includes(id) && type===258) {
         if(!box?.id||!object.messageId||!object.identity)fail(0x8004010f);
         return crypto.createHash('sha256').update(box.id+'\0'+object.messageId+'\0'+object.identity).digest();
@@ -102,6 +105,7 @@ function set(object, property) {
     const id = property.tag >>> 16,
         type = property.tag & 0xffff,
         value = property.value;
+    if(id===0x370a)return type===258&&Buffer.isBuffer(value)&&value.equals(MIME_TAG);
     if (
         (strings.has(id) && [30, 31].includes(type) && value.length <= 255 && !/[\r\n\0]/.test(value)) ||
         (id === 0x3701 && type === 258) ||
