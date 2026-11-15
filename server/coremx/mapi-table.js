@@ -1,6 +1,6 @@
 'use strict';
 // Common scalar sorts. Categorization/multivalue expansion require their own row model.
-const TYPES = new Set([2,3,11,20,30,31,64,72,258]);
+const TYPES = new Set([2,3,11,20,30,31,64,72,251,258]);
 const fail = code => { throw Object.assign(new Error('MAPI table sort unavailable'), { mapiCode:code }); };
 function validate(op) {
     if (op.flags & ~1 || op.categories > op.orders.length || op.expanded > op.categories) fail(0x80070057);

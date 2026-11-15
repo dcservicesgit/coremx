@@ -123,7 +123,7 @@ function setProperties(entries) {
     for (const [tag, value] of entries) {
         properties.u32(tag);
         if ((tag & 0xffff) === 31) properties.string(value, true);
-        else if ((tag & 0xffff) === 258) properties.u16(value.length).bytes(value);
+        else if ([251,258].includes(tag & 0xffff)) properties.u16(value.length).bytes(value);
         else if ((tag & 0xffff)===11) properties.u8(value ? 1 : 0);
         else if ((tag & 0xffff)===0x1102) {
             properties.u32(value.length);
@@ -778,7 +778,7 @@ test('Outlook packed-row permission flags preserve cursor semantics and small ou
     const tiny=ropResponse((await c.call('Execute',executeBody(read,c.handles,10+c.handles.length*4+10))).body).operations;
     assert.equal(tiny.u8(),0xff);const required=tiny.u16();assert.ok(required>10+c.handles.length*4+10);
     assert.equal((await c.rop(0x17,2)).r.u32(),0);
-    const peek=await c.rop(0x15,2,new Writer().u8(3).u8(1).u16(1));assert.equal(peek.r.u8(),0);assert.equal(peek.r.u16(),1);
+    const peek=await c.rop(0x15,2,new Writer().u8(3).u8(1).u16(1));assert.equal(peek.r.u8(),1);assert.equal(peek.r.u16(),1);
     assert.equal((await c.rop(0x17,2)).r.u32(),0);
     const first=ropResponse((await c.call('Execute',executeBody(read,c.handles,required))).body).operations;
     assert.equal(first.u8(),0x15);first.u8();assert.equal(first.u32(),0);assert.equal(first.u8(),1);assert.equal(first.u16(),1);
@@ -1691,8 +1691,53 @@ test('Outlook rules-table reads report the actual absence of Exchange rules and 
     await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
     const opened=await c.rop(0x3f,1,new Writer().u8(2).u8(0x40));opened.r.end();
     await c.rop(0x12,2,new Writer().u8(0).u16(2).u32(0x66740014).u32(0x6682001f));
-    const rows=await c.rop(0x15,2,new Writer().u8(2).u8(1).u16(100));assert.equal(rows.r.u8(),0);assert.equal(rows.r.u16(),0);rows.r.end();
+    const rows=await c.rop(0x15,2,new Writer().u8(2).u8(1).u16(100));assert.equal(rows.r.u8(),2);assert.equal(rows.r.u16(),0);rows.r.end();
     await c.rop(0x3f,1,new Writer().u8(3).u8(1),0x80070057);
     const wire=new Writer().u8(0x41).u8(0).u8(1).u8(0).u16(0).finish(),before=c.f.store.sequence;
     const rejected=new Reader((await c.call('Execute',executeBody(wire,c.handles))).body);assert.equal(rejected.u32(),0);assert.equal(rejected.u32(),0x80040102);assert.equal(c.f.store.sequence,before);
+});
+
+test('Outlook server-identifier restrictions preserve typed values and associated metadata after restart', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    const identifier=new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u64(0x12340001n).u32(0).finish();
+    await associatedMessage(c,inbox);await c.rop(0x0a,2,setProperties([[0x674100fb,identifier]]));const saved=await c.rop(0x0c,0,new Writer().u8(2).u8(2));saved.r.u8();const mid=saved.r.u64();
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(5,1,new Writer().u8(3).u8(2));
+    await c.rop(0x12,3,new Writer().u8(0).u16(1).u32(0x674100fb));
+    const expression=new Writer().u8(4).u8(4).u32(0x674100fb).u32(0x674100fb).u16(identifier.length).bytes(identifier).finish();
+    await c.rop(0x14,3,new Writer().u8(0).u16(expression.length).bytes(expression));
+    const result=await c.rop(0x15,3,new Writer().u8(2).u8(1).u16(10));assert.equal(result.r.u8(),2);assert.equal(result.r.u16(),1);assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),0);assert.deepEqual(result.r.take(result.r.u16()),identifier);result.r.end();
+    const parsed=require('../server/coremx/mapi-restrictions').parse(expression);assert.deepEqual(require('../server/coremx/mapi-restrictions').serialize(parsed,true,require('../server/coremx/mapi-rops').encodeValue),expression);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,inbox.id)).u8(0).u64(mid));
+    const read=await next.rop(7,1,new Writer().u16(100).u16(0).u16(1).u32(0x674100fb));read.r.u8();assert.equal(read.r.u8(),0);assert.deepEqual(read.r.take(read.r.u16()),identifier);read.r.end();
+});
+
+test('Outlook malformed server identifiers cannot publish an earlier operation in the same request', async t => {
+    const c=await mailboxSession(t);await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    for(const identifier of [Buffer.alloc(0),Buffer.from([2]),Buffer.from([1,0])]) {
+        const create=new Writer().u8(0x1c).u8(0).u8(1).bytes(createFolderFields('Invalid identifier batch').finish());
+        create.u8(0x0a).u8(0).u8(2).bytes(setProperties([[0x674100fb,identifier]]).finish());
+        const before=c.f.store.sequence,r=new Reader((await c.call('Execute',executeBody(create.finish(),c.handles))).body);
+        assert.equal(r.u32(),0);assert.equal(r.u32(),0x80070057);assert.equal(c.f.store.sequence,before);assert.equal(c.f.scope.list('folders',f=>f.name==='Invalid identifier batch').length,0);
+    }
+});
+
+test('Outlook ordinary messages can save in a generic folder with exact subject parts and stay in that folder after restart', async t => {
+    const c=await mailboxSession(t);await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+    const created=await c.rop(0x1c,1,createFolderFields('Ordinary message destination'));const folder=created.r.u64();
+    await c.rop(6,2,new Writer().u8(3).u16(0xfff).u64(folder).u8(0));
+    const set=await c.rop(0x0a,3,setProperties([[0x001a001f,'IPM.Note'],[0x003d001f,'Re: '],[0x0e1d001f,'Folder subject']]));assert.equal(set.r.u16(),0);
+    const saved=await c.rop(0x0c,2,new Writer().u8(3).u8(10));saved.r.u8();const mid=saved.r.u64();
+    const record=c.f.scope.list('messages')[0];assert.equal(fid(c.f.box,record.folder),folder);assert.equal(record.subject,'Re: Folder subject');assert.equal(record.draft,true);assert.equal(c.f.scope.list('outbox').length,0);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(folder).u8(0).u64(mid));
+    const read=await next.rop(7,1,new Writer().u16(100).u16(0).u16(3).u32(0x0037001f).u32(0x003d001f).u32(0x0e1d001f));assert.equal(read.r.u8(),1);
+    const values=[];for(let i=0;i<3;i++){assert.equal(read.r.u8(),0);values.push(read.r.string(true));}assert.deepEqual(values,['Re: Folder subject','Re: ','Folder subject']);read.r.end();
+});
+
+test('Outlook QueryRows reports read direction and end-of-table independently of NoAdvance', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];await c.f.deliver('One row');
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(5,1,new Writer().u8(2).u8(0));await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(0x0037001f));
+    const peek=await c.rop(0x15,2,new Writer().u8(1).u8(1).u16(10));assert.equal(peek.r.u8(),2);assert.equal(peek.r.u16(),1);assert.equal((await c.rop(0x17,2)).r.u32(),0);
+    const forward=await c.rop(0x15,2,new Writer().u8(0).u8(1).u16(10));assert.equal(forward.r.u8(),2);assert.equal(forward.r.u16(),1);
+    const end=await c.rop(0x15,2,new Writer().u8(0).u8(1).u16(10));assert.equal(end.r.u8(),2);assert.equal(end.r.u16(),0);
+    const backward=await c.rop(0x15,2,new Writer().u8(0).u8(0).u16(10));assert.equal(backward.r.u8(),0);assert.equal(backward.r.u16(),1);assert.equal((await c.rop(0x17,2)).r.u32(),0);
 });

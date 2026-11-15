@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const named = require('./mapi-names');
 const identifiers = require('./mapi-identifiers');
+const {validServerId}=require('./mapi-binary');
 const MAX_OBJECT_BYTES = 128 * 1024, MAX_MAILBOX_BYTES = 1024 * 1024;
 const CLIENT_PROPERTIES = new Set([0x7c04,0x35ff,0x36d0,0x36d1,0x36d2,0x36d3,0x36d4,0x36d5,0x36d7,0x36d8,0x36d9,0x36da,0x36e4]);
 const FOLDER_LINKS=new Set([0x35ff,0x36d0,0x36d1,0x36d2,0x36d3,0x36d4,0x36d5,0x36d7]);
@@ -17,7 +18,7 @@ function encode(property) {
         const entries=value.map(item=>encode({tag:type&0xfff,value:item}));
         return entries.every(Boolean) ? {type,encoding:'multi',value:entries} : null;
     }
-    if ([258,72].includes(type) && Buffer.isBuffer(value)) return { type, encoding:'base64', value:value.toString('base64') };
+    if (([258,72].includes(type) || (type===251&&validServerId(value))) && Buffer.isBuffer(value)) return { type, encoding:'base64', value:value.toString('base64') };
     if ([20,64].includes(type) && typeof value === 'bigint') return { type, encoding:'integer64', value:value.toString() };
     if (([2,3].includes(type) && Number.isInteger(value)) || (type === 11 && typeof value === 'boolean') ||
         ([30,31].includes(type) && typeof value === 'string')) return { type, value };

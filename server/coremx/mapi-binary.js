@@ -116,4 +116,6 @@ function guid(value) {
         bytes.subarray(8)
     ]);
 }
-module.exports = { Reader, Writer, pack, unpack, guid, ansi };
+const validServerId = bytes => Buffer.isBuffer(bytes) && bytes.length>=1 && bytes.length<=65535 &&
+    (bytes[0]===0 || (bytes[0]===1 && bytes.length===21));
+module.exports = { Reader, Writer, pack, unpack, guid, ansi, validServerId };

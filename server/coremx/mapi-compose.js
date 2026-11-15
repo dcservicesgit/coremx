@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
-const { Reader } = require('./mapi-binary');
+const { Reader,validServerId } = require('./mapi-binary');
 const { compose, attachments } = require('./mime');
 const { address } = require('./mail');
 const ERROR = 0x80040102;
@@ -28,6 +28,11 @@ function value(r, type) {
             return r.string(false, 65536);
         case 31:
             return r.string(true, 65536);
+        case 251: {
+            const bytes=Buffer.from(r.take(r.u16()));
+            if(!validServerId(bytes))throw Object.assign(new Error('Invalid MAPI server identifier'),{mapiCode:0x80070057,mapiValueType:type});
+            return bytes;
+        }
         case 258:
             return Buffer.from(r.take(r.u16()));
         case 72:
@@ -164,7 +169,8 @@ async function save(mail, auth, object,force=false) {
         to: recipients(1),
         cc: recipients(2),
         bcc: recipients(3),
-        subject: field(0x0037, parsed.subject || ''),
+        subject: field(0x0037,object.values.has(0x0e1d) || object.values.has(0x003d)
+            ? field(0x003d,previous?.subjectPrefix||'')+field(0x0e1d,previous?.normalizedSubject||parsed.subject||'') : parsed.subject || ''),
         text: field(0x1000, parsed.text || ''),
         html: html ? Buffer.from(html).toString('utf8') : undefined,
         attachments: files,
@@ -205,6 +211,9 @@ async function save(mail, auth, object,force=false) {
         if (!force && current?.revision !== previous?.revision)
             throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
         const usedBytes = box.usedBytes - (current?.size || 0) + bytes.length;
+        const folderId=object.folder||current?.folder,folder=store.get('folders',folderId);
+        if((!folder&&!require('./mapi-identifiers').virtualFolders.has(folderId))||folder?.searchFolder)
+            throw Object.assign(new Error('Draft folder unavailable'),{mapiCode:0x8004010f});
         require('./quota').check(store, { ...box, usedBytes });
         return [
             {
@@ -212,12 +221,14 @@ async function save(mail, auth, object,force=false) {
                 id: object.id,
                 value: {
                     ...current,
-                    folder: object.folder || current.folder,
+                    folder: folderId,
                     draft: true,
                     read: true,
                     blob,
                     size: bytes.length,
                     subject: result.subject || '',
+                    ...(object.values.has(0x003d) ? {subjectPrefix:object.values.get(0x003d)} : {}),
+                    ...(object.values.has(0x0e1d) ? {normalizedSubject:object.values.get(0x0e1d)} : {}),
                     from: auth.mailbox.email,
                     to: result.to?.text || '',
                     date: new Date().toISOString(),

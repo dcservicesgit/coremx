@@ -278,7 +278,7 @@ async function property(mail, box, object, tag, cache = {}) {
         if (value !== undefined) return value;
     }
     const types = [
-        0x3001, 0x3004, 0x3613, 0x0037, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
+        0x3001, 0x3004, 0x3613, 0x0037,0x003d, 0x0e1d, 0x001a, 0x0e04, 0x0c1a, 0x1035, 0x1000, 0x0c1f, 0x0e03
     ].includes(id)
         ? [30, 31]
           : [0x6748, 0x6749, 0x674a,0x674d].includes(id)
@@ -340,7 +340,8 @@ async function property(mail, box, object, tag, cache = {}) {
     if (object.type === 'message') {
         const values = {
             0x0037: item.subject || '',
-            0x0e1d: item.subject || '',
+            0x0e1d: item.normalizedSubject ?? item.subject ?? '',
+            0x003d: item.subjectPrefix || '',
             0x001a: 'IPM.Note',
             0x0e07: (item.read ? 1 : 0) | (item.draft ? 8 : 0) | (item.hasAttachments ? 16 : 0),
             0x0e08: item.size || 0,
@@ -393,8 +394,10 @@ function encodeValue(tag, value) {
         case 30:
         case 31:
             return w.string(value, (tag & 0xffff) === 31).finish();
+        case 251:
         case 258: {
             const b = Buffer.from(value);
+            if((tag&0xffff)===251&&!require('./mapi-binary').validServerId(b))return null;
             if (b.length > 65535) return null;
             return w.u16(b.length).bytes(b).finish();
         }
@@ -746,7 +749,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x06: {
                         if (!['logon', 'folder'].includes(object.type) || ![1252,0xfff].includes(op.codepage)) fail();
                         const folder = lookup(folders(scope), box, op.folder);
-                        if (!op.associated && folder.type !== 3) fail();
+                        if (!op.associated && folder.searchFolder) fail(0x80040102);
                         put(op, op.associated ? associated.create(folder.id) : {
                             type: 'message',
                             id: crypto.randomUUID(),
@@ -787,7 +790,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 continue;
                             }
                             if (
-                                ([0x0037, 0x1000].includes(id) && [30, 31].includes(type)) ||
+                                ([0x0037,0x003d,0x0e1d,0x1000].includes(id) && [30, 31].includes(type)) ||
+                                (id===0x001a && [30,31].includes(type) && p.value==='IPM.Note') ||
                                 (id === 0x1013 && type === 258) ||
                                 (id === 0x0017 && type === 3 && [0, 1, 2].includes(p.value))
                             ) {
@@ -914,12 +918,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             rows.push(encoded);
                             used += encoded.length;
                         }
-                        if (!(op.flags & 1))
-                            object.position = Math.max(
-                                0,
-                                position + (op.forward ? rows.length : -rows.length)
-                            );
-                        body.u8(object.position === 0 ? 0 : object.position >= items.length ? 2 : 1)
+                        const readPosition=Math.max(0,position+(op.forward ? rows.length : -rows.length));
+                        if (!(op.flags & 1)) object.position=readPosition;
+                        body.u8(op.forward ? readPosition>=items.length ? 2 : 1 : readPosition===0 ? 0 : 1)
                             .u16(rows.length)
                             .bytes(Buffer.concat(rows));
                         break;
