@@ -58,7 +58,7 @@ async function ids(scope, names, create) {
             for (const name of names) {
                 const id = key(name);
                 if (name.guid === PS_MAPI || currentData.byKey.has(id)) continue;
-                if (currentData.byKey.size >= LIMIT || ++next >= 0xffff) fail(0x8007000e);
+                if (changes.length>=1000 || currentData.byKey.size >= LIMIT || ++next >= 0xffff) fail(0x8007000e);
                 const entry = { ...name, propertyId: next };
                 currentData.byKey.set(id, entry);
                 changes.push({ collection: 'mapiNamedProperties', id, value: entry });

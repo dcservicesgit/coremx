@@ -1670,3 +1670,29 @@ test('Outlook delivery time remains stable when reading a message updates its mo
     const before=await date();await c.rop(0x11,0,new Writer().u8(1).u8(0));assert.equal(await date(),before);
     assert.equal(before,(BigInt(Date.parse('2026-05-01T12:00:00Z'))+11644473600000n)*10000n);
 });
+
+test('Outlook large named-property requests preserve every ID and reject oversized registration atomically', async t => {
+    const c=await mailboxSession(t),guid='12345678123456781234567812345678';
+    const batch=Array.from({length:300},(_,lid)=>({nameKind:0,guid,lid}));
+    const created=await c.rop(0x56,0,nameRequest(batch));assert.equal(created.r.u16(),300);
+    const ids=Array.from({length:300},()=>created.r.u16());created.r.end();assert.equal(new Set(ids).size,300);
+    const reverse=new Writer().u16(ids.length);for(const id of ids)reverse.u16(id);
+    const result=await c.rop(0x55,0,reverse);assert.equal(result.r.u16(),300);
+    for(let i=0;i<300;i++){assert.equal(result.r.u8(),0);assert.equal(result.r.take(16).toString('hex'),guid);assert.equal(result.r.u32(),i);}result.r.end();
+    const before=c.f.store.sequence;
+    await c.rop(0x56,0,nameRequest(Array.from({length:1001},(_,i)=>({nameKind:0,guid,lid:i+1000}))),0x8007000e);
+    assert.equal(c.f.store.sequence,before);assert.equal(c.f.scope.list('mapiNamedProperties').length,300);
+    await c.f.restart();const next=await mailboxSession(t,c.f),again=await next.rop(0x56,0,nameRequest(batch,0));assert.equal(again.r.u16(),300);
+    assert.deepEqual(Array.from({length:300},()=>again.r.u16()),ids);again.r.end();
+});
+
+test('Outlook rules-table reads report the actual absence of Exchange rules and do not fabricate rule modification support', async t => {
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
+    const opened=await c.rop(0x3f,1,new Writer().u8(2).u8(0x40));opened.r.end();
+    await c.rop(0x12,2,new Writer().u8(0).u16(2).u32(0x66740014).u32(0x6682001f));
+    const rows=await c.rop(0x15,2,new Writer().u8(2).u8(1).u16(100));assert.equal(rows.r.u8(),0);assert.equal(rows.r.u16(),0);rows.r.end();
+    await c.rop(0x3f,1,new Writer().u8(3).u8(1),0x80070057);
+    const wire=new Writer().u8(0x41).u8(0).u8(1).u8(0).u16(0).finish(),before=c.f.store.sequence;
+    const rejected=new Reader((await c.call('Execute',executeBody(wire,c.handles))).body);assert.equal(rejected.u32(),0);assert.equal(rejected.u32(),0x80040102);assert.equal(c.f.store.sequence,before);
+});

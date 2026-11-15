@@ -78,7 +78,7 @@ function change(mail,session,record,previous=[]) {
                     }
                 }
             }
-            if (object.type==='table' && !object.noNotifications && !object.attachmentTable) {
+            if (object.type==='table' && !object.noNotifications && !object.attachmentTable && !object.rules && !object.permissions) {
                 const parents=message ? [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
                 const searchChanged=!associated && !object.associated && !object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
                 const containsParent=object.hierarchy&&object.depth ? parents.some(id=>below(mail.store.forMailbox(box.id),id,object.folder)) : parents.includes(object.folder);

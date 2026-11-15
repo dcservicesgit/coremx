@@ -4,8 +4,8 @@ const { Reader } = require('./mapi-binary');
 const { compose, attachments } = require('./mime');
 const { address } = require('./mail');
 const ERROR = 0x80040102;
-function unsupported() {
-    throw Object.assign(new Error('Unsupported MAPI message value'), { mapiCode: ERROR });
+function unsupported(valueType) {
+    throw Object.assign(new Error('Unsupported MAPI message value'), { mapiCode: ERROR, mapiValueType:valueType });
 }
 function value(r, type) {
     if ([0x1002,0x1003,0x1014,0x101e,0x101f,0x1040,0x1048,0x1102].includes(type)) {
@@ -33,7 +33,7 @@ function value(r, type) {
         case 72:
             return Buffer.from(r.take(16));
         default:
-            unsupported();
+            unsupported(type);
     }
 }
 function properties(r) {

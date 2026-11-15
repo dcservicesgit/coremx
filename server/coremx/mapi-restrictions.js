@@ -31,7 +31,7 @@ function parse(bytes) {
             for(let i=0;i<count;i++){const tag=r.u32();if(tag&0x1000)fail(0x80070057);result.comments.push({tag,value:readValue(r,tag&0xffff)});}
             const present=r.u8();if(present>1)fail(0x80070057);
             result.child=present ? node(depth+1) : null;
-        } else fail(); // Subobject and count restrictions need a richer table model.
+        } else throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:0x80040102,mapiRestrictionType:result.type});
         return result;
     }
     const result=node();r.end();return result;

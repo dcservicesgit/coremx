@@ -78,14 +78,14 @@ function decode(bytes) {
                 op.flags = r.u8();
                 {
                     const count = r.u16();
-                    if (count > 256) throw new Error('MAPI named-property limit');
+                    if (count > 4096) throw Object.assign(new Error('MAPI named-property limit'),{mapiCount:count});
                     op.names = Array.from({ length: count }, () => named.decode(r));
                 }
                 break;
             case 0x55:
                 {
                     const count = r.u16();
-                    if (count > 256) throw new Error('MAPI named-property limit');
+                    if (count > 4096) throw Object.assign(new Error('MAPI named-property limit'),{mapiCount:count});
                     op.ids = Array.from({ length: count }, () => r.u16());
                 }
                 break;
@@ -134,6 +134,7 @@ function decode(bytes) {
             case 0x7a:
                 op.tags=tags(r);break;
             case 0x3e:
+            case 0x3f:
                 op.output=r.u8();op.flags=r.u8();break;
             case 0x0c:
             case 0x25:
@@ -436,7 +437,11 @@ async function row(mail, box, object, columns, limit = 32768) {
 async function tableRows(scope, object, objects, mail, box) {
     if (object.type !== 'table') fail();
     let items;
-    if(object.permissions) {
+    if(object.rules) {
+        if(!folders(scope).some(f=>f.id===object.folder))fail(NOT_FOUND);
+        // No Exchange rules can yet be authored. Approval-policy rules are a different service.
+        items=[];
+    } else if(object.permissions) {
         const folder=folders(scope).find(f=>f.id===object.folder);
         if(!folder)fail(NOT_FOUND);
         items=permissions.rows(box,folder,object.flags);
@@ -516,6 +521,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             folderType: op.folderType ?? null,
             associated: op.associated ?? null,
             codepage: op.codepage ?? null,
+            targetFolderType:op.folder ? folders(scope).find(f=>fid(box,f.id)===op.folder)?.type ?? null : null,
             sortOrders: op.orders?.map(order=>({tag:order.tag.toString(16),direction:order.direction})) ?? null,
             categories: op.categories ?? null,
             propertyTag: op.tag?.toString(16) ?? null,
@@ -852,6 +858,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if(op.flags&~2 || ((op.flags&2)&&folder.type!==8&&folder.containerClass!=='IPF.Appointment'))fail(0x80070057);
                         put(op,{type:'table',permissions:true,folder:object.id,flags:op.flags,position:0,columns:[]});break;
                     }
+                    case 0x3f:
+                        if(object.type!=='folder'||op.flags&~0x40)fail(0x80070057);
+                        if(!folders(scope).some(f=>f.id===object.id))fail(NOT_FOUND);
+                        put(op,{type:'table',rules:true,folder:object.id,position:0,columns:[]});break;
                     case 0x07:
                         body.bytes(await row(mail, box, object, op.tags, op.limit));
                         break;
