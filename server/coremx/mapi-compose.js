@@ -83,15 +83,10 @@ function recipients(r, columns) {
             legacyDN = row.string();
         }
         if (!addressType && flags & 0x8000) {
-            // Outlook can encode this protocol label in UTF-16 alongside the
-            // Unicode recipient fields. Accept only complete SMTP/EX labels;
-            // retain the documented ASCII representation as well.
-            for(const kind of ['SMTP','EX'])for(const encoding of ['latin1','utf16le']) {
-                const length=(kind.length+1)*(encoding==='utf16le'?2:1),bytes=row.bytes.subarray(row.offset,row.offset+length);
-                if(bytes.length===length&&bytes.toString(encoding).toUpperCase()===kind+'\0')customKind={kind,length};
-            }
-            if(!customKind)reject('address-kind');
-            row.take(customKind.length);
+            // AddressType stays ASCII even when the other fields are Unicode.
+            const kind=row.string().toUpperCase();
+            if(!['SMTP','EX'].includes(kind))reject('address-kind');
+            customKind={kind};
         }
         if (flags & 8) email = row.string(unicode);
         if(customKind?.kind==='EX'){legacyDN=email;email=undefined;}

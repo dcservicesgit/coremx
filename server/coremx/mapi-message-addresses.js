@@ -47,8 +47,9 @@ function page(items,start,budget,read=false) {
     return new Writer().u8(rows.length).bytes(Buffer.concat(rows)).finish();
 }
 function oneOff(item) {
-    // MS-OXCDATA 2.2.5.1: Unicode, MIME and no address-book lookup.
-    return new Writer().u32(0).bytes(Buffer.from('812b1fa4bea310199d6e00dd010f5402','hex')).u16(0).u16(0x0190)
+    // Intel-order MAPIDefS.h words: MAPI_ONE_OFF_UNICODE (0x8000) and
+    // MAPI_ONE_OFF_NO_RICH_INFO (0x0001), not the diagram's bit masks.
+    return new Writer().u32(0).bytes(Buffer.from('812b1fa4bea310199d6e00dd010f5402','hex')).u16(0).u16(0x8001)
         .string(item.name||item.email,true).string('SMTP',true).string(item.email,true).finish();
 }
 const SENDER={0x0c1a:'name',0x0c1e:'type',0x0c1f:'email',0x5d01:'email',0x0c19:'entry',0x0c1d:'key'},

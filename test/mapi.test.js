@@ -2031,7 +2031,7 @@ test('Outlook sender and represented-sender properties reflect distinct MIME ide
     const tags=[0x0c1a001f,0x0c1e001f,0x0c1f001f,0x0042001f,0x0064001f,0x0065001f,0x0e04001f,0x0e03001f,0x0e02001f,0x0c190102,0x00410102,0x0c1d0102],fields=new Writer().u16(32768).u16(1).u16(tags.length);for(const tag of tags)fields.u32(tag);
     const r=(await c.rop(7,1,fields)).r;assert.equal(r.u8(),1);const values=[];for(const tag of tags){assert.equal(r.u8(),0);values.push((tag&0xffff)===258?Buffer.from(r.take(r.u16())):r.string(true));}r.end();
     assert.deepEqual(values.slice(0,9),['Sending Agent','SMTP','agent@example.test','Fröm Author','SMTP','author@example.test','Mailbox Owner','A Copy','Private Copy']);
-    for(const [index,name,email] of [[9,'Sending Agent','agent@example.test'],[10,'Fröm Author','author@example.test']]){const id=new Reader(values[index]);assert.equal(id.u32(),0);assert.equal(id.take(16).toString('hex'),'812b1fa4bea310199d6e00dd010f5402');assert.equal(id.u16(),0);assert.equal(id.u16(),0x0190);assert.equal(id.string(true),name);assert.equal(id.string(true),'SMTP');assert.equal(id.string(true),email);id.end();}
+    for(const [index,name,email] of [[9,'Sending Agent','agent@example.test'],[10,'Fröm Author','author@example.test']]){const id=new Reader(values[index]);assert.equal(id.u32(),0);assert.equal(id.take(16).toString('hex'),'812b1fa4bea310199d6e00dd010f5402');assert.equal(id.u16(),0);assert.equal(id.u16(),0x8001);assert.equal(id.string(true),name);assert.equal(id.string(true),'SMTP');assert.equal(id.string(true),email);id.end();}
     assert.equal(values[11].toString(),'SMTP:AGENT@EXAMPLE.TEST\0');
 });
 
@@ -2053,13 +2053,23 @@ test('Unsupported recipient diagnostics report only numeric flags/types and fixe
     assert.throws(()=>compose.recipients(input,[]),error=>error.mapiRecipientPhase==='flags'&&error.mapiRecipientFlags===0x008b&&error.mapiRecipientType===1&&!JSON.stringify(error).includes('synthetic'));
 });
 
-test('Outlook NoType recipient rows accept ASCII and Unicode SMTP labels and resolve EX labels without treating DNs as SMTP',async t=>{
+test('Outlook NoType recipient rows accept ASCII SMTP and EX labels while other fields retain Unicode',async t=>{
     const c=await mailboxSession(t);await c.draft();
-    for(const encoding of [false,true])for(const kind of ['SMTP','EX']) {
-        const recipient=new Writer().u16(0x8238).string(kind,encoding).string(kind==='SMTP'?'bob@example.test':dn(c.f.box),true).string('Recipient Name',true).string('Recipient Name',true).u16(0).u8(0).finish();
+    for(const kind of ['SMTP','EX']) {
+        const recipient=new Writer().u16(0x8238).string(kind).string(kind==='SMTP'?'bob@example.test':dn(c.f.box),true).string('Recipient Name',true).string('Recipient Name',true).u16(0).u8(0).finish();
         const fields=new Writer().u16(0).u16(1).u32(0).u8(1).u16(recipient.length).bytes(recipient);await c.rop(0x0e,1,fields);
         const read=readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true);assert.equal(read[0].email,kind==='SMTP'?'bob@example.test':c.f.box.email);assert.equal(read[0].name,'Recipient Name');
     }
     const bad=new Writer().u16(0x8208).string('FAX').string('not-an-email',true).u16(0).u8(0).finish(),input=new Reader(new Writer().u16(1).u32(0).u8(1).u16(bad.length).bytes(bad).finish());
     assert.throws(()=>require('../server/coremx/mapi-compose').recipients(input,[]),error=>error.mapiRecipientPhase==='address-kind');
+});
+
+
+test('Sender one-off entry IDs decode with Microsoft MAPIDefS.h Unicode and no-rich-info flag constants',()=>{
+    // Microsoft/MAPIStubLibrary include/MAPIDefS.h defines these Intel-order
+    // word values. Decode by those bits, independently of the encoder.
+    const bytes=require('../server/coremx/mapi-message-addresses').oneOff({name:'Zoë Sender',email:'zoe@example.test'});
+    assert.equal(bytes.subarray(22,24).toString('hex'),'0180');
+    const r=new Reader(bytes);r.take(20);assert.equal(r.u16(),0);const flags=r.u16(),unicode=!!(flags&0x8000);assert.equal(!!(flags&0x0001),true);assert.equal(flags&~0x8001,0);
+    assert.equal(r.string(unicode),'Zoë Sender');assert.equal(r.string(unicode),'SMTP');assert.equal(r.string(unicode),'zoe@example.test');r.end();
 });
