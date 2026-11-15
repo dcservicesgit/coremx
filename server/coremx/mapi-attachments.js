@@ -65,6 +65,8 @@ async function content(mail, attachment, cache = {}) {
 async function property(mail, object, tag, cache, box) {
     const id = tag >>> 16,
         type = tag & 0xffff;
+    if(id===0x674a && type===20 && box?.id && object.messageId)
+        return require('./mapi-identifiers').fid(box,object.messageId);
     if ([0x0ff9,0x0ff6].includes(id) && type===258) {
         if(!box?.id||!object.messageId||!object.identity)fail(0x8004010f);
         return crypto.createHash('sha256').update(box.id+'\0'+object.messageId+'\0'+object.identity).digest();

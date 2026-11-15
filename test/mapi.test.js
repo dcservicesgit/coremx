@@ -1425,6 +1425,10 @@ async function attachmentKeys(c,handle) {
     for(let i=0;i<2;i++){assert.equal(r.u8(),0);const key=Buffer.from(r.take(r.u16()));assert.equal(key.length,32);keys.push(key);}
     r.end();return keys;
 }
+async function attachmentParentMid(c,handle) {
+    const r=(await c.rop(7,handle,new Writer().u16(0).u16(1).u16(1).u32(0x674a0014))).r;
+    assert.equal(r.u8(),1);assert.equal(r.u8(),0);const mid=r.u64();r.end();return mid;
+}
 
 test('Outlook attachment display flags and extension persist at save and copy boundaries',async t=>{
     let c=await mailboxSession(t);
@@ -1459,21 +1463,26 @@ test('Outlook attachment record and table instance keys survive legacy reopen, r
     await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
     await c.rop(0x22,1,new Writer().u8(3).u8(0).u32(1));
     const first=await attachmentKeys(c,2),second=await attachmentKeys(c,3);
+    assert.equal(await attachmentParentMid(c,2),fid(f.box,message.id));
+    assert.equal(await attachmentParentMid(c,3),fid(f.box,message.id),'MID names the containing message, not the attachment number');
     assert.deepEqual(first[0],first[1]);assert.notDeepEqual(first[0],second[0],'Identical parts remain different attachment objects');
     await c.rop(0x21,1,new Writer().u8(4).u8(0));
-    await c.rop(0x12,4,new Writer().u8(0).u16(2).u32(0x0ff90102).u32(0x0ff60102));
+    await c.rop(0x12,4,new Writer().u8(0).u16(3).u32(0x674a0014).u32(0x0ff90102).u32(0x0ff60102));
     const table=(await c.rop(0x15,4,new Writer().u8(0).u8(1).u16(10))).r;
     assert.equal(table.u8(),2);assert.equal(table.u16(),2);
-    for(const keys of [first,second]){assert.equal(table.u8(),1);for(const key of keys){assert.equal(table.u8(),0);assert.deepEqual(table.take(table.u16()),key);}}table.end();
+    for(const keys of [first,second]){assert.equal(table.u8(),1);assert.equal(table.u8(),0);assert.equal(table.u64(),fid(f.box,message.id));for(const key of keys){assert.equal(table.u8(),0);assert.deepEqual(table.take(table.u16()),key);}}table.end();
     await c.rop(1,1);await c.rop(3,0,openMessageFields(c,message));await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
     assert.deepEqual(await attachmentKeys(c,2),first,'Opening a legacy MIME part must not allocate a fresh identity');
     await f.restart();c=await mailboxSession(t,f);
     await c.rop(3,0,openMessageFields(c,message));await c.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));
     assert.deepEqual(await attachmentKeys(c,2),first);
+    assert.equal(await attachmentParentMid(c,2),fid(f.box,message.id));
     await c.rop(3,0,openMessageFields(c,message,5));await c.draft();
     const copied=await c.rop(0x39,5,new Writer().u8(1).u8(0).u8(1).u8(0).u16(0));assert.equal(copied.r.u16(),0);
     await c.save();await c.rop(0x22,1,new Writer().u8(6).u8(0).u32(0));
     assert.notDeepEqual((await attachmentKeys(c,6))[0],first[0],'A copied attachment is a new object');
+    const copy=f.scope.list('messages').find(item=>item.id!==message.id);
+    assert.equal(await attachmentParentMid(c,6),fid(f.box,copy.id));
 });
 
 test('MAPI attachment saves, binary streams, table reads and restart preserve the exact content', async (t) => {
@@ -1533,6 +1542,7 @@ test('MAPI attachment saves, binary streams, table reads and restart preserve th
     );
     await c.rop(0x22, 5, new Writer().u8(6).u8(0).u32(0));
     assert.deepEqual(await attachmentKeys(c,6),keys);
+    assert.equal(await attachmentParentMid(c,6),fid(c.f.box,message.id));
     await c.rop(0x2b, 6, new Writer().u8(7).u32(0x37010102).u8(0));
     const read = (await c.rop(0x2c, 7, new Writer().u16(10000))).r;
     assert.equal(read.u16(), original.length);
