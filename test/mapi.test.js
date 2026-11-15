@@ -2034,3 +2034,21 @@ test('Outlook sender and represented-sender properties reflect distinct MIME ide
     for(const [index,name,email] of [[9,'Sending Agent','agent@example.test'],[10,'Fröm Author','author@example.test']]){const id=new Reader(values[index]);assert.equal(id.u32(),0);assert.equal(id.take(16).toString('hex'),'812b1fa4bea310199d6e00dd010f5402');assert.equal(id.u16(),0);assert.equal(id.u16(),0x0190);assert.equal(id.string(true),name);assert.equal(id.string(true),'SMTP');assert.equal(id.string(true),email);id.end();}
     assert.equal(values[11].toString(),'SMTP:AGENT@EXAMPLE.TEST\0');
 });
+
+test('Outlook sensitivity writes map to MIME, preserve on unrelated edits and survive restart with explicit invalid-value rejection',async t=>{
+    let c=await mailboxSession(t);await c.draft();
+    for(const [value,label] of [[1,'Personal'],[2,'Private'],[3,'Company-Confidential'],[0,undefined]]) {
+        const changed=await c.rop(0x0a,1,setProperties([[0x00360003,value]]));assert.equal(changed.r.u16(),0);await c.save();
+        const item=c.f.scope.list('messages')[0],mime=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(mime.headers.get('sensitivity'),label);
+    }
+    assert.equal((await c.rop(0x0a,1,setProperties([[0x00360003,4]]))).r.u16(),1);
+    await c.rop(0x0a,1,setProperties([[0x00360003,2]]));await c.save();const message=c.f.scope.list('messages')[0];await c.f.restart();c=await mailboxSession(t,c.f);
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    const r=(await c.rop(7,1,new Writer().u16(32768).u16(1).u16(1).u32(0x00360003))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);assert.equal(r.u32(),2);r.end();
+    await c.rop(0x0a,1,setProperties([[0x0037001f,'Unrelated subject edit']]));await c.save();assert.equal((await c.f.mail.parse(await c.f.store.getBlob(c.f.scope.get('messages',message.id).blob))).headers.get('sensitivity'),'Private');
+});
+
+test('Unsupported recipient diagnostics report only numeric flags/types and fixed parser phases',()=>{
+    const compose=require('../server/coremx/mapi-compose'),row=new Writer().u16(0x008b).string('synthetic@example.test').u16(0).u8(0).finish(),input=new Reader(new Writer().u16(1).u32(0).u8(1).u16(row.length).bytes(row).finish());
+    assert.throws(()=>compose.recipients(input,[]),error=>error.mapiRecipientPhase==='flags'&&error.mapiRecipientFlags===0x008b&&error.mapiRecipientType===1&&!JSON.stringify(error).includes('synthetic'));
+});

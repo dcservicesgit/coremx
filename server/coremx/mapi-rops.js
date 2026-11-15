@@ -393,14 +393,15 @@ async function property(mail, box, object, tag, cache = {}) {
             0x0039: (BigInt(Date.parse(item.date || item.recordedAt)) + 11644473600000n) * 10000n
         };
         if (Object.hasOwn(values, id)) return values[id];
-        if ([0x1000, 0x1013, 0x0c1f, 0x0e03].includes(id)) {
+        if ([0x1000, 0x1013, 0x0c1f, 0x0e03,0x0036].includes(id)) {
             const parsed =
                 cache.parsed || (cache.parsed = await mail.parse(await mail.store.getBlob(item.blob)));
             return {
                 0x1000: parsed.text || '',
                 0x1013: Buffer.from(parsed.html || ''),
                 0x0c1f: parsed.from?.value?.[0]?.address || '',
-                0x0e03: parsed.cc?.text || ''
+                0x0e03: parsed.cc?.text || '',
+                0x0036:composition.sensitivity(parsed)
             }[id];
         }
     }
@@ -861,7 +862,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 ([0x0037,0x003d,0x0e1d,0x1000].includes(id) && [30, 31].includes(type)) ||
                                 (id===0x001a && [30,31].includes(type) && p.value==='IPM.Note') ||
                                 (id === 0x1013 && type === 258) ||
-                                (id === 0x0017 && type === 3 && [0, 1, 2].includes(p.value))
+                                (id === 0x0017 && type === 3 && [0, 1, 2].includes(p.value)) ||
+                                (id === 0x0036 && type === 3 && [0,1,2,3].includes(p.value))
                             ) {
                                 object.values.set(id, p.value);
                                 for (const tag of object.streamValues?.keys() || [])

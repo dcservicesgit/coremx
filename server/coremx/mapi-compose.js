@@ -4,8 +4,12 @@ const { Reader,validServerId } = require('./mapi-binary');
 const { compose, attachments } = require('./mime');
 const { address } = require('./mail');
 const ERROR = 0x80040102;
-function unsupported(valueType) {
-    throw Object.assign(new Error('Unsupported MAPI message value'), { mapiCode: ERROR, mapiValueType:valueType });
+const SENSITIVITY=['Normal','Personal','Private','Company-Confidential'];
+function sensitivity(mime) {
+    return Math.max(0,SENSITIVITY.findIndex(value=>value.toLowerCase()===String(mime.headers?.get('sensitivity')||'').trim().toLowerCase()));
+}
+function unsupported(valueType,details={}) {
+    throw Object.assign(new Error('Unsupported MAPI message value'), { mapiCode: ERROR, mapiValueType:valueType,...details });
 }
 function value(r, type) {
     if ([0x1002,0x1003,0x1014,0x101e,0x101f,0x1040,0x1048,0x1102].includes(type)) {
@@ -65,19 +69,20 @@ function recipients(r, columns) {
             result.push({ id, remove: true });
             continue;
         }
-        if (![1, 2, 3].includes(type)) unsupported();
+        if (![1, 2, 3].includes(type)) unsupported(undefined,{mapiRecipientPhase:'type',mapiRecipientType:type});
         const row = new Reader(r.take(size)),
             flags = row.u16(),
             unicode = !!(flags & 0x200),
             addressType = flags & 7;
-        if (![0, 1, 3].includes(addressType) || flags & 0x7880) unsupported();
+        const reject=phase=>unsupported(undefined,{mapiRecipientPhase:phase,mapiRecipientType:type,mapiRecipientFlags:flags});
+        if (![0, 1, 3].includes(addressType) || flags & 0x7880) reject('flags');
         let email, legacyDN,name;
         if (addressType === 1) {
-            if (row.u8()) unsupported();
+            if (row.u8()) reject('prefix');
             row.u8();
             legacyDN = row.string();
         }
-        if (!addressType && flags & 0x8000 && row.string().toUpperCase() !== 'SMTP') unsupported();
+        if (!addressType && flags & 0x8000 && row.string().toUpperCase() !== 'SMTP') reject('address-kind');
         if (flags & 8) email = row.string(unicode);
         if (flags & 0x10) name=row.string(unicode);
         if (flags & 0x400) row.string(unicode);
@@ -176,6 +181,7 @@ async function save(mail, auth, object,force=false) {
         html: html ? Buffer.from(html).toString('utf8') : undefined,
         attachments: files,
         messageId: parsed.messageId,
+        headers:field(0x0036,sensitivity(parsed)) ? {Sensitivity:SENSITIVITY[field(0x0036,sensitivity(parsed))]} : undefined,
         priority: { 0: 'low', 1: 'normal', 2: 'high' }[field(0x0017, 1)]
     });
     const blob = await mail.store.putBlob(bytes),
@@ -275,4 +281,4 @@ async function submit(mail, auth, object) {
     });
     object.submitted = true;
 }
-module.exports = { value, properties, recipients, prepare, updateRecipients, save, submit };
+module.exports = { value, properties, recipients, prepare, updateRecipients, save, submit,sensitivity };

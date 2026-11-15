@@ -51,6 +51,8 @@ GetPropertiesSpecific accepts up to 4,096 requested tags, preserving requested o
 
 Received OpenMessage and ReloadCachedInformation return actual recipient counts and up to 100 SMTP/Unicode rows. ReadRecipients pages the remaining rows by index, preserving To/Cc/Bcc, names, groups and duplicates; oversized wire counts/rows fail explicitly. RemoveAllRecipients stages a change on writable ordinary drafts and persists only at message save. Sender and represented-sender properties use the distinct MIME Sender and From headers, with Unicode one-off entry IDs. At most one parsed MIME snapshot is shared across adjacent reads within Execute; message bodies are not retained in session state.
 
+Message sensitivity (`0x0036`) maps all four valid values to the MIME Sensitivity header and preserves that value on unrelated edits. Normal sensitivity omits the header. This is message metadata, without information-rights enforcement.
+
 ## Remaining implementation and acceptance
 
 - Embedded message objects, attachment methods other than by-value, stream copy/clone/locking, and larger staged uploads backed by encrypted storage.
