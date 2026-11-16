@@ -8,7 +8,7 @@ const { simpleParser } = require('mailparser');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution'].includes(mode));
+    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -59,7 +59,24 @@ module.exports = async (page, evidence, mode = 'audit') => {
     }
     assert.equal(fixture?.owner, 'coremx-outlook-20261115');
     assert.equal(fixture.synthetic, true);
-    assert.equal(fixture.boxes.length, 3);
+    assert.ok([3,4].includes(fixture.boxes.length));
+    if(mode === 'prepare-uncached-resolution') {
+        assert.equal(fixture.mailboxOwner, primary.owner);
+        const email='outlook-resolve-20261116@alpha.coremx.test';
+        let planned=fixture.boxes.find(box=>box.role==='resolution');
+        if(!planned) {
+            assert.equal(state.mailboxes.some(box=>box.email===email),false,'Preserve pre-existing resolution mailbox');
+            planned={role:'resolution',id:null,email};fixture.boxes.push(planned);
+            await fs.writeFile(filename+'.next',JSON.stringify(fixture,null,2)+'\n',{mode:0o600});await fs.rename(filename+'.next',filename);
+        }
+        assert.equal(planned.email,email);
+        if(!planned.id) {
+            const box=state.mailboxes.find(box=>box.email===email)||await call('createMailbox',{email,owner:primary.owner,quotaBytes:8*1024*1024});
+            assert.equal(box.owner,primary.owner);assert.equal(box.email,email);assert.equal(box.quotaBytes,8*1024*1024);
+            planned.id=box.id;
+            await fs.writeFile(filename+'.next',JSON.stringify(fixture,null,2)+'\n',{mode:0o600});await fs.rename(filename+'.next',filename);
+        }
+    }
     const current = await call('list');
     for (const box of fixture.boxes) {
         const owned = current.ownedMailboxes.find(item => item.id === box.id);
@@ -74,7 +91,8 @@ module.exports = async (page, evidence, mode = 'audit') => {
         { key: 'reply-all', subject: 'RE: CoreMX Outlook reply all source 20261115', text: 'CoreMX reply all source proof: café — Zoë 🌍.', comment: 'CoreMX native reply all proof.', sender: 'to', to: ['cc'], cc: ['bcc'], bcc: [], attachments: 0 },
         { key: 'live-count', subject: 'CoreMX Outlook live count acceptance 20261115', text: 'CoreMX live count proof: café — Zoë 🌍.', sender: 'cc', to: ['to'], cc: [], bcc: [], attachments: 0 },
         { key: 'directory-recipient', subject: 'CoreMX Outlook directory recipient acceptance 20261116', text: 'CoreMX native GAL recipient proof: café — Zoë 🌍.', sender: 'to', to: ['cc'], cc: [], bcc: [], attachments: 0 },
-        { key: 'name-resolution', subject: 'CoreMX Outlook name resolution acceptance 20261116', text: 'CoreMX native name resolution proof: café — Zoë 🌍.', sender: 'to', to: ['bcc'], cc: [], bcc: [], attachments: 0 }
+        { key: 'name-resolution', subject: 'CoreMX Outlook name resolution acceptance 20261116', text: 'CoreMX native name resolution proof: café — Zoë 🌍.', sender: 'to', to: ['bcc'], cc: [], bcc: [], attachments: 0 },
+        ...(fixture.boxes.some(box=>box.role==='resolution')?[{key:'uncached-resolution',subject:'CoreMX Outlook uncached resolution acceptance 20261116',text:'CoreMX native uncached resolution proof: café — Zoë 🌍.',sender:'to',to:['resolution'],cc:[],bcc:[],attachments:0}]:[])
     ];
     if (['seed-reply-all', 'seed-count'].includes(mode)) {
         const source = definitions.find(item => item.key === (mode === 'seed-count' ? 'live-count' : 'reply-all-source')), sender = fixture.boxes.find(box => box.role === source.sender);
@@ -93,7 +111,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
         const bytes = Buffer.from(raw.base64, 'base64');assert.equal(bytes.length, raw.total);
         sourceMessageId = (await simpleParser(bytes)).messageId;
     }
-    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count', 'approve-directory': 'directory-recipient', 'approve-resolution': 'name-resolution' }[mode];
+    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count', 'approve-directory': 'directory-recipient', 'approve-resolution': 'name-resolution','approve-uncached-resolution':'uncached-resolution' }[mode];
     const addresses = value => (value?.value || []).map(row => row.address.toLowerCase()).sort();
     const matchesBody = (body, definition) => definition.comment
         ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
@@ -136,11 +154,12 @@ module.exports = async (page, evidence, mode = 'audit') => {
                 filenamePreserved: file.filename === 'CoreMX attachment proof — café.bin' }));
             const headerMatches = (header, roles) => JSON.stringify(addresses(header)) === JSON.stringify(roles.map(expected).sort());
             items.push({ fixture: definition.key, folderType, sent, draft: item.draft,read:item.read,date:item.date,
+                ...(['live-count'].includes(definition.key)?{starred:item.starred,labels:item.labels}:{}),
                 itemIdSha256: crypto.createHash('sha256').update(item.id).digest('hex'),
                 mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),
                 fromMatches: headerMatches(parsed.from, [definition.sender]),
                 toMatches: headerMatches(parsed.to, definition.to), ccMatches: headerMatches(parsed.cc, definition.cc),
-                ...(['name-resolution','directory-recipient'].includes(definition.key)?{toAddressCount:addresses(parsed.to).length,toOwnedRoles:fixture.boxes.filter(candidate=>addresses(parsed.to).includes(candidate.email)).map(candidate=>candidate.role)}:{}),
+                ...(['name-resolution','directory-recipient','uncached-resolution'].includes(definition.key)?{toAddressCount:addresses(parsed.to).length,toOwnedRoles:fixture.boxes.filter(candidate=>addresses(parsed.to).includes(candidate.email)).map(candidate=>candidate.role)}:{}),
                 bccMatches: sent ? headerMatches(parsed.bcc, definition.bcc) : !parsed.headers.has('bcc'),
                 attachmentCountMatches: attachments.length === definition.attachments,
                 ...(definition.key === 'reply-all' ? { threadingMatches: !!sourceMessageId && parsed.inReplyTo === sourceMessageId &&
