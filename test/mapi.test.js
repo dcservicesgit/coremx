@@ -2580,6 +2580,18 @@ test('received metadata save rejects stale or deleted messages instead of overwr
     await c.f.scope.transaction('concurrent-delete',()=>[{collection:'messages',id:message.id,value:null}]);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040109);
 });
 
+test('Outlook own read flags preserve editable handle revisions without hiding concurrent content changes',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x1000001f,'Original body']]));await c.save();let item=c.f.scope.list('messages')[0];
+    const editable=output=>new Writer().u8(output).u16(1252).u64(fid(c.f.box,item.folder)).u8(3).u64(fid(c.f.box,item.id));
+    await c.rop(3,0,editable(4));await c.rop(10,4,setProperties([[0x1000001f,'Staged local body']]));const originalRevision=item.revision;
+    await c.rop(0x11,0,new Writer().u8(1).u8(0));assert.equal(c.f.scope.get('messages',item.id).revision,originalRevision,'marking an already-read message is a no-op');
+    await c.rop(0x11,0,new Writer().u8(1).u8(4));assert.equal(c.f.scope.get('messages',item.id).read,false);await c.rop(0x11,0,new Writer().u8(1).u8(0));
+    await c.rop(12,0,new Writer().u8(4).u8(2));item=c.f.scope.get('messages',item.id);assert.equal((await c.f.mail.parse(await c.f.store.getBlob(item.blob))).text.trim(),'Staged local body');assert.equal(item.read,true);
+    await c.rop(3,0,editable(5));await c.rop(10,5,setProperties([[0x0037001f,'Would overwrite foreign change']]));
+    await c.f.scope.transaction('concurrent-content-before-own-read',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),subject:'Foreign change'}}]);
+    await c.rop(0x11,0,new Writer().u8(5).u8(4));await c.rop(12,0,new Writer().u8(5).u8(2),0x80040109);assert.equal(c.f.scope.get('messages',item.id).subject,'Foreign change');
+});
+
 test('Outlook SentMailSvrEID accepts only the owned default Sent folder and survives save',async t=>{
     const c=await mailboxSession(t);await c.draft();const sent=c.f.scope.list('folders',f=>f.type===5)[0],valid=new Writer().u8(1).u64(fid(c.f.box,sent.id)).u64(0).u32(0).finish();assert.equal((await c.rop(10,1,setProperties([[0x674000fb,valid]]))).r.u16(),0);
     for(const bytes of [new Writer().u8(1).u64(9).u64(0).u32(0).finish(),new Writer().u8(1).u64(fid(c.f.box,sent.id)).u64(1).u32(0).finish()])assert.equal((await c.rop(10,1,setProperties([[0x674000fb,bytes]]))).r.u16(),1);

@@ -1338,11 +1338,20 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     case 0x11: {
                         if (object.type !== 'message' || object.associated || op.flags & ~5) fail();
-                        await new (require('./webmail').Webmail)(mail, auth).mutate({
-                            ids: [object.id],
-                            action: 'read',
-                            value: !(op.flags & 4)
+                        const read=!(op.flags&4);let previous,changed=false;
+                        const revision=await scope.transaction('mapi-read:'+crypto.randomUUID(),current=>{
+                            const item=current.get('messages',object.id);
+                            if(!item?.blob||item.queued)fail(NOT_FOUND);
+                            previous=item.revision;
+                            if(!!item.read===read)return [];
+                            changed=true;return [{collection:'messages',id:item.id,value:{...item,read}}];
                         });
+                        // Read state alone does not invalidate another handle
+                        // for this same unchanged message in this session.
+                        // Compare inside the transaction so a concurrent content
+                        // edit cannot be hidden by this revision update.
+                        for(const candidate of objects.values())if(candidate.type==='message'&&!candidate.associated&&!candidate.softDeleted&&candidate.id===object.id&&candidate.revision===previous)
+                            candidate.revision=changed?revision:previous;
                         body.u8(0);
                         break;
                     }
