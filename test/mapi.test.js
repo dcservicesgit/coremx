@@ -3535,3 +3535,43 @@ test('an opened Outlook mail handle does not advance its change key after an ext
     await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',message.id),2));assert.notDeepEqual(await binaryProperty(c,2,0x65e20102),key);
     const r=(await c.rop(7,2,new Writer().u16(8192).u16(1).u16(1).u32(0x10900003))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);assert.equal(r.u32(),2);r.end();
 });
+
+
+test('Outlook Contacts share canonical Unicode categories with ActiveSync and clear without stale metadata',async t=>{
+    const c=await mailboxSession(t),w=require('../server/coremx/wbxml'),names=require('../server/coremx/mapi-names'),rops=require('../server/coremx/mapi-rops');
+    const folder=c.f.scope.list('folders',f=>f.type===9)[0];
+    const [id]=await names.ids(c.f.scope,[{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}],true),tag=id*65536+0x101f;
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    const categories=['Work','Résumé — 🌍'];
+    const set=(await c.rop(10,1,setProperties([[tag,categories],[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[0x1000001f,'Keep exact notes']]))).r;assert.equal(set.u16(),0);set.end();await c.save();
+    const original=c.f.scope.list('messages')[0],shared=()=>w.node('AirSync:ApplicationData',c.f.scope.get('messages',original.id).applicationData);
+    assert.deepEqual(w.children(w.child(shared(),'Contacts:Categories'),'Contacts:Category').map(node=>w.value(node)),categories);
+    const web=new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth);
+    assert.deepEqual((await web.contacts({})).items[0].categories,categories);
+    assert.equal(c.f.scope.get('messages',original.id).categories,undefined);assert.equal(c.f.scope.get('messages',original.id).blob,undefined);
+    const read=async(client,input)=>{const r=(await client.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);const values=Array.from({length:r.u32()},()=>r.string(true));r.end();return values;};
+    assert.deepEqual(await read(c,1),categories);
+    const initial=await c.f.sync(folder,'0',w.node('AirSync:Supported',w.node('Contacts:Categories'))),received=await c.f.sync(folder,w.value(initial,'AirSync:SyncKey'));
+    const changed=await c.f.sync(folder,w.value(received,'AirSync:SyncKey'),w.node('AirSync:Commands',w.node('AirSync:Change',w.node('AirSync:ServerId',original.id),w.node('AirSync:ApplicationData',w.node('Contacts:Categories',w.node('Contacts:Category','Mobile café')),w.child(shared(),'AirSyncBase:Body')))));
+    assert.equal(w.value(w.child(w.child(changed,'AirSync:Responses'),'AirSync:Change'),'AirSync:Status'),'1');
+    assert.deepEqual(await read(c,1),categories,'Old transaction remains coherent');
+    const latest=c.f.scope.get('messages',original.id);await c.rop(3,0,new Writer().u8(2).u16(1252).u64(fid(c.f.box,folder.id)).u8(1).u64(fid(c.f.box,latest.id)));assert.deepEqual(await read(c,2),['Mobile café']);
+    assert.ok(require('../server/coremx/mapi-contacts').changedTags(c.f.scope,{...original,recordId:original.id},{...latest,recordId:latest.id}).includes(tag));
+    assert.ok((await rops.property(c.f.mail,c.f.box,{type:'message',id:original.id},tag)).includes('Mobile café'));
+    const removed=(await c.rop(0x0b,2,new Writer().u16(1).u32(tag))).r;assert.equal(removed.u16(),0);removed.end();await c.rop(12,0,new Writer().u8(2).u8(2));
+    assert.equal(w.child(shared(),'Contacts:Categories'),undefined);assert.equal(w.value(w.child(shared(),'AirSyncBase:Body'),'AirSyncBase:Data'),'Keep exact notes');
+    assert.deepEqual((await web.contacts({})).items[0].categories,[]);
+    await c.f.store.checkpoint();await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,openMessageFields(next,c.f.scope.get('messages',original.id)));assert.deepEqual(await read(next,1),[]);
+    assert.equal(c.f.scope.list('outbox').length,0);
+});
+
+test('Outlook Contacts reject excessive or wrong-type categories and never revive stale generic keywords',async t=>{
+    const c=await mailboxSession(t),w=require('../server/coremx/wbxml'),names=require('../server/coremx/mapi-names'),rops=require('../server/coremx/mapi-rops');
+    const folder=c.f.scope.list('folders',f=>f.type===9)[0],[id]=await names.ids(c.f.scope,[{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}],true),tag=id*65536+0x101f;
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë']]));await c.save();
+    for(const [badTag,value]of [[id*65536+31,'Wrong type'],[tag,Array(21).fill('Excess')],[tag,['x'.repeat(65)]]]){const r=(await c.rop(10,1,setProperties([[badTag,value]]))).r;assert.equal(r.u16(),1);}
+    const item=c.f.scope.list('messages')[0];await c.f.scope.transaction('legacy-keywords',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),mapiProperties:{[id]:{type:0x101f,encoding:'multi',value:[{type:31,value:'Stale native'}]}},applicationData:item.applicationData.concat(w.node('Contacts:Categories',w.node('Contacts:Category','Canonical')))}}]);
+    assert.deepEqual(await rops.property(c.f.mail,c.f.box,{type:'message',id:item.id},tag),['Canonical']);
+    await c.f.scope.transaction('mobile-clears-categories',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),applicationData:item.applicationData}}]);
+    assert.deepEqual(await rops.property(c.f.mail,c.f.box,{type:'message',id:item.id},tag),[]);
+});

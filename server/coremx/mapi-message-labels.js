@@ -100,4 +100,4 @@ function changedTags(scope,before,after) {
     if(tags.length)tags.push(0x30080040);
     return [...new Set(tags)];
 }
-module.exports={valid,read,changes,tags,changedTags};
+module.exports={valid,read,changes,tags,changedTags,categoryId};

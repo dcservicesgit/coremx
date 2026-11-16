@@ -434,7 +434,8 @@ class Webmail {
                             lastName: value(r, 'Contacts:LastName'),
                             email: value(r, 'Contacts:Email1Address'),
                             phone: value(r, 'Contacts:MobilePhoneNumber'),
-                            company: value(r, 'Contacts:CompanyName')
+                            company: value(r, 'Contacts:CompanyName'),
+                            categories: children(r,'Contacts:Categories').flatMap(group=>children(group,'Contacts:Category').map(item=>value(item)))
                         };
                     })
             };

@@ -34,6 +34,7 @@ function active(scope,object) {
 }
 function description(scope,id) {
     if(fields.has(id))return {field:fields.get(id)};
+    if(id===require('./mapi-message-labels').categoryId(scope))return {categories:true};
     if(id>=0x8000) {
         const name=require('./mapi-names').names(scope,[id])[0];
         if(name?.nameKind===0&&name.guid===ADDRESS&&namedFields.has(name.lid))return {field:namedFields.get(name.lid)};
@@ -50,6 +51,8 @@ function read(scope,object,tag) {
     const id=tag>>>16,type=tag&0xffff,desc=description(scope,id);
     if(!desc)return;
     const text=[30,31].includes(type);
+    if(desc.categories)return {value:[0x101e,0x101f].includes(type)?object.contactChanged?.has(id)?object.values.get(id)||[]:
+        require('./wbxml').children(child(root(require('./mapi-message-record').get(scope,object)),'Contacts:Categories'),'Contacts:Category').map(item=>value(item)):undefined};
     if(desc.field) {
         if(!text)return {value:undefined};
         return {value:object.contactChanged?.has(id)?object.values.get(id):value(root(require('./mapi-message-record').get(scope,object)),desc.field)||undefined};
@@ -100,6 +103,11 @@ function set(scope,object,p) {
         if(!active(scope,object)&&(!contactFolder(scope,object.folder)||scope.get('messages',object.id)))return false;
     } else if(!active(scope,object))return;
     const desc=description(scope,id);if(!desc)return;
+    if(desc.categories) {
+        if(![0x101e,0x101f].includes(type)||!require('./mapi-message-labels').valid(scope,p.tag,p.value))return false;
+        object.values.set(id,p.value);object.propertyTypes?.delete(id);
+        object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);object.dirty=true;return true;
+    }
     if(id===0x3fde) {
         // RTF carries its own charset and Unicode escapes. Persist this scalar
         // without promising that an arbitrary HTML encoding can be converted.
@@ -126,7 +134,7 @@ function remove(scope,object,tag) {
     if(!active(scope,object)||!description(scope,tag>>>16))return;
     const id=tag>>>16;if([0x001a,0x1016,0x0e1f].includes(id))return false;
     object.values.delete(id);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);
-    if(id===0x1009)object.propertyTypes?.delete(id);
+    if(id===0x1009||description(scope,id)?.categories)object.propertyTypes?.delete(id);
     for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);
     object.dirty=true;return true;
 }
@@ -138,6 +146,12 @@ async function save(scope,object,force) {
     const data=new Map((previous?.applicationData||[]).map(c=>[c.name,c]));
     const changed=new Set([...object.contactChanged||[],...[...object.streamValues?.keys()||[]].map(tag=>tag>>>16)]);
     for(const id of changed) {
+        if(description(scope,id)?.categories) {
+            const categories=object.values.get(id)||[];
+            if(categories.length)data.set('Contacts:Categories',n('Contacts:Categories',categories.map(text=>n('Contacts:Category',[text]))));
+            else data.delete('Contacts:Categories');
+            continue;
+        }
         const field=description(scope,id)?.field;if(!field)continue;
         const text=object.values.get(id);if(text)data.set(field,n(field,[text]));else data.delete(field);
     }
@@ -185,7 +199,8 @@ async function save(scope,object,force) {
 function tags(scope,object) {
     if(!active(scope,object))return [];
     const ids=scope.list('mapiNamedProperties').filter(name=>name.guid===ADDRESS&&name.nameKind===0&&namedFields.has(name.lid)).map(name=>name.propertyId);
-    return [...fields.keys(),...ids,0x3001].map(id=>id*65536+31).concat(0x10090102);
+    const category=require('./mapi-message-labels').categoryId(scope);
+    return [...fields.keys(),...ids,0x3001].map(id=>id*65536+31).concat(0x10090102,category?[category*65536+0x101f]:[]);
 }
 function changedTags(scope,before,after) {
     if(!before||!after||!record(scope,after))return [];
@@ -199,6 +214,8 @@ function changedTags(scope,before,after) {
         result.push(0x1000001f,0x10090102,0x10130102,0x0e1f000b,0x10160003);
     for(const [id,key]of [[0x0036,'contactSensitivity'],[0x0017,'contactImportance']])
         if(before[key]!==after[key])result.push(id*65536+3);
+    const category=require('./mapi-message-labels').categoryId(scope);
+    if(category&&bodyHash(child(old,'Contacts:Categories'))!==bodyHash(child(next,'Contacts:Categories')))result.push(category*65536+0x101f);
     return [...new Set(result)];
 }
 module.exports={record,active,prepare,read,set,remove,save,tags,changedTags,ADDRESS};
