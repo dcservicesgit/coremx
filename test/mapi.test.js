@@ -3825,6 +3825,9 @@ async function embeddedCalendarFixture(t) {
  await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment'],[0x0037001f,event.subject],[0x1000001f,event.body],[tags[0],ft(event.start)],[tags[1],ft(event.end)],[tags[4],true],[tags[5],recurrence.encode(event)]]));await c.save();
  const item=c.f.scope.list('messages')[0],number=(await c.rop(0x23,1,new Writer().u8(2))).r.u32();
  const opened=(await c.rop(0x46,2,new Writer().u8(3).u16(1252).u8(2))).r;assert.equal(opened.u8(),0);const mid=opened.u64();assert.notEqual(mid,fid(c.f.box,item.id));readMessageInfo(opened);
+ // Outlook initializes the blank embedded object before setting its class or
+ // exception fields. ResponseHandleIndex is only echoed, not a parent handle.
+ const initialized=(await c.rop(12,0,new Writer().u8(3).u8(0x0a))).r;assert.equal(initialized.u8(),3);assert.equal(initialized.u64(),mid);initialized.end();
  const instance='2026-11-25T10:00:00.000Z',body='Exception notes café — Zoë 🌍.';
  assert.equal((await c.rop(10,3,setProperties([[0x001a001f,require('../server/coremx/mapi-embedded').CLASS],[tags[0],ft(instance)],[tags[1],ft('2026-11-25T11:00:00.000Z')],[tags[2],ft(instance)],[tags[3],true],[0x1000001f,body]]))).r.u16(),0);
  const read=async(client,input,tag)=>{const r=(await client.rop(7,input,new Writer().u16(65535).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);const v=require('../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return v;};

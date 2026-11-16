@@ -90,7 +90,9 @@ async function save(mail,auth,object,objects,force) {
   properties:serialize(object),recipients:[...object.recipients?.values()||[]].map((row,id)=>({...row,id})),deletedProperties:[...object.deletedProperties||[]]};
  if(next.revision>0xffffffffffff)fail(0x8007000e);
  if(field(scope,next.properties,0x8206,11)===true&&![0x1000,0x1009,0x1013].some(id=>next.properties[id]))fail(0x80070057);
- validate(scope,next,record.calendar);
+ // A blank Note/Appointment can be initialized within the attachment. The
+ // enclosing calendar save always requires the complete exception class.
+ if(codec.decode(next.properties[0x001a]||{})===CLASS)validate(scope,next,record.calendar);
  attachment.embeddedRecord=next;attachment.values.set(0x3705,5);attachment.calendarException=true;attachment.dirty=true;
  object.revision=next.revision;object.embeddedModifiedAt=next.modifiedAt;object.dirty=false;attachment.failedEmbedded=false;
  parent.failedAttachments=new Set(parent.failedAttachments);if(!attachment.failedStreamTags?.size)parent.failedAttachments.delete(attachment.number);

@@ -1159,7 +1159,6 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x0c: {
                         const mode=op.flags&7;
                         if (object.type !== 'message' || (mode&3)===3) fail();
-                        if(object.embedded&&handles[op.response]!==object.parent)fail(NOT_FOUND);
                         await transferUpload.apply(mail,auth,object);
                         if(mail.configuration?.mapiDiagnostics===true&&require('./mapi-calendar').active(scope,object))op.calendarSaveState={
                             rejected:object.calendarRejected?.size||0,attachments:object.attachments?.size||0,recipients:object.recipients?.size||0,
