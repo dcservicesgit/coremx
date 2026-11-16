@@ -3640,3 +3640,61 @@ test('unsupported Outlook item classes cannot acknowledge their staged data as o
     await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.deepEqual(c.f.scope.get('messages',contact.id),contact);
     await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact']]));await c.save();assert.equal(c.f.scope.get('messages',contact.id).subject,'Staged');
 });
+
+test('Outlook appointments share canonical Calendar data, native RTF and stable identity across ActiveSync and restart',async t=>{
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),w=require('../server/coremx/wbxml');
+ const folder=c.f.scope.list('folders',f=>f.type===8)[0],names=require('../server/coremx/mapi-names');
+ const requested=[[cal.APPOINTMENT,0x820d,64],[cal.APPOINTMENT,0x820e,64],[cal.APPOINTMENT,0x8208,31],[cal.APPOINTMENT,0x8205,3],
+  [cal.COMMON,0x8503,11],[cal.COMMON,0x8501,3],[cal.MEETING,3,258],[cal.MEETING,0x23,258]];
+ const ids=await names.ids(c.f.scope,requested.map(([guid,lid])=>({nameKind:0,guid,lid})),true),tags=ids.map((id,i)=>id*65536+requested[i][2]);
+ const ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n,start='2026-11-17T14:00:00.000Z',end='2026-11-17T15:00:00.000Z';
+ const text='CoreMX appointment café — Zoë 🌍.\n',compressed=require('../server/coremx/mapi-rtf').fromText(text),goid=require('../server/coremx/mapi-calendar-binary').makeGlobalId('native-appointment-proof');
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+ const fields=[[tags[0],ft(start)],[tags[1],ft(end)],[tags[2],'CoreMX Lab London'],[tags[3],2],[tags[4],true],[tags[5],15],[tags[6],goid],[tags[7],goid],
+  [0x0037001f,'Native appointment café'],[0x10090102,compressed],[0x001a001f,'IPM.Appointment']];
+ assert.equal((await c.rop(10,1,setProperties(fields))).r.u16(),0);await c.save();
+ let item=c.f.scope.list('messages')[0];assert.equal(item.mapiClass,'IPM.Appointment');assert.equal(item.blob,undefined);assert.equal(item.draft,undefined);
+ assert.equal(item.calendar.start,start);assert.equal(item.calendar.end,end);assert.equal(item.calendar.location,'CoreMX Lab London');assert.equal(item.calendar.body,text);
+ assert.equal(item.calendar.reminder,15);assert.equal(c.f.scope.list('outbox').length,0);
+ const app=await c.f.eas.applicationData(item,{},128*1024,'14.1');assert.equal(w.value(app,'Calendar:Subject'),'Native appointment café');assert.equal(w.value(w.child(app,'AirSyncBase:Body'),'AirSyncBase:Data'),text);
+ const read=async(client,input,tag)=>{const r=(await client.rop(7,input,new Writer().u16(65535).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);const out=require('../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return out;};
+ assert.deepEqual(await read(c,1,0x10090102),compressed);assert.deepEqual(await read(c,1,tags[6]),goid);
+ const uid=item.calendar.uid,id=item.id;
+ const initial=await c.f.sync(folder,'0'),received=await c.f.sync(folder,w.value(initial,'AirSync:SyncKey'));
+ const changed=await c.f.sync(folder,w.value(received,'AirSync:SyncKey'),w.node('AirSync:Commands',w.node('AirSync:Change',w.node('AirSync:ServerId',id),w.node('AirSync:ApplicationData',w.node('Calendar:Subject','Shared updated appointment'),w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Shared updated notes — 🌍'))))));
+ assert.equal(w.value(w.child(w.child(changed,'AirSync:Responses'),'AirSync:Change'),'AirSync:Status'),'1');
+ await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',id),2));assert.equal(await read(c,2,0x0037001f),'Shared updated appointment');
+ assert.equal(await read(c,2,0x1000001f),'Shared updated notes — 🌍');assert.equal(require('../server/coremx/mapi-rtf').toText(await read(c,2,0x10090102)),'Shared updated notes — 🌍');
+ assert.deepEqual(await read(c,2,tags[6]),goid);assert.equal(c.f.scope.get('messages',id).calendar.uid,uid);
+ const shared=c.f.scope.get('messages',id);await c.f.mail.calendar.save(c.f.auth,{id,revision:shared.revision,subject:'Web updated appointment',body:'Web notes café — 🌍'});
+ item=c.f.scope.get('messages',id);assert.equal(item.mapiClass,'IPM.Appointment');assert.ok(item.mapiProperties);assert.equal(item.calendar.uid,uid);
+ await c.rop(3,0,openMessageFields(c,item,2));assert.deepEqual(await read(c,2,tags[6]),goid);assert.equal(require('../server/coremx/mapi-rtf').toText(await read(c,2,0x10090102)),'Web notes café — 🌍');
+
+ await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',id);await next.rop(3,0,openMessageFields(next,item));
+ assert.equal(await read(next,1,tags[0]),ft(start));assert.equal(await read(next,1,0x0037001f),'Web updated appointment');assert.deepEqual(await read(next,1,tags[6]),goid);
+ const trash=c.f.scope.list('folders',f=>f.type===4)[0];
+ await next.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,folder.id)).u8(0));await next.rop(2,0,new Writer().u8(3).u64(fid(c.f.box,trash.id)).u8(0));
+ assert.equal((await next.rop(0x33,2,moveCopyFields(3,[fid(c.f.box,id)],false))).r.u8(),0);
+ assert.equal(c.f.mail.calendar.list(c.f.auth,'2026-11-16T00:00:00Z','2026-11-19T00:00:00Z').length,0);
+ item=c.f.scope.get('messages',id);assert.equal(item.mapiClass,'IPM.Appointment');assert.equal(item.calendar.uid,uid);
+ await assert.rejects(c.f.mail.calendar.save(c.f.auth,{id,revision:item.revision,subject:'Must not resurrect'}));
+ assert.equal((await next.rop(0x33,3,moveCopyFields(2,[fid(c.f.box,id)],false))).r.u8(),0);
+ assert.equal(c.f.mail.calendar.list(c.f.auth,'2026-11-16T00:00:00Z','2026-11-19T00:00:00Z').length,1);
+
+});
+
+test('Outlook calendar rejects incomplete, unsupported and stale saves before any partial event is acknowledged',async t=>{
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),names=require('../server/coremx/mapi-names'),folder=c.f.scope.list('folders',f=>f.type===8)[0];
+ const ids=await names.ids(c.f.scope,[0x820d,0x820e,0x8223,0x8217].map(lid=>({nameKind:0,guid:cal.APPOINTMENT,lid})),true),tags=ids.map((id,i)=>id*65536+[64,64,11,3][i]);
+ await c.draft();assert.equal((await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment']]))).r.u16(),1);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+ await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment'],[0x0037001f,'Must not be partial']]));await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);
+ const ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n;
+ await c.rop(10,1,setProperties([[tags[0],ft('2026-11-17T14:00:00Z')],[tags[1],ft('2026-11-17T15:00:00Z')]]));
+ assert.equal((await c.rop(10,1,setProperties([[tags[2],true]]))).r.u16(),1);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040102);assert.equal(c.f.scope.list('messages').length,0);
+ await c.rop(10,1,setProperties([[tags[2],false]]));assert.equal((await c.rop(10,1,setProperties([[tags[3],1]]))).r.u16(),1);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);
+ await c.rop(10,1,setProperties([[tags[3],0]]));await c.save();let item=c.f.scope.list('messages')[0];
+ await c.rop(10,1,setProperties([[0x0037001f,'Stale must not win']]));
+ await c.f.scope.transaction('external-calendar-edit',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),calendar:{...item.calendar,subject:'Current shared event'}}}]);
+ const sequence=c.f.store.sequence;await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);assert.equal(c.f.store.sequence,sequence);assert.equal(c.f.scope.get('messages',item.id).calendar.subject,'Current shared event');assert.equal(c.f.scope.list('outbox').length,0);
+});

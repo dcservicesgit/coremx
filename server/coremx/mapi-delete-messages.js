@@ -16,7 +16,7 @@ async function remove(mail,auth,folder,op) {
         const selected=[],ids=new Set(op.messages.map(id=>id.toString()));partial=false;
         for(const id of ids) {
             const matches=index.get(id)||[];
-            if(matches.length===1&&!matches[0].blob&&!matches[0].associated&&!require('./mapi-contacts').record(current,matches[0])){partial=true;continue;}
+            if(matches.length===1&&!matches[0].blob&&!matches[0].associated&&!require('./mapi-pim').record(current,matches[0])){partial=true;continue;}
             if(matches.length!==1){partial=true;continue;}selected.push(matches[0]);
         }
         for(const item of selected)if(op.notify&&item.blob&&!item.read&&!item.associated) {

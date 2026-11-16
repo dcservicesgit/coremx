@@ -99,7 +99,7 @@ function tags(scope,object) {
     for(const tag of labels.tags(scope,require('./mapi-message-record').get(scope,object)))result.set(tag>>>16,tag&0xffff);
     for(const [id,type] of object.propertyTypes||[])result.set(id,type);
     for(const id of object.removedMetadata||[])result.delete(id);
-    return [...new Set([...result].map(([id,type])=>id*65536+type).concat(require('./mapi-contacts').tags(scope,object)))];
+    return [...new Set([...result].map(([id,type])=>id*65536+type).concat(require('./mapi-pim').tags(scope,object)))];
 }
 function retained(item) {
     return Object.fromEntries(['mapiProperties','attachmentIds','mapiAttachmentNumbers','mapiNextAttachment',

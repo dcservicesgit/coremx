@@ -5,6 +5,10 @@ const { compose } = require('./mime');
 const { node: n, child, children, value } = require('./wbxml');
 const hash = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const uid = () => crypto.randomUUID();
+const calendarFolder = (scope, id) => {
+    const folder = scope.get('folders', id);
+    return !!folder && (folder.containerClass ? folder.containerClass === 'IPF.Appointment' : folder.type === 8);
+};
 class CalendarService {
     constructor(mail) {
         this.mail = mail;
@@ -230,7 +234,7 @@ class CalendarService {
         const operation = 'calendar-save:' + auth.mailbox.id + ':' + (input.clientId || uid());
         if (this.store.operations.has(operation)) return scope.get('messages', id);
         const previous = scope.get('messages', id);
-        if (previous && (!previous.calendar || previous.calendar.organizer.email !== auth.mailbox.email))
+        if (previous && (!previous.calendar || !calendarFolder(scope, previous.folder) || previous.calendar.organizer?.email !== auth.mailbox.email))
             throw new Error('Only the organizer can update this meeting');
         if (previous && input.revision !== previous.revision)
             throw new Error('Calendar changed; refresh before saving');
@@ -283,8 +287,9 @@ class CalendarService {
                         collection: 'messages',
                         id,
                         value: {
+                            ...store.get('messages', id),
                             mailbox: auth.mailbox.id,
-                            folder: folder.id,
+                            folder: previous?.folder || folder.id,
                             calendar: event,
                             applicationData: codec.toEas(event),
                             date: event.start,
@@ -501,7 +506,7 @@ class CalendarService {
         )
             throw new Error('Calendar query is limited to one year');
         const result = [];
-        for (const item of this.store.forMailbox(auth.mailbox.id).list('messages', (m) => !!m.calendar)) {
+        for (const item of this.store.forMailbox(auth.mailbox.id).list('messages', (m) => !!m.calendar && calendarFolder(this.store.forMailbox(auth.mailbox.id), m.folder))) {
             result.push(
                 ...codec
                     .occurrences(item.calendar, from, to)

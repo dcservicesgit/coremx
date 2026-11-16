@@ -132,7 +132,7 @@ async function apply(mail,auth,object,continuing=false) {
             else if(!require('./mapi-attachments').set(target,p))fail();return;
         }
         if(target.associated) {if(require('./mapi-associated').set(scope,target,[p]).length)fail();return;}
-        const contact=require('./mapi-contacts').set(scope,target,p);
+        const contact=require('./mapi-pim').set(scope,target,p);
         if(id===0x001a)target.classRejected=contact===false||contact===undefined&&(![30,31].includes(type)||p.value!=='IPM.Note');
         if(contact!==undefined){if(!contact)fail();return;}
         if(([0x0037,0x003d,0x0e1d,0x1000].includes(id)&&[30,31].includes(type)) ||
@@ -146,8 +146,8 @@ async function apply(mail,auth,object,continuing=false) {
         }
         else if(!metadata.set(scope,target,p,id===0x300b))fail();
     };
-    const contactClass=events.find(event=>(event.tag>>>16)===0x001a&&event.value==='IPM.Contact');
-    if(contactClass&&!object.associated)require('./mapi-contacts').set(scope,object,contactClass);
+    const contactClass=events.find(event=>(event.tag>>>16)===0x001a&&['IPM.Contact','IPM.Appointment'].includes(event.value));
+    if(contactClass&&!object.associated)require('./mapi-pim').set(scope,object,contactClass);
     for(const event of events) {
         if(event.marker===0x40030003){if(object.associated)fail();row=new Map();continue;}
         if(event.marker===0x40040003) {

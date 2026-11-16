@@ -126,7 +126,7 @@ async function prepare(mail, auth, object,metadataOnly=false) {
     if (object.writable !== true || object.submitted) unsupported();
     if (object.values) {if(object.receivedOnly&&!metadataOnly)unsupported();return;}
     const item = mail.store.forMailbox(auth.mailbox.id).get('messages', object.id);
-    if(require('./mapi-contacts').prepare(mail.store.forMailbox(auth.mailbox.id),object,item))return;
+    if(require('./mapi-pim').prepare(mail.store.forMailbox(auth.mailbox.id),object,item))return;
     if (!item?.blob || item.queued || (!item.draft&&!metadataOnly)) unsupported();
     if (object.revision !== undefined && object.revision !== item.revision)
         throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
@@ -174,9 +174,9 @@ async function save(mail, auth, object,force=false) {
         throw Object.assign(new Error('Message has an incomplete stream'),{mapiCode:0x80040109});
     if(object.revision!==undefined&&!mail.store.forMailbox(auth.mailbox.id).get('messages',object.id))
         throw Object.assign(new Error('Message was deleted'),{mapiCode:0x80040109});
-    if(require('./mapi-contacts').active(mail.store.forMailbox(auth.mailbox.id),object)) {
+    if(require('./mapi-pim').active(mail.store.forMailbox(auth.mailbox.id),object)) {
         await prepare(mail,auth,object,true);
-        return require('./mapi-contacts').save(mail.store.forMailbox(auth.mailbox.id),object,force);
+        return require('./mapi-pim').save(mail.store.forMailbox(auth.mailbox.id),object,force);
     }
     if(force&&!object.values)object.revision=mail.store.forMailbox(auth.mailbox.id).get('messages',object.id)?.revision;
     await prepare(mail, auth, object,true);

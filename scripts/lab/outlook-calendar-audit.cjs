@@ -1,0 +1,33 @@
+'use strict';
+// Independent read-only correlation of the bounded synthetic appointment campaign.
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
+const {Writer}=require('../../server/coremx/mapi-binary'),{fid}=require('../../server/coremx/mapi-identifiers');
+module.exports=async(root,credential,primary,mail)=>{
+ const hash=value=>crypto.createHash('sha256').update(String(value)).digest('hex');
+ const shared=await mail(primary,'calendarList',{from:'2026-11-16T00:00:00Z',to:'2026-11-20T00:00:00Z'}),overview=await mail(primary,'overview');
+ const folder=overview.folders.find(f=>f.type===8);assert.ok(folder);assert.ok(shared.items.length<=10);
+ const client=await require('./outlook-mapi-client.cjs')(credential),{rop,box}=client;
+ try {
+  await rop(2,0,new Writer().u8(1).u64(fid(box,folder.id)).u8(0));const table=await rop(5,1,new Writer().u8(2).u8(0)),count=table.u32();table.end();assert.ok(count<=10);
+  await rop(0x12,2,new Writer().u8(0).u16(1).u32(0x674a0014));const rows=await rop(0x15,2,new Writer().u8(0).u8(1).u16(10));rows.u8();assert.equal(rows.u16(),count);
+  const mids=[];for(let i=0;i<count;i++){const flag=rows.u8();assert.ok([0,1].includes(flag));if(flag)assert.equal(rows.u8(),0);mids.push(rows.u64());}rows.end();
+  assert.equal(count,shared.items.length);const items=[];
+  for(const api of shared.items) {
+   assert.ok(api.subject.startsWith('CoreMX Outlook appointment acceptance '),'Synthetic appointment only');
+   const item=await mail(primary,'calendarGet',{id:api.id});assert.equal(item.mapiClass,'IPM.Appointment');assert.equal(item.blob,undefined);assert.equal(item.draft,undefined);
+   assert.ok(mids.includes(fid(box,item.id)));await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(fid(box,item.id)));
+   const get=async tag=>{const r=await rop(7,3,new Writer().u16(65535).u16(1).u16(1).u32(tag));assert.equal(r.u8(),1);assert.equal(r.u8(),0);const result=require('../../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return result;};
+   assert.equal(await get(0x001a001f),'IPM.Appointment');assert.equal(await get(0x0037001f),item.calendar.subject);assert.equal(await get(0x1000001f),item.calendar.body||'');
+   const rtf=await get(0x10090102);assert.equal(require('../../server/coremx/mapi-rtf').toText(rtf),item.calendar.body||'');
+   const named=require('../../server/coremx/mapi-names'),request=new Writer().u8(0).u16(2);
+   for(const lid of [0x820d,0x820e])request.bytes(named.encode({nameKind:0,guid:require('../../server/coremx/mapi-calendar').APPOINTMENT,lid}));
+   const lookup=await rop(0x56,0,request);assert.equal(lookup.u16(),2);const start=lookup.u16(),end=lookup.u16();lookup.end();assert.ok(start&&end);
+   const date=ft=>new Date(Number(ft/10000n-11644473600000n)).toISOString();
+   assert.equal(date(await get(start*65536+64)),item.calendar.start);assert.equal(date(await get(end*65536+64)),item.calendar.end);
+   items.push({idSha256:hash(item.id),mapiMessageIdSha256:hash(fid(box,item.id)),revision:item.revision,uidSha256:hash(item.calendar.uid),subject:item.calendar.subject,
+    start:item.calendar.start,end:item.calendar.end,wallStart:item.wallStart,wallEnd:item.wallEnd,location:item.calendar.location,notes:item.calendar.body||'',notesSha256:hash(item.calendar.body||''),rtfSha256:crypto.createHash('sha256').update(rtf).digest('hex'),allDay:!!item.calendar.allDay,busy:item.calendar.busy,reminder:item.calendar.reminder});await rop(1,3);
+  }
+  const report={at:new Date().toISOString(),synthetic:true,apiCount:shared.items.length,mapiCount:count,items},name='outlook-calendar-audit-'+Date.now()+'.json';
+  await fs.writeFile(path.join(root,name),JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});console.log(JSON.stringify({calendarAudit:name,apiCount:shared.items.length,mapiCount:count}));return report;
+ }finally{await client.close();}
+};

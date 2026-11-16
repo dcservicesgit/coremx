@@ -19,7 +19,7 @@ async function moveCopy(mail,auth,source,destination,op,folders,select) {
         const selected=[];partial=false;
         for(const id of new Set(op.messages.map(id=>id.toString()))) {
             const matches=index.get(id)||[];
-            if(matches.length!==1||(!matches[0].blob&&!require('./mapi-contacts').record(current,matches[0]))||matches[0].queued){partial=true;continue;}
+            if(matches.length!==1||(!matches[0].blob&&!require('./mapi-pim').record(current,matches[0]))||matches[0].queued){partial=true;continue;}
             selected.push(matches[0]);
         }
         const box=current.get('mailboxes',auth.mailbox.id);
@@ -28,11 +28,11 @@ async function moveCopy(mail,auth,source,destination,op,folders,select) {
         for(const item of selected) {
             if(!op.copy) {
                 if(item.folder!==to.id)changes.push({collection:'messages',id:item.id,value:{...item,folder:to.id,
-                    ...require('./mapi-contacts').record(current,item)?{mapiClass:'IPM.Contact'}:{}}});
+                    ...require('./mapi-pim').record(current,item)?{mapiClass:require('./mapi-pim').classOf(current,item)}:{}}});
                 continue;
             }
             if(!Number.isSafeInteger(item.size)||item.size<0)fail(0x80070057);
-            const id=crypto.randomUUID(),copy={...item,id,folder:to.id,...require('./mapi-contacts').record(current,item)?{mapiClass:'IPM.Contact'}:{}};
+            const id=crypto.randomUUID(),copy={...item,id,folder:to.id,...require('./mapi-pim').record(current,item)?{mapiClass:require('./mapi-pim').classOf(current,item)}:{}};
             delete copy.revision;delete copy.recordedAt;
             // A data copy retains its search key, but owns new object identities.
             const key=metadata.read(current,{type:'message',id:item.id},0x300b0102);
