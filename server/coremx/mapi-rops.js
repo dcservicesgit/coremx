@@ -72,6 +72,10 @@ function tags(r,limit=256) {
     if (count > limit) throw Object.assign(new Error('MAPI property-tag limit'),{mapiCount:count});
     return Array.from({ length: count }, () => r.u32());
 }
+function synchronizationProperties(r) {
+    const count=r.u16();if(count>256)throw new Error('MAPI synchronization property limit');
+    return Array.from({length:count},()=>{const tag=r.u32();return {tag,value:composition.value(r,tag&0xffff)};});
+}
 function decode(bytes) {
     if (!bytes.length) return {handles:[],ops:[],ropBytes:Buffer.alloc(0)};
     const all = new Reader(unpack(bytes)),
@@ -87,6 +91,16 @@ function decode(bytes) {
         const op = { start:r.offset,id: r.u8(), logon: r.u8(), input: r.u8() };
         try {
         switch (op.id) {
+            case 0x72:
+                op.output=r.u8();op.importFlags=r.u8();op.importProperties=synchronizationProperties(r);break;
+            case 0x73:
+                op.hierarchyProperties=synchronizationProperties(r);op.importProperties=synchronizationProperties(r);break;
+            case 0x74:
+                op.importFlags=r.u8();op.importProperties=synchronizationProperties(r);break;
+            case 0x78:
+                op.moveParts=Array.from({length:5},()=>Buffer.from(r.sized(65536)));break;
+            case 0x80:
+                op.readStateData=Buffer.from(r.take(r.u16()));break;
             case 0x70:
                 op.output=r.u8();op.synchronizationType=r.u8();op.sendOptions=r.u8();op.synchronizationFlags=r.u16();
                 op.synchronizationRestriction=Buffer.from(r.take(r.u16()));op.synchronizationExtraFlags=r.u32();op.tags=tags(r,4096);break;
@@ -755,7 +769,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null,
             synchronizationType:op.synchronizationType??null,synchronizationFlags:op.synchronizationFlags??null,
             synchronizationExtraFlags:op.synchronizationExtraFlags??null,synchronizationRestrictionBytes:op.synchronizationRestriction?.length??null,
-            stateProperty:op.stateProperty??null,stateSize:op.stateSize??op.stateData?.length??null
+            stateProperty:op.stateProperty??null,stateSize:op.stateSize??op.stateData?.length??null,
+            synchronizationStatistics:op.synchronizationStatistics??null,synchronizationComplete:op.synchronizationComplete??null,
+            importFlags:op.importFlags??null,importPropertyCount:op.importProperties?.length??null,
+            importHierarchyCount:op.hierarchyProperties?.length??null,importReadStateBytes:op.readStateData?.length??null
         });
         // MS-OXCROPS 2.2.6.9.2 uses the SetMessageStatus response ID for Get too.
         const responseId=op.id===0x1f?0x20:op.id;
@@ -826,9 +843,16 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x82:
                         put(op,await synchronization.getState(mail,auth,object));break;
                     case 0x7e:
-                        // Decode known ICS requests to preserve Execute framing.
-                        // Do not acknowledge synchronization until its complete
-                        // download/import semantics are implemented.
+                        if(object.type==='folder'&&!folders(scope).some(f=>f.id===object.id))fail(NOT_FOUND);
+                        put(op,synchronization.collector(object,op.contentsCollector));break;
+                    case 0x72:
+                    case 0x73:
+                    case 0x74:
+                    case 0x78:
+                    case 0x80:
+                        // Collector/state setup does not authorize an import
+                        // acknowledgement before durable lineage/conflict and
+                        // content mapping are implemented.
                         fail();break;
                     case 0x1f: {
                         if(object.type!=='folder')fail(0x4b9);
@@ -859,7 +883,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x4e:
                         body.bytes(object.type==='icsdownload'
                             ?await synchronization.read(mail,auth,object,op.bufferSize,available-15,()=>folders(scope),(target,tag,cache)=>property(mail,box,target,tag,cache))
-                            :await fastTransfer.read(object,op.bufferSize,available-15,mail,auth));break;
+                            :await fastTransfer.read(object,op.bufferSize,available-15,mail,auth));
+                        if(object.type==='icsdownload'){op.synchronizationStatistics=object.statistics;op.synchronizationComplete=object.complete;}
+                        break;
                     case 0x86:
                         if(!['ftdownload','ftupload','icsdownload'].includes(object.type))fail();
                         object.peerVersion=op.version;break;

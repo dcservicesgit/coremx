@@ -17,11 +17,12 @@ def main():
     parser.add_argument('--recover-html-queue', action='store_true')
     parser.add_argument('--mapi-search', action='store_true', help='Read-only native MAPI search-folder audit')
     parser.add_argument('--mapi-ics-hierarchy', action='store_true', help='Read-only ICS folder download/state probe; not native cached-mode acceptance')
+    parser.add_argument('--mapi-ics-content', action='store_true', help='Read-only ICS inbox/retained-fixture probe; not native cached-mode acceptance')
     parser.add_argument('--mapi-notification-probe', action='store_true', help='Read-only HTTPS notification keepalive timing')
     parser.add_argument('--probe-seconds', type=int, choices=[35,75], default=35)
     parser.add_argument('--recipients', choices=['restore-weekly-series', 'audit-calendar-recurrence', 'audit-calendar-trash', 'web-edit-calendar-location', 'quarantine-calendar-note', 'audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'])
     args = parser.parse_args()
-    assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients), args.mapi_search, args.mapi_notification_probe, args.mapi_ics_hierarchy]) <= 1, 'Run separate fixture mutation modes'
+    assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients), args.mapi_search, args.mapi_notification_probe, args.mapi_ics_hierarchy, args.mapi_ics_content]) <= 1, 'Run separate fixture mutation modes'
     assert args.label.replace('-', '').replace('_', '').isalnum(), 'Simple evidence label required'
     control = STATE.resolve() / 'outlook-audit-socks.sock'
     with socket.socket() as probe:
@@ -32,6 +33,7 @@ def main():
     command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-recipient-audit' if args.recipients else '--outlook-store-audit']
     if args.mapi_search: command = ['node', 'scripts/lab/outlook-search-audit.cjs']
     if args.mapi_ics_hierarchy: command = ['node', 'scripts/lab/outlook-ics-hierarchy-audit.cjs']
+    if args.mapi_ics_content: command = ['node', 'scripts/lab/outlook-ics-content-audit.cjs']
     if args.mapi_notification_probe: command = ['node', 'scripts/lab/outlook-notification-probe.cjs', '--seconds='+str(args.probe_seconds)]
     if args.approve:
         command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self','cold-attachment':'--outlook-approve-cold-attachment-self','direct-attachment':'--outlook-approve-direct-attachment-self','forward-attachment':'--outlook-approve-forward-attachment-self','rich-attachment':'--outlook-approve-rich-attachment-self','large-retry-attachment':'--outlook-approve-large-retry-attachment-self'}[args.approve])
@@ -53,7 +55,7 @@ def main():
             result = json.loads(line)
         except ValueError:
             continue
-        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result or 'mapiSearchAudit' in result or 'icsHierarchyAudit' in result or 'calendarTrashAudit' in result or 'calendarAudit' in result or 'contactsAudit' in result or 'contactTrashAudit' in result or 'notificationProbe' in result):
+        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result or 'mapiSearchAudit' in result or 'icsHierarchyAudit' in result or 'icsContentAudit' in result or 'calendarTrashAudit' in result or 'calendarAudit' in result or 'contactsAudit' in result or 'contactTrashAudit' in result or 'notificationProbe' in result):
             print(json.dumps(result))
 
 if __name__ == '__main__':

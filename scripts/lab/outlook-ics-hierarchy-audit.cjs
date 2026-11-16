@@ -55,10 +55,15 @@ async function main() {
    assert.equal((BigInt(row.get(0x65e00102).readUIntLE(16,6))<<16n)|1n,folder.id);
    if(folder.parent===fid(box,'mapi_root'))assert.equal(row.get(0x65e10102).length,0);else assert.ok(order.get(folder.parent)<order.get(folder.id));
   }
+  const inbox=folders.filter(f=>f.name==='Inbox'),calendar=folders.filter(f=>f.name==='Calendar');
+  assert.equal(inbox.length,1);assert.equal(calendar.length,1);
+  const inboxRow=changes[order.get(inbox[0].id)],calendarSource=changes[order.get(calendar[0].id)].get(0x65e00102);
+  const expectedCalendarEntry=new Writer().u32(0).bytes(calendarSource.subarray(0,16)).u16(1).bytes(calendarSource).u16(0).finish();
+  assert.deepEqual(inboxRow.get(0x36d00102),expectedCalendarEntry,'Inbox calendar reference must identify the exported Calendar folder');
   const final=await state(),given=ids.decode(final.get(0x40170003)),seen=ids.decode(final.get(0x67960102));
   for(const row of changes){const source=row.get(0x65e00102),change=row.get(0x65e20102);assert.ok(ids.has(given,source.subarray(0,16).toString('hex'),source.readUIntBE(16,6)));assert.ok(ids.has(seen,change.subarray(0,16).toString('hex'),change.readUIntBE(16,6)));}
   await rop(1,3);await start(final);const incremental=events(await all(3));assert.equal(incremental.some(e=>e.marker===0x40120003||e.marker===0x40130003),false);assert.deepEqual(await state(),final);
-  const report={at:new Date().toISOString(),synthetic:true,readOnly:true,folderCount:folders.length,partialTransferRetainsInitialState:true,incrementalChanges:0,
+  const report={at:new Date().toISOString(),synthetic:true,readOnly:true,folderCount:folders.length,calendarReferenceVerified:true,partialTransferRetainsInitialState:true,incrementalChanges:0,
    folderIdentitiesSha256:hash(folders.map(f=>f.id.toString()+':'+f.parent.toString()+':'+f.name).sort().join('\n')),
    givenSha256:hash(final.get(0x40170003)),seenSha256:hash(final.get(0x67960102)),nativeCachedModeAccepted:false};
   const name='outlook-ics-hierarchy-audit-'+Date.now()+'.json';await fs.writeFile(path.join(root,name),JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});

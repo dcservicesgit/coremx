@@ -29,6 +29,10 @@ try {
         $result.TrustedLabCA=$cert.Thumbprint
         $response=Invoke-WebRequest -UseBasicParsing 'https://mail.coremx.test/healthz'
         $result.HTTPSStatus=$response.StatusCode
+    } elseif ($action.Type -eq 'sessionInfo') {
+        $outlook=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+        $result.ProfileName=$outlook.Session.CurrentProfileName
+        $result.ExchangeConnectionMode=[int]$outlook.Session.ExchangeConnectionMode
     } elseif ($action.Type -eq 'launch') {
         $sessionId=(Get-Process -Id $PID).SessionId
         if (@(Get-Process OUTLOOK -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId }).Count) { throw 'Preserve the existing Outlook process; complete its normal shutdown before launching' }

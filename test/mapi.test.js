@@ -3970,6 +3970,27 @@ test('ICS content snapshot retains interrupted state and cannot acknowledge a co
  await c.f.scope.transaction('unknown-pim',()=>[{collection:'messages',id:'unknown-ics-body',value:{folder:message.folder,mapiClass:'IPM.Task',subject:'Unsupported task'}}]);
  await icsContents(c,message.folder);await c.rop(0x4e,2,new Writer().u16(32768),0x80040102);assert.equal((await icsState(c)).get(0x40170003).length,0);assert.equal(c.f.scope.get('messages',message.id).blob,message.blob);
 });
+test('ICS collector initialization and checkpoint state do not acknowledge rejected item, hierarchy, move, delete or read imports',async t=>{
+ const c=await mailboxSession(t),identifier=require('../server/coremx/mapi-identifiers'),idset=require('../server/coremx/mapi-idset'),{guid}=require('../server/coremx/mapi-binary');
+ await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'Collector data guard'],[0x1000001f,'Retain exact acknowledged content']]));await c.save();const before=c.f.scope.list('messages')[0],sequence=c.f.store.sequence;
+ await c.rop(2,0,new Writer().u8(6).u64(fid(c.f.box,'mapi_ipm')).u8(0));await c.rop(0x7e,6,new Writer().u8(2).u8(1));const initial=await icsState(c);assert.equal(initial.size,3);assert.equal(initial.has(0x40170003),false);assert.ok([...initial.values()].every(b=>b.length===0));
+ const given=idset.encode([{replica:guid(c.f.box.id).toString('hex'),ranges:[[1,3]]}]);await icsUpload(c,0x40170003,given);assert.deepEqual(await icsState(c),initial);
+ const values=setProperties([[0x65e00102,Buffer.concat([guid(c.f.box.id),identifier.counter(c.f.box,before.id)])]]).finish().subarray(2);
+ const imports=[
+  [0x72,new Writer().u8(3).u8(0).bytes(values),3],
+  [0x73,new Writer().bytes(values).u16(0),2],
+  [0x74,new Writer().u8(0).bytes(values),2],
+  [0x78,new Writer().u32(0).u32(0).u32(0).u32(0).u32(0),2],
+  [0x80,new Writer().u16(0),2]
+ ];
+ for(const [id,fields,index]of imports) {
+  const request=new Writer().u8(id).u8(0).u8(2).bytes(fields.finish()).u8(4).u8(0).u8(6).u8(4).u8(0).finish();
+  const response=ropResponse((await c.call('Execute',executeBody(request,c.handles))).body),r=response.operations;assert.equal(r.u8(),id);assert.equal(r.u8(),index);assert.equal(r.u32(),0x80040102);assert.equal(r.u8(),4);assert.equal(r.u8(),4);assert.equal(r.u32(),0);assert.ok(r.u32()>0);r.end();assert.equal(response.handles[3],0xffffffff);
+  assert.deepEqual(await icsState(c),initial);assert.deepEqual(c.f.scope.get('messages',before.id),before);assert.equal(c.f.store.sequence,sequence);
+ }
+ await c.rop(0x4e,2,new Writer().u16(100),0x80070057);await c.rop(1,2);await c.rop(0x7e,6,new Writer().u8(2).u8(0));assert.equal((await icsState(c)).size,1);
+ await c.rop(0x7e,6,new Writer().u8(3).u8(2),0x80070057);await c.rop(0x7e,1,new Writer().u8(3).u8(1),0x4b9);
+});
 
 test('unsupported cached synchronization requests return individual ROP errors without aborting ordinary requests or acknowledging state',async t=>{
  const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'ICS rejection guard'],[0x1000001f,'Retain exact acknowledged content']]));await c.save();
@@ -3980,12 +4001,12 @@ test('unsupported cached synchronization requests return individual ROP errors w
   [0x70,new Writer().u8(3).u8(1).u8(1).u16(0x21).u16(5).u8(8).u32(0x0037001f).u32(0xf).u16(1).u32(0x1000001f),3],
   [0x75,new Writer().u32(0x40170003).u32(32),2],
   [0x76,new Writer().u32(3).bytes(Buffer.from([0,0,0])),2],
-  [0x77,new Writer(),2],[0x82,new Writer().u8(3),3],[0x7e,new Writer().u8(3).u8(1),3]
+  [0x77,new Writer(),2],[0x82,new Writer().u8(3),3],[0x7e,new Writer().u8(3).u8(2),3,0x80070057]
  ];
- for(const [id,fields,index]of requests) {
+ for(const [id,fields,index,expected=0x80040102]of requests) {
   const request=new Writer().u8(id).u8(0).u8(2).bytes(fields.finish()).u8(4).u8(0).u8(2).u8(4).u8(0).finish();
   const response=ropResponse((await c.call('Execute',executeBody(request,c.handles))).body),r=response.operations;
-  assert.equal(r.u8(),id);assert.equal(r.u8(),index);assert.equal(r.u32(),0x80040102);
+  assert.equal(r.u8(),id);assert.equal(r.u8(),index);assert.equal(r.u32(),expected);
   assert.equal(r.u8(),4);assert.equal(r.u8(),4);assert.equal(r.u32(),0);assert.ok(r.u32()>0);r.end();
   assert.equal(response.handles[3],0xffffffff);assert.notEqual(response.handles[4],0xffffffff);
   assert.deepEqual(c.f.scope.get('messages',before.id),before);assert.equal(c.f.store.sequence,sequence);

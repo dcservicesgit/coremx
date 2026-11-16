@@ -20,7 +20,12 @@ function configure(object,op) {
     return {type:'icsdownload',synchronizationType:op.synchronizationType,folder:object.id,options:{sendOptions:op.sendOptions,flags:op.synchronizationFlags,extra,tags:op.tags.slice(),restriction},
         state:{given:[],seen:[],...op.synchronizationType===1?{fai:[],read:[]}:{}},started:false,complete:false};
 }
-function check(context) {if(context.type!=='icsdownload')fail();}
+function collector(object,contents) {
+    if(object.type!=='folder')fail(0x4b9);if(![0,1].includes(contents))fail(0x80070057);
+    return {type:'icsupload',synchronizationType:contents?1:2,folder:object.id,options:{sendOptions:8},
+        state:{given:[],seen:[],...contents?{fai:[],read:[]}:{}},started:false,complete:false};
+}
+function check(context) {if(!['icsdownload','icsupload'].includes(context.type))fail();}
 function begin(context,tag,size) {
     check(context);if(context.started||context.upload)fail(0x80040109);
     const name=stateName(tag);if(!name||!Object.hasOwn(context.state,name))fail(0x80070057);
@@ -37,12 +42,12 @@ function end(context) {
     check(context);const pending=context.upload;
     if(!pending||pending.size!==pending.bytes.length)fail(0x80070057);
     const decoded=ids.decode(pending.bytes);
-    context.state={...context.state,[pending.name]:decoded};delete context.upload;
+    if(context.type!=='icsupload'||pending.name!=='given')context.state={...context.state,[pending.name]:decoded};delete context.upload;
 }
-function writeState(builder,state) {
+function writeState(builder,state,omitGiven=false) {
     builder.marker(0x403a0003);
     // MS-OXCFXICS 3.1.5.2.1: Integer32 tag, Binary length/value encoding.
-    const given=ids.encode(state.given);builder.marker(GIVEN);builder.add(new Writer().u32(given.length).finish());builder.add(given,true);
+    if(!omitGiven){const given=ids.encode(state.given);builder.marker(GIVEN);builder.add(new Writer().u32(given.length).finish());builder.add(given,true);}
     builder.property(SEEN,ids.encode(state.seen));
     if(Object.hasOwn(state,'fai')){builder.property(FAI,ids.encode(state.fai));builder.property(READ,ids.encode(state.read));}
     builder.marker(0x403b0003);
@@ -50,7 +55,7 @@ function writeState(builder,state) {
 async function getState(mail,auth,context) {
     check(context);if(context.upload)fail(0x80040109);
     const builder=new transfer.Builder(mail.store.forMailbox(auth.mailbox.id),context.options.sendOptions);
-    writeState(builder,context.complete?context.finalState:context.state);
+    writeState(builder,context.complete?context.finalState:context.state,context.type==='icsupload');
     return transfer.context(mail,auth,builder);
 }
 function fromXids(xids) {
@@ -113,6 +118,7 @@ async function prepare(mail,auth,context,allFolders,property) {
     // retrying the unchanged initial state will download it coherently.
     if(JSON.stringify(snapshot)!==JSON.stringify(allFolders()))fail(0x80040109);
     context.transfer=await transfer.context(mail,auth,builder);context.finalState=finalState;context.started=true;
+    context.statistics={hierarchyChanges:changes.length};
 }
 async function prepareContents(mail,auth,context,allFolders,property) {
     const box=auth.mailbox,scope=mail.store.forMailbox(box.id),root=allFolders().find(f=>f.id===context.folder);
@@ -179,9 +185,11 @@ async function prepareContents(mail,auth,context,allFolders,property) {
     writeState(builder,finalState);builder.marker(0x40140003);
     if(JSON.stringify(records)!==JSON.stringify(snapshot())||scope.get('folders',root.id)?.revision!==root.revision&&!root.virtual)fail(0x80040109);
     context.transfer=await transfer.context(mail,auth,builder);context.finalState=finalState;context.started=true;
+    context.statistics={normalChanges:changes.filter(c=>!c.associated).length,faiChanges:changes.filter(c=>c.associated).length,
+        readChanges:readChanges.length,deletedRanges:deleted.reduce((n,e)=>n+e.ranges.length,0),outOfScopeRanges:noScope.reduce((n,e)=>n+e.ranges.length,0)};
 }
 async function read(mail,auth,context,requested,budget,allFolders,property) {
-    check(context);if(context.upload)fail(0x80040109);
+    check(context);if(context.type!=='icsdownload')fail();if(context.upload)fail(0x80040109);
     if(!context.started)await (context.synchronizationType===1?prepareContents:prepare)(mail,auth,context,allFolders,property);
     // Nested transfer cursors are replaced to retain Execute rollback isolation.
     context.transfer={...context.transfer};
@@ -189,4 +197,4 @@ async function read(mail,auth,context,requested,budget,allFolders,property) {
     if(result.readUInt16LE(0)===3)context.complete=true;
     return result;
 }
-module.exports={configure,begin,append,end,getState,read,GIVEN,SEEN};
+module.exports={configure,collector,begin,append,end,getState,read,GIVEN,SEEN};
