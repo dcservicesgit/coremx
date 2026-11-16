@@ -3488,3 +3488,20 @@ test('in-flight native contact notifications respect changed columns and release
     block=blocked();await edit('After release');await block.entered;await c.rop(1,2);release();await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
     r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;r.end();assert.equal(c.f.scope.get('messages',id).applicationData.find(n=>n.name==='Contacts:CompanyName').children[0],'After release');
 });
+
+test('native contact RTF retains its codepage metadata while HTML conversion validates and normalizes bytes',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],get=require('../server/coremx/mapi-rops').property,rtf=require('../server/coremx/mapi-rtf');
+    for(const codepage of [0,20127,1251]) {
+        await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+        const r=(await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3fde0003,codepage],[0x3a06001f,'Zoë'],[0x10090102,rtf.fromText('RTF café — 🌍')]]))).r;assert.equal(r.u16(),0);r.end();await c.save();
+        const item=c.f.scope.list('messages').at(-1);assert.equal(await get(c.f.mail,c.f.box,{type:'message',id:item.id},0x3fde0003),codepage);assert.equal(rtf.toText(await binaryProperty(c,1,0x10090102)),'RTF café — 🌍');
+    }
+    for(const [cp,bytes,expected]of [[1252,require('../server/coremx/mapi-binary').ansi('<p>café — Zoë</p>'),'<p>café — Zoë</p>'],[65001,Buffer.from('<p>🌍</p>'),'<p>🌍</p>']]) {
+        await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3fde0003,cp],[0x10130102,bytes]]));await c.save();
+        const item=c.f.scope.list('messages').at(-1);assert.equal(await get(c.f.mail,c.f.box,{type:'message',id:item.id},0x3fde0003),65001);assert.deepEqual(await binaryProperty(c,1,0x10130102),Buffer.from(expected));
+    }
+    for(const [cp,bytes,code]of [[0,Buffer.from('<p>Unsupported encoding</p>'),0x8004011e],[65001,Buffer.from([255]),0x80070057],[20127,Buffer.from([233]),0x80070057]]) {
+        await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3fde0003,cp],[0x10130102,bytes]]));
+        const sequence=c.f.store.sequence;await c.rop(12,0,new Writer().u8(1).u8(2),code);assert.equal(c.f.store.sequence,sequence);
+    }
+});

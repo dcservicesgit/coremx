@@ -38,7 +38,7 @@ function description(scope,id) {
         const name=require('./mapi-names').names(scope,[id])[0];
         if(name?.nameKind===0&&name.guid===ADDRESS&&namedFields.has(name.lid))return {field:namedFields.get(name.lid)};
     }
-    if([0x0017,0x0036,0x001a,0x0037,0x0e1d,0x003d,0x3001,0x1000,0x1009,0x1013,0x1016,0x0e1f,0x0c1f].includes(id))return {};
+    if([0x0017,0x0036,0x001a,0x0037,0x0e1d,0x003d,0x3001,0x1000,0x1009,0x1013,0x1016,0x0e1f,0x0c1f,0x3fde].includes(id))return {};
 }
 function root(item) {return n('AirSync:ApplicationData',item?.applicationData||[]);}
 function display(data) {
@@ -60,6 +60,10 @@ function read(scope,object,tag) {
     if([0x0037,0x0e1d,0x3001].includes(id))return {value:text?(object.contactChanged?.has(id)?object.values.get(id):display(data)):undefined};
     if(id===0x003d)return {value:text?'':undefined};
     if(id===0x0c1f)return {value:undefined}; // A contact has no transport sender.
+    if(id===0x3fde) {
+        const item=require('./mapi-message-record').get(scope,object);
+        return {value:type===3?(object.contactChanged?.has(id)?object.values.get(id):item?.mapiProperties?.[id]?.value??65001):undefined};
+    }
     if([0x0017,0x0036].includes(id))return {value:type===3?(object.contactChanged?.has(id)?object.values.get(id):
         require('./mapi-message-record').get(scope,object)?.[id===0x0036?'contactSensitivity':'contactImportance']??(id===0x0036?0:1)):undefined};
     if(id===0x1009) {
@@ -96,6 +100,13 @@ function set(scope,object,p) {
         if(!active(scope,object)&&(!contactFolder(scope,object.folder)||scope.get('messages',object.id)))return false;
     } else if(!active(scope,object))return;
     const desc=description(scope,id);if(!desc)return;
+    if(id===0x3fde) {
+        // RTF carries its own charset and Unicode escapes. Persist this scalar
+        // without promising that an arbitrary HTML encoding can be converted.
+        if(type!==3||!Number.isInteger(p.value)||p.value<0||p.value>0xffffffff)return false;
+        object.propertyTypes ||= new Map();object.propertyTypes.set(id,type);
+        object.values.set(id,p.value);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);object.dirty=true;return true;
+    }
     if([0x0017,0x0036].includes(id)) {
         if(type!==3||!Number.isInteger(p.value)||p.value<0||p.value>(id===0x0036?3:2))return false;
         object.values.set(id,p.value);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);object.dirty=true;return true;
@@ -135,7 +146,15 @@ async function save(scope,object,force) {
         const text=require('./mapi-streams').value(object,0x1000001f)??object.values.get(0x1000);
         const compressed=changed.has(0x1009)?require('./mapi-streams').value(object,0x10090102)??object.values.get(0x1009):undefined;
         if(compressed){object.values.set(0x1009,compressed);object.propertyTypes ||= new Map();object.propertyTypes.set(0x1009,258);}
-        const body=compressed?rtf.toText(compressed):html?.length?html.toString('utf8'):text;
+        let htmlText;
+        if(!compressed&&html?.length) {
+            const codepage=object.values.get(0x3fde)??previous?.mapiProperties?.[0x3fde]?.value??65001;
+            const encoding={1252:'windows-1252',1200:'utf-16le',65001:'utf-8',20127:'utf-8'}[codepage];
+            if(!encoding)fail(0x8004011e);
+            if(codepage===20127&&html.some(byte=>byte>127))fail(0x80070057);
+            try{htmlText=new TextDecoder(encoding,{fatal:true,ignoreBOM:true}).decode(html);}catch{fail(0x80070057);}
+        }
+        const body=compressed?rtf.toText(compressed):htmlText??text;
         if(!compressed){object.propertyTypes?.delete(0x1009);object.values.delete(0x1009);}
         if(body)data.set('AirSyncBase:Body',n('AirSyncBase:Body',[
             n('AirSyncBase:Type',[!compressed&&html?.length?'2':'1']),n('AirSyncBase:Data',[body]),
@@ -144,6 +163,9 @@ async function save(scope,object,force) {
     }
     const applicationData=[...data.values()];
     try {require('./classes').validate('Contacts',applicationData);}catch {fail(0x80070057);}
+    if(value(data.get('AirSyncBase:Body'),'AirSyncBase:Type')==='2') {
+        object.values.set(0x3fde,65001);object.propertyTypes ||= new Map();object.propertyTypes.set(0x3fde,3);
+    }
     await scope.transaction('mapi-contact:'+crypto.randomUUID(),current=>{
         const item=current.get('messages',object.id);
         if((item&&!record(current,item))||(!item&&previous)||(!force&&item?.revision!==object.revision))fail(0x80040109);

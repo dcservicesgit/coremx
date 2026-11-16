@@ -687,6 +687,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     '^IPM\\.Microsoft\\.ScheduleData\\.FreeBusy$']
                     .findIndex(pattern=>new RegExp(pattern,'i').test(op.properties.find(p=>p.tag>>>16===0x001a).value))+1 : null,
             codepage: op.codepage ?? null,
+            internetCodepage:op.properties?.find(p=>p.tag===0x3fde0003)?.value??null,
             targetFolderType:op.folder ? folders(scope).find(f=>fid(box,f.id)===op.folder)?.type ?? null : null,
             sortOrders: op.orders?.map(order=>({tag:order.tag.toString(16),direction:order.direction})) ?? null,
             categories: op.categories ?? null,
