@@ -86,6 +86,9 @@ class Mapi {
         if (request.signal?.aborted) abort();
         else if (notifications.pending(session)) finish('event');
         const response=this.reply(headers,null,0,session);
+        // Tiny PROCESSING/PENDING frames must reach Outlook before its idle
+        // deadline. nginx otherwise buffers them until this long poll ends.
+        response.headers.push(['x-accel-buffering','no']);
         // Waits are concurrent with Execute. Never overwrite its sequencing cookie.
         response.headers=response.headers.filter(([name,value]) => name!=='set-cookie' || !value.startsWith('CoreMXSequence='));
         response.body=(async function* () {

@@ -253,6 +253,7 @@ test('Outlook notification waits allow concurrent Execute and report committed n
     await c.rop(0x7b,0);
     const message=await c.f.deliver('Notify me');
     const wait=await waiting,body=new Reader(wait.body);
+    assert.equal(wait.headers['x-accel-buffering'],'no','Notification keepalives must bypass proxy response buffering');
     assert.equal(body.u32(),0);assert.equal(body.u32(),0);assert.equal(body.u32(),1);assert.equal(body.u32(),0);body.end();
     const wire=executeBody(Buffer.alloc(0),c.handles);
     const result=await c.call('Execute',wire),decoded=ropResponse(result.body),r=decoded.operations;

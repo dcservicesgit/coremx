@@ -25,11 +25,23 @@ module.exports=async credential=>{
         assert.equal(r.u32(),0);assert.equal(r.u32(),0);assert.equal(r.u32(),0);const out=new Reader(unpack(r.sized()));assert.equal(r.u32(),0);r.end();const operations=new Reader(out.take(out.u16()-2));handles=[];while(out.offset<out.bytes.length)handles.push(out.u32());return operations;
     };
     const rop=async(id,input,body=new Writer(),expected=0)=>{const r=await execute(new Writer().u8(id).u8(0).u8(input).bytes(body.finish()).finish());if(id===1){r.end();return r;}assert.equal(r.u8(),id);r.u8();const code=r.u32();if(expected===null)return {r,code};assert.equal(code,expected,'Read-only lab MAPI operation '+id.toString(16));return r;};
+    const notificationProbe=async()=>new Promise((resolve,reject)=>{
+        const started=Date.now(),chunks=[];
+        const child=spawn('curl',['--silent','--show-error','--no-buffer','--max-time','35','--socks5-hostname','127.0.0.1:10991',
+            '--cacert',path.resolve('.cache/live-acceptance/lab-ca.pem'),'--header','@'+headers,'--header','X-RequestType: NotificationWait',
+            '--header','X-RequestId: '+requestId+':'+(++sequence),'--cookie',cookies,'--data-binary','@-','https://mail.coremx.test/mapi/emsmdb/'],{stdio:['pipe','pipe','pipe']});
+        // Record framing/timing only. No response headers, cookies or raw bytes.
+        child.stdout.on('data',bytes=>{chunks.push({atMs:Date.now()-started,bytes:bytes.length,
+            processing:bytes.includes(Buffer.from('PROCESSING\r\n')),pending:bytes.includes(Buffer.from('PENDING\r\n')),done:bytes.includes(Buffer.from('DONE\r\n'))});if(chunks.length>100)child.kill();});
+        child.stderr.resume();child.on('error',reject);child.on('close',code=>[0,28].includes(code)
+            ?resolve({elapsedMs:Date.now()-started,exitCode:code,chunks}):reject(new Error('Notification stream probe failed: '+code)));
+        child.stdin.on('error',()=>{});child.stdin.end(new Writer().u32(0).u32(0).finish());
+    });
     let connected=false;
     const close=async()=>{try{if(connected)await call('Disconnect',new Writer().u32(0).finish());}finally{connected=false;await fs.rm(directory,{recursive:true});}};
     try {
         await call('Connect',new Writer().string(dn(box)).u32(0).u32(1252).u32(1033).u32(1033).u32(0).finish());connected=true;
         const essdn=Buffer.from(dn(box)+'\0');const login=await execute(new Writer().u8(0xfe).u8(0).u8(0).u8(1).u32(4).u32(0).u16(essdn.length).bytes(essdn).finish());assert.equal(login.u8(),0xfe);login.u8();assert.equal(login.u32(),0);
-        return {box,rop,execute,close};
+        return {box,rop,execute,close,notificationProbe};
     } catch(error){await close();throw error;}
 };
