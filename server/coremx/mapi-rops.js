@@ -688,9 +688,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             classPreflightAccepted:op.classPreflightAccepted??null,
             calendarBinaryShapes:mail.configuration?.mapiDiagnostics===true&&op.classPreflightAccepted===true?op.properties?.filter(p=>(p.tag&0xffff)===258).flatMap(p=>{
                 const name=named.names(scope,[p.tag>>>16])[0];
-                if(name?.nameKind!==0||name.guid!=='90dad86e0b451b1098da00aa003f1305'||![3,0x23].includes(name.lid))return [];
+                if(name?.nameKind!==0||!['90dad86e0b451b1098da00aa003f1305','0220060000000000c000000000000046','0820060000000000c000000000000046'].includes(name.guid))return [];
                 const b=p.value;
-                return [{tag:p.tag.toString(16),lid:name.lid,size:b.length,header:b.length>=16&&b.subarray(0,16).equals(Buffer.from('040000008200e00074c5b7101a82e008','hex')),
+                return [{tag:p.tag.toString(16),guid:name.guid,lid:name.lid,size:b.length,header:b.length>=16&&b.subarray(0,16).equals(Buffer.from('040000008200e00074c5b7101a82e008','hex')),
                     exception:b.length>=20&&b.subarray(16,20).some(Boolean),reserved:b.length>=36&&b.subarray(28,36).some(Boolean),dataSize:b.length>=40?b.readUInt32LE(36):null}];
             }):null,
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
