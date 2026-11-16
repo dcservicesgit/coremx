@@ -2122,7 +2122,7 @@ test('MAPI attachments survive durable submission and Sent creation without chan
     await c.rop(10, 2, setProperties([[0x3707001f, 'after-send.bin']]), 0x80040102);
 });
 
-test('MAPI attachment edits enforce parent handle, read-only saves and revision conflicts', async (t) => {
+test('MAPI attachment edits enforce parent ownership, read-only saves and revision conflicts', async (t) => {
     const c = await mailboxSession(t);
     await c.draft();
     await c.rop(0x23, 1, new Writer().u8(2));
@@ -2134,7 +2134,7 @@ test('MAPI attachment edits enforce parent handle, read-only saves and revision 
             [0x37010102, Buffer.from('original')]
         ])
     );
-    await c.rop(0x25, 0, new Writer().u8(2).u8(2), 0x8004010f);
+    await c.rop(0x25, 0, new Writer().u8(2).u8(2)); // Independent response reference; actual parent is server-owned.
     await c.rop(0x25, 1, new Writer().u8(2).u8(1));
     await c.rop(10, 2, setProperties([[0x3707001f, 'denied.txt']]), 0x80070005);
     await c.save();
@@ -3871,4 +3871,12 @@ test('calendar CopyTo can stage an embedded exception and unchanged exception no
  assert.equal(await read(c,3,0x1000001f),event.body,'An already-open child retains its inherited parent snapshot');
  const fresh=await mailboxSession(t,c.f);await fresh.rop(3,0,openMessageFields(fresh,c.f.scope.get('messages',item.id)));await fresh.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));await fresh.rop(0x46,2,new Writer().u8(3).u16(1252).u8(0));
  assert.equal(await read(fresh,3,0x1000001f),'Current shared master notes café — 🌍');assert.equal(c.f.scope.list('messages').length,1);assert.equal(c.f.scope.list('outbox').length,0);
+});
+
+test('attachment save echoes its independent response index and retains real bytes without granting write access',async t=>{
+ const c=await mailboxSession(t),bytes=Buffer.from('Exact response-index attachment');await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'Attachment response reference']]));
+ await c.rop(0x23,1,new Writer().u8(2));await c.rop(10,2,setProperties([[0x3707001f,'response.bin'],[0x37010102,bytes]]));
+ const saved=await c.rop(0x25,15,new Writer().u8(2).u8(2));const frame=ropResponse(saved.response.body).operations;assert.equal(frame.u8(),0x25);assert.equal(frame.u8(),15);assert.equal(frame.u32(),0);frame.end();await c.save();
+ const item=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.deepEqual(parsed.attachments[0].content,bytes);
+ await c.rop(3,0,openMessageFields(c,item,4));await c.rop(0x22,4,new Writer().u8(5).u8(0).u32(0));await c.rop(0x25,15,new Writer().u8(5).u8(2),0x80070005);assert.deepEqual(c.f.scope.get('messages',item.id),item);
 });

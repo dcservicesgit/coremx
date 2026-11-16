@@ -1439,7 +1439,6 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if ((mode&3)===3) fail();
                         if(object.failedStreamTags?.size)fail(0x80040109);
                         const parent = await attachment.writable(mail, auth, object, objects);
-                        if (handles[op.response] !== object.parent) fail(NOT_FOUND);
                         await transferUpload.apply(mail,auth,object);
                         parent.attachments.set(object.number, {
                             number: object.number,
