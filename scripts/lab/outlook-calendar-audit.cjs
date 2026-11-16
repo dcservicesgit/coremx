@@ -41,6 +41,11 @@ module.exports=async(root,credential,primary,mail,mode)=>{
   assert.equal(count,shared.items.length);const items=[];
   for(const api of shared.items) {
    assert.ok(api.subject.startsWith('CoreMX Outlook appointment acceptance '),'Synthetic appointment only');
+   if(hash(api.id)==='399f7d070d3ffbad4b2ce954caf76395295a2d1d1b9860318848ba15d466fdb6') {
+    const name=path.join(root,'outlook-calendar-identity-20261116.json'),identity={owner:'coremx-outlook-20261115',synthetic:true,id:api.id};
+    try{assert.deepEqual(JSON.parse(await fs.readFile(name,'utf8')),identity);}catch(error){if(error.code!=='ENOENT')throw error;await fs.writeFile(name,JSON.stringify(identity)+'\n',{mode:0o600,flag:'wx'});}
+   }
+
    const item=await mail(primary,'calendarGet',{id:api.id});assert.equal(item.mapiClass,'IPM.Appointment');assert.equal(item.blob,undefined);assert.equal(item.draft,undefined);
    assert.ok(mids.includes(fid(box,item.id)));await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(fid(box,item.id)));
    const get=async tag=>{const r=await rop(7,3,new Writer().u16(65535).u16(1).u16(1).u32(tag));assert.equal(r.u8(),1);assert.equal(r.u8(),0);const result=require('../../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return result;};

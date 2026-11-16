@@ -18,7 +18,7 @@ def main():
     parser.add_argument('--mapi-search', action='store_true', help='Read-only native MAPI search-folder audit')
     parser.add_argument('--mapi-notification-probe', action='store_true', help='Read-only HTTPS notification keepalive timing')
     parser.add_argument('--probe-seconds', type=int, choices=[35,75], default=35)
-    parser.add_argument('--recipients', choices=['web-edit-calendar-location', 'quarantine-calendar-note', 'audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'])
+    parser.add_argument('--recipients', choices=['audit-calendar-trash', 'web-edit-calendar-location', 'quarantine-calendar-note', 'audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'])
     args = parser.parse_args()
     assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients), args.mapi_search, args.mapi_notification_probe]) <= 1, 'Run separate fixture mutation modes'
     assert args.label.replace('-', '').replace('_', '').isalnum(), 'Simple evidence label required'
@@ -50,7 +50,7 @@ def main():
             result = json.loads(line)
         except ValueError:
             continue
-        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result or 'mapiSearchAudit' in result or 'calendarAudit' in result or 'contactsAudit' in result or 'contactTrashAudit' in result or 'notificationProbe' in result):
+        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result or 'mapiSearchAudit' in result or 'calendarTrashAudit' in result or 'calendarAudit' in result or 'contactsAudit' in result or 'contactTrashAudit' in result or 'notificationProbe' in result):
             print(json.dumps(result))
 
 if __name__ == '__main__':
