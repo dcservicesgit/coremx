@@ -72,7 +72,7 @@ const hash=text=>crypto.createHash('sha256').update(text).digest('hex');
 function prepare(scope,object,item) {
  if(!record(scope,item))return false;if(object.revision!==undefined&&object.revision!==item.revision)fail(0x80040109);
  object.revision=item.revision;object.folder=item.folder;object.values=new Map([[0x001a,'IPM.Appointment']]);
- metadata.prepare(object,item);object.recipients=new Map((item.calendarOrganizerRecipients||[]).map(row=>[row.id,{...row}]));object.receivedOnly=false;return true;
+ metadata.prepare(object,item);object.recipients=new Map((item.calendarOrganizerRecipients||[]).map((row,id)=>[id,{...row,id}]));object.receivedOnly=false;return true;
 }
 function set(scope,object,p) {
  const id=p.tag>>>16,type=p.tag&0xffff;
@@ -115,10 +115,13 @@ async function save(scope,object,force) {
  const previous=scope.get('messages',object.id);
  if(previous&&!record(scope,previous)||!previous&&!calendarFolder(scope,object.folder))fail();
  const box=scope.get('mailboxes',scope.mailbox),prior=previous?.calendar;
- const recipients=[...object.recipients||[]].map(([id,row])=>({...row,id}));
+ const stagedRecipients=[...object.recipients?.values()||[]];
  // Outlook retains a To row for the owner even on a non-meeting appointment.
  // It is the organizer, not an attendee and never triggers transport submission.
- if(recipients.length>1||recipients.some(row=>row.type!==1||row.email!==box.email))fail();
+ if(stagedRecipients.length>100||stagedRecipients.some(row=>row.type!==1||row.email!==box.email))fail();
+ // OpenMessage numbers its initial rows from zero. Retain that identity and
+ // collapse the repeated owner row Outlook can supply after reopening.
+ const recipients=stagedRecipients.length?[{...stagedRecipients.at(-1),id:0}]:[];
  if(prior&&(prior.rrule||prior.exceptions?.length||prior.attendees?.length||prior.meetingStatus||prior.organizer?.email&&prior.organizer.email!==box.email))fail();
  const e={...prior,uid:prior?.uid||crypto.randomUUID(),subject:prior?.subject||'',body:prior?.body||'',
   sequence:(prior?.sequence??-1)+1,timeZone:prior?.timeZone||'UTC',attendees:[],exceptions:[],status:'CONFIRMED',

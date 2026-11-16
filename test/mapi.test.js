@@ -3747,6 +3747,11 @@ test('native standalone appointments preserve the owner recipient without creati
  assert.deepEqual(info.rows,[{id:0,type:1,email:c.f.box.email,name:'Appointment owner'}]);
  await c.f.restart();const restarted=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);assert.equal(readMessageInfo((await restarted.rop(3,0,openMessageFields(restarted,item))).r).total,1);
  await restarted.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,item.folder)).u8(1).u64(fid(c.f.box,item.id)));
+ // Outlook's modification after reopen can assign a different row ID to the
+ // same owner. Both the implicit and explicit row APIs must remain coherent.
+ await restarted.rop(0x0e,1,rows(c.f.box.email));await restarted.save();item=c.f.scope.get('messages',item.id);
+ assert.equal(item.calendarOrganizerRecipients.length,1);assert.equal(item.calendarOrganizerRecipients[0].id,0);assert.equal(c.f.scope.list('outbox').length,0);
+ const recipientRows=(await restarted.rop(0x0f,1,new Writer().u32(0).u16(0))).r;assert.equal(readRecipientRows(recipientRows,true)[0].id,0);
  await restarted.rop(0x0d,1,new Writer().u32(0));await restarted.rop(0x0e,1,rows('attendee@example.test'));await restarted.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.equal(c.f.scope.list('outbox').length,0);
 });
 
