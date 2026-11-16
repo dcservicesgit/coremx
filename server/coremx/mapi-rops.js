@@ -642,6 +642,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         const trace = code => diagnostic('rop-result', {
             rop: op.id.toString(16), code, flags: op.flags ?? null,
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
+            searchFolder:op.searchFolderId&&mail.configuration?.mapiDiagnostics===true
+                ?crypto.createHash('sha256').update(box.id+':'+op.searchFolderId).digest('hex').slice(0,12):null,
+            resultRowCount:op.resultRowCount??null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
             folderType: op.folderType ?? null,
@@ -804,6 +807,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (op.notificationTypes & ~0x5fe || !(op.notificationTypes & 0x1fe) || ![0,1].includes(op.wholeStore)) fail(0x80070057);
                         if (!op.wholeStore) {
                             const folder=lookup(folders(scope),box,op.folder);
+                            if(folder.searchFolder)op.searchFolderId=folder.id;
                             if (op.message) lookup([...scope.list('messages',m=>m.folder===folder.id),
                                 ...scope.list('mapiAssociatedMessages',m=>m.folder===folder.id)],box,op.message);
                         }
@@ -848,12 +852,14 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x30:
                         if(object.type!=='folder')fail();
                         await searchFolders.set(scope,object.id,op,folders,(all,id)=>lookup(all,box,id));
+                        op.searchFolderId=object.id;
                         // Include subscriptions created earlier in this same Execute,
                         // which are not installed in session.objects until its reply.
                         if(!(op.flags&1)) {
                             notifications.searchComplete(session,box,object.id,objects);
+                            notifications.awaitSearchView(session,object.id,scope.get('folders',object.id).searchCriteria.generation);
                             deferSearchComplete=true;
-                        }
+                        } else notifications.cancelSearchComplete(session,object.id);
                         break;
                     case 0x31: {
                         const folder=object.type==='folder' && scope.get('folders',object.id);
@@ -1050,7 +1056,12 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             position: 0,
                             columns: []
                         };
-                        body.u32((await tableRows(scope, table, objects, mail, box)).length);
+                        const count=(await tableRows(scope, table, objects, mail, box)).length;
+                        op.resultRowCount=count;
+                        if(scope.get('folders',table.folder)?.searchFolder)op.searchFolderId=table.folder;
+                        body.u32(count);
+                        if(!count&&!table.hierarchy&&!table.associated)
+                            table.searchReadGeneration=scope.get('folders',table.folder)?.searchCriteria?.generation;
                         put(op, table);
                         break;
                     }
@@ -1181,6 +1192,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         body.u8(op.forward ? readPosition>=items.length ? 2 : 1 : readPosition===0 ? 0 : 1)
                             .u16(rows.length)
                             .bytes(Buffer.concat(rows));
+                        op.resultRowCount=rows.length;
+                        if(!object.hierarchy&&!object.associated&&scope.get('folders',object.folder)?.searchFolder) {
+                            op.searchFolderId=object.folder;
+                            if(op.count)object.searchReadGeneration=scope.get('folders',object.folder).searchCriteria?.generation;
+                        }
                         break;
                     }
                     case 0x17:

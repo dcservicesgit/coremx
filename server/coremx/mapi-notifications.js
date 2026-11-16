@@ -19,7 +19,9 @@ function below(scope,id,root) {
 function prune(session,objects=session.objects) {
     return (session.notifications || []).filter(event => objects.get(event.handle)?.logon === event.logon);
 }
-function pending(session) { return prune(session).length > 0; }
+const viewReady=(event,objects)=>!event.waitForView||[...objects.values()].some(object=>object.type==='table'&&
+    object.folder===event.searchFolder&&object.searchReadGeneration===event.searchGeneration);
+function pending(session) { return prune(session).some(event=>viewReady(event,session.objects)); }
 function enqueue(session,handle,object,data,key) {
     const queue = session.notifications ||= [];
     if (key && queue.some(event => event.key===key)) return;
@@ -31,6 +33,13 @@ function searchComplete(session,box,folder,objects=session.objects) {
     for(const [handle,object]of objects)if(object.type==='subscription'&&(object.notificationTypes&0x80)&&
         (object.wholeStore||(!object.message&&object.folder===fid(box,folder))))
         enqueue(session,handle,object,new Writer().u16(0x80).u64(fid(box,folder)).finish(),'search-complete:'+handle+':'+folder);
+}
+function awaitSearchView(session,folder,generation) {
+    for(const event of session.notifications||[])if(event.key==='search-complete:'+event.handle+':'+folder)
+        Object.assign(event,{waitForView:true,searchFolder:folder,searchGeneration:generation});
+}
+function cancelSearchComplete(session,folder) {
+    session.notifications=(session.notifications||[]).filter(event=>event.key!=='search-complete:'+event.handle+':'+folder);
 }
 function eventData(box,kind,before,after,type,tags=[]) {
     const message = ['messages','mapiAssociatedMessages'].includes(kind), item = after || before;
@@ -122,7 +131,7 @@ function change(mail,session,record,previous=[]) {
 }
 function prepare(session,objects,capacity,deferSearchComplete=false) {
     const queue=prune(session,objects),bytes=[],remaining=[];
-    const deferred=event=>deferSearchComplete&&event.bytes.readUInt16LE(6)===0x80;
+    const deferred=event=>!viewReady(event,objects)||(deferSearchComplete&&event.bytes.readUInt16LE(6)===0x80);
     for (const [index,event]of queue.entries()) {
         if(deferred(event)){remaining.push(event);continue;}
         if (event.bytes.length + (index+1<queue.length ? 3 : 0)>capacity) {remaining.push(...queue.slice(index));break;}
@@ -131,4 +140,4 @@ function prepare(session,objects,capacity,deferSearchComplete=false) {
     if (remaining.some(event=>!deferred(event)) && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
     return {bytes,remaining};
 }
-module.exports = { change,pending,prepare,prune,searchComplete,MAX_EVENTS };
+module.exports = { change,pending,prepare,prune,searchComplete,awaitSearchView,cancelSearchComplete,MAX_EVENTS };

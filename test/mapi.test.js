@@ -577,7 +577,9 @@ test('Outlook completed searches notify the exact subscription after durable con
     // Outlook must first consume the successful start reply. Completing in that
     // same reply makes the actual client finish before opening its results view.
     r.end();
-    const finished=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
+    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+    const finished=(await c.rop(5,2,new Writer().u8(4).u8(0))).r;
+    assert.equal(finished.u32(),0);
     assert.equal(finished.u8(),0x2a);assert.equal(finished.u32(),result.handles[3]);assert.equal(finished.u8(),0);
     assert.equal(finished.u16(),0x80);assert.equal(finished.u64(),id);finished.end();
     assert.ok(c.f.scope.list('folders',f=>f.searchFolder)[0].searchCriteria);
@@ -592,6 +594,24 @@ test('Outlook completed searches notify the exact subscription after durable con
     ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations.end();
     await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Rejected'),[1n]),0x8004010f);
     ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations.end();
+});
+
+test('Outlook matching search completion waits for real result rows and cancelled views never complete later',async t=>{
+    const c=await mailboxSession(t);await c.f.deliver('Found');
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const id=(await c.rop(0x1c,1,createFolderFields('Result completion',1,2,2))).r.u64();
+    await c.rop(0x29,0,new Writer().u8(3).u16(0x80).u8(0).u64(id).u64(0));
+    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Found'),[fid(c.f.box,inbox.id)]));
+    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+    const table=await c.rop(5,2,new Writer().u8(4).u8(0));assert.equal(table.r.u32(),1);table.r.end();
+    const columns=await c.rop(0x12,4,new Writer().u8(0).u16(1).u32(0x0037001f));columns.r.u8();columns.r.end();
+    const rows=(await c.rop(0x15,4,new Writer().u8(0).u8(1).u16(10))).r;
+    rows.u8();assert.equal(rows.u16(),1);assert.equal(rows.u8(),1);assert.equal(rows.u8(),0);assert.equal(rows.string(true),'Found');
+    assert.equal(rows.u8(),0x2a);assert.equal(rows.u32(),c.handles[3]);rows.u8();assert.equal(rows.u16(),0x80);assert.equal(rows.u64(),id);rows.end();
+    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Found'),[fid(c.f.box,inbox.id)]));
+    await c.rop(0x30,2,searchFields(Buffer.alloc(0),[],1));
+    const end=(await c.rop(0x15,4,new Writer().u8(0).u8(1).u16(10))).r;end.u8();assert.equal(end.u16(),0);end.end();
 });
 
 test('Outlook search result folder display is computed from each actual folder and cannot persist as message metadata',async t=>{
