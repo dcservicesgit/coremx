@@ -546,6 +546,56 @@ function searchFields(bytes,ids,flags=0x20002) {
     const w=new Writer().u16(bytes.length).bytes(bytes).u16(ids.length);
     for(const id of ids)w.u64(id);return w.u32(flags);
 }
+test('Outlook compact parent identities make native special-folder exclusions find real active follow-ups',async t=>{
+    const c=await mailboxSession(t),first=await c.f.deliver('Active Inbox'),second=await c.f.deliver('Active Deleted');
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0],deleted=c.f.scope.list('folders',f=>f.type===4)[0];
+    const web=new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth);
+    await web.mutate({ids:[first.id,second.id],action:'star',value:true});await web.mutate({ids:[second.id],action:'move',folder:deleted.id});
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    await c.rop(0x1c,1,createFolderFields('Active follow-ups',1,2,2));
+    const target=new Writer().u8(1).u64(fid(c.f.box,deleted.id)).u64(0).u32(0).finish();
+    const bytes=new Writer().u8(0).u16(2).u8(4).u8(5).u32(0x0e0900fb).u32(0x0e0900fb).u16(target.length).bytes(target)
+        .u8(4).u8(4).u32(0x10900003).u32(0x10900003).u32(2).finish();
+    await c.rop(0x30,2,searchFields(bytes,[fid(c.f.box,'mapi_ipm')],0x26));
+    const table=await c.rop(5,2,new Writer().u8(3).u8(0));assert.equal(table.r.u32(),1);
+    await c.rop(0x12,3,new Writer().u8(0).u16(2).u32(0x674a0014).u32(0x0037001f));
+    const rows=(await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(10))).r;rows.u8();assert.equal(rows.u16(),1);
+    assert.equal(rows.u8(),1);assert.equal(rows.u8(),0);assert.equal(rows.u64(),fid(c.f.box,first.id));assert.equal(rows.u8(),0);assert.equal(rows.string(true),'Active Inbox');
+});
+
+test('Outlook compact entry and parent variants identify the same objects as full entry IDs and follow moves',async t=>{
+    const c=await mailboxSession(t),item=await c.f.deliver('Identity variants'),inbox=c.f.scope.list('folders',f=>f.type===2)[0],deleted=c.f.scope.list('folders',f=>f.type===4)[0];
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,inbox.id)).u8(1).u64(fid(c.f.box,item.id)));
+    const read=async(input,tags)=>{
+        const w=new Writer().u16(32768).u16(1).u16(tags.length);for(const tag of tags)w.u32(tag);
+        const r=(await c.rop(7,input,w)).r;assert.equal(r.u8(),1);
+        return tags.map(()=>{assert.equal(r.u8(),0);return Buffer.from(r.take(r.u16()));});
+    };
+    const own=(folder,message)=>new Writer().u8(1).u64(fid(c.f.box,folder)).u64(message?fid(c.f.box,message):0n).u32(0).finish();
+    const [entry,parent,binaryParent]=await read(1,[0x0fff00fb,0x0e0900fb,0x0e090102]);
+    assert.deepEqual(entry,own(inbox.id,item.id));assert.deepEqual(parent,own(inbox.id));
+    assert.deepEqual(binaryParent,require('../server/coremx/mapi-identifiers').folderEntryId(c.f.box,inbox.id));
+    const denied=(await c.rop(0x0a,1,setProperties([[0x0e0900fb,parent]]))).r;assert.equal(denied.u16(),1);
+    await new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).mutate({ids:[item.id],action:'move',folder:deleted.id});
+    assert.deepEqual((await read(1,[0x0e0900fb]))[0],own(deleted.id));
+    await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const [rootEntry,rootParent]=await read(2,[0x0fff00fb,0x0e0900fb]);assert.deepEqual(rootEntry,own('mapi_root'));assert.deepEqual(rootParent,rootEntry);
+});
+
+test('Outlook opaque full entry-ID restrictions agree with compact identities and associated parents reject spoofing',async t=>{
+    const c=await mailboxSession(t),item=await c.f.deliver('Opaque identity'),ids=require('../server/coremx/mapi-identifiers'),r=require('../server/coremx/mapi-restrictions');
+    const parent=ids.folderEntryId(c.f.box,item.folder),opaque=Buffer.concat([Buffer.from([0]),parent]);
+    const node={type:4,relop:4,tag:0x0e0900fb,value:opaque};
+    assert.equal(await r.matches(node,tag=>require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:item.id},tag)),true);
+    const foreign=await c.f.mail.createMailbox({email:'other-identity@example.test',owner:'other'});
+    assert.equal(await r.matches({...node,value:Buffer.concat([Buffer.from([0]),ids.folderEntryId(foreign,item.folder)])},tag=>require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:item.id},tag)),false);
+    const associated=require('../server/coremx/mapi-associated'),object=associated.create(item.folder);
+    const problems=associated.set(c.f.scope,object,[{tag:0x0e0900fb,value:ids.serverId(c.f.box,item.folder)}]);assert.equal(problems.length,1);
+    object.values.set(0x0e09,Buffer.from('legacy spoof'));object.propertyTypes.set(0x0e09,258);
+    assert.deepEqual(associated.property(c.f.scope,c.f.box,object,0x0e090102),parent);
+    assert.deepEqual(associated.property(c.f.scope,c.f.box,object,0x0e0900fb),new Writer().u8(1).u64(fid(c.f.box,item.folder)).u64(0).u32(0).finish());
+});
+
 test('Outlook count search restrictions bound the whole matching set across paging and restart', async t => {
     const c=await mailboxSession(t),restriction=require('../server/coremx/mapi-restrictions');
     await c.f.deliver('Miss');await c.f.deliver('Match');await c.f.deliver('Match');await c.f.deliver('Match');

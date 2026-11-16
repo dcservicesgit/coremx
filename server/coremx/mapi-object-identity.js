@@ -9,12 +9,16 @@ function property(scope,box,object,item,tag) {
         const tracked=require('./mapi-change-tracking').property(box,{...item,kind:object.type==='folder'?'folders':'messages'},tag);
         if(tracked!==undefined)return tracked;
     }
+    if(type===251&&object.type!=='logon') {
+        if(id===0x0fff)return object.type==='message'?ids.serverId(box,item.folder,item.id):ids.serverId(box,item.id);
+        if(id===0x0e09)return ids.serverId(box,object.type==='message'?item.folder:item.parent||item.id);
+    }
     if (type === 258) {
         if (id === 0x0ffb) return ids.storeEntryId(box);
         if (id === 0x0fff) return object.type === 'logon' ? ids.storeEntryId(box)
             : object.type === 'folder' ? ids.folderEntryId(box,item.id) : ids.messageEntryId(box,item.folder,item.id);
         if (id === 0x0e09 && object.type === 'message') return ids.folderEntryId(box,item.folder);
-        if (id === 0x0e09 && object.type === 'folder' && item.parent) return ids.folderEntryId(box,item.parent);
+        if (id === 0x0e09 && object.type === 'folder') return ids.folderEntryId(box,item.parent||item.id);
         if (id === 0x0ff6 && object.type !== 'logon') return new Writer().u64(ids.fid(box,item.id)).finish();
         if (object.type === 'logon') {
             if ([0x6619,0x661b].includes(id)) return directory.property(box,0x0fff0102).value;

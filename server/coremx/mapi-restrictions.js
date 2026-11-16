@@ -69,6 +69,12 @@ async function matches(node,get) {
     if(node.type===1){for(const child of node.children)if(await matches(child,get))return true;return false;}
     if(node.type===2)return !await matches(node.child,get);
     if(node.type===10)return matches(node.child,get);
+    // Client-defined server IDs carry the opaque full entry ID after Ours=0.
+    // Native Ours=1 values compare with the compact provider representation.
+    if(node.type===4&&(node.tag&0xffff)===251&&[0x0fff,0x0e09].includes(node.tag>>>16)&&Buffer.isBuffer(node.value)&&node.value[0]===0){
+        const value=await get(((node.tag&0xffff0000)|258)>>>0);
+        return value!==undefined&&relation(node.relop,value,node.value.subarray(1));
+    }
     const value=await get(node.tag);
     if(node.type===8)return value!==undefined;
     if(value===undefined||([3,4].includes(node.type)&&node.value===undefined))return false;

@@ -27,6 +27,7 @@ async function main(){
         return {type:node.type,...node.count!==undefined?{count:node.count}:{},...node.tag?{tag:node.tag.toString(16)}:{},
             ...node.relop!==undefined?{relop:node.relop}:{},...node.fuzzy!==undefined?{fuzzy:node.fuzzy}:{},
             ...typeof node.value==='string'?{fixtureTerm:['change','key','acceptance','change key acceptance'].includes(node.value.toLowerCase())}:{},
+            ...Buffer.isBuffer(node.value)&&(node.valueTag&0xffff)===251?{serverIdKind:node.value[0]}:{},
             ...node.children?{children:node.children.map(shape)}:{},...node.child?{child:shape(node.child)}:{}};
     };
     try{
@@ -43,7 +44,8 @@ async function main(){
                 result.restriction=shape(tree);result.scope=scopes.map(scope=>{const target=folders.find(row=>row[0]===scope);return {folderIdSha256:hash(scope),name:target?.[1],search:target?.[2]===2};});
                 const table=await rop(5,3,new Writer().u8(4).u8(0));result.rowCount=table.u32();table.end();
                 result.items=(await rows(4,[0x67480014,0x674a0014,0x0037001f,0x0e05001f])).map(([folder,message,subject,parentDisplay])=>({
-                    folderIdSha256:hash(folder),messageIdSha256:hash(message),fixtureSubject:subject==='CoreMX Outlook change key acceptance 20261116',parentDisplay}));
+                    folderIdSha256:hash(folder),messageIdSha256:hash(message),fixtureSubject:subject==='CoreMX Outlook change key acceptance 20261116',
+                    liveCountSubject:subject==='CoreMX Outlook live count acceptance 20261115',parentDisplay}));
                 await rop(1,4);
             }
             searches.push(result);await rop(1,3);
