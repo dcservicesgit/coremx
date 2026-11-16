@@ -68,7 +68,7 @@ async function source(mail,auth,object,op,property) {
         for(const tag of new Map(tags.map(tag=>[tag>>>16,tag])).values()) {
             if(internal(tag)||(filter&&!include(tag)))continue;
             const value=await property(target,tag,cache);
-            if(tag===0x10130102&&target.type==='message'&&!target.associated&&!target.values?.has(0x1013)&&!target.streamValues?.has(tag)&&!cache.parsed?.html)continue;
+            if(tag===0x10130102&&target.type==='message'&&!target.associated&&!require('./mapi-contacts').active(scope,target)&&!target.values?.has(0x1013)&&!target.streamValues?.has(tag)&&!cache.parsed?.html)continue;
             if(value!==undefined)builder.property(tag,value);
         }
     };

@@ -16,7 +16,7 @@ async function load(mail, auth, message) {
     const item = require('./mapi-message-record').get(mail.store.forMailbox(auth.mailbox.id),message);
     if (!item && !message.values) fail(0x8004010f);
     if (item && message.revision !== undefined && message.revision !== item.revision) fail(0x80040109);
-    const parsed = item ? await mail.parse(await mail.store.getBlob(item.blob)) : {};
+    const parsed = item?.blob ? await mail.parse(await mail.store.getBlob(item.blob)) : {};
     const entries = new Map();
     for (const [index, file] of (parsed.attachments || []).entries()) {
         const number = item.mapiAttachmentNumbers?.[index] ?? index;

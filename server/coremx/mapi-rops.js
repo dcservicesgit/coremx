@@ -20,6 +20,7 @@ const categories=require('./mapi-categories');
 const bookmarks=require('./mapi-bookmarks');
 const messageAddresses=require('./mapi-message-addresses');
 const messageProperties=require('./mapi-message-properties');
+const contacts=require('./mapi-contacts');
 const transferUpload=require('./mapi-fast-transfer-upload');
 const propertyCopy=require('./mapi-copy-properties');
 const messageMoveCopy=require('./mapi-move-copy');
@@ -347,6 +348,8 @@ async function property(mail, box, object, tag, cache = {}) {
         if (value !== undefined) return value;
     }
     if(object.type==='message') {
+        const contact=contacts.read(scope,object,tag);
+        if(contact)return contact.value;
         if([0x1016,0x3fde,0x0e1f].includes(id)) {
             if((tag&0xffff)!==(id===0x0e1f?11:3))return undefined;
             if(id===0x0e1f)return false; // No synchronized compressed RTF body is advertised.
@@ -572,7 +575,7 @@ async function tableModel(scope, object, objects, mail, box) {
             if(object.depth)pending.push(...children(next.id,next.depthLevel+1).reverse());
         }
     } else items = scope
-              .list('messages', (m) => m.folder === object.folder && m.blob)
+              .list('messages', (m) => m.folder === object.folder && (m.blob||contacts.record(scope,m)))
               .map((m) => ({ type: 'message', id: m.id }));
     const expanded=await tables.expand(items,tables.instanceTag(object.columns,object.orders),(item,tag)=>property(mail,box,item,tag));
     const selected=await restrictions.select(object.restriction,expanded.map(source=>({...source,tableRow:true})),
@@ -919,7 +922,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (!['folder', 'logon'].includes(object.type)) fail();
                         lookup(folders(scope),box,op.folder);
                         const message = lookup(
-                            [...scope.list('messages', (m) => !!m.blob),...scope.list('mapiAssociatedMessages'),...(op.flags&4?scope.list('mapiDeletedMessages').map(m=>({...m,softDeleted:true})):[])],
+                            [...scope.list('messages', (m) => !!m.blob||contacts.record(scope,m)),...scope.list('mapiAssociatedMessages'),...(op.flags&4?scope.list('mapiDeletedMessages').map(m=>({...m,softDeleted:true})):[])],
                             box,
                             op.message
                         );
@@ -976,6 +979,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             await attachment.writable(mail, auth, object, objects);
                         else if (object.type === 'message') await composition.prepare(mail, auth, object,true);
                         else fail();
+                        // Property order does not determine the class of a new object.
+                        if(object.type==='message') {
+                            const contactClass=op.properties.find(p=>(p.tag>>>16)===0x001a&&p.value==='IPM.Contact');
+                            if(contactClass)contacts.set(scope,object,contactClass);
+                        }
                         const problems = [];
                         for (const [index, p] of op.properties.entries()) {
                             const id = p.tag >>> 16,
@@ -985,6 +993,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 else if(id===0x3701)streams.resetFailure(object,p.tag,objects);
                                 continue;
                             }
+                            const contact=contacts.set(scope,object,p);
+                            if(contact!==undefined) {if(!contact)problems.push({index,tag:p.tag});continue;}
                             if(object.receivedOnly) {
                                 if(!messageProperties.set(scope,object,p))problems.push({index,tag:p.tag});
                                 continue;
@@ -1014,7 +1024,13 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x7a: {
                         if(object.type==='message'&&!object.associated) {
                             await composition.prepare(mail,auth,object,true);
-                            const problems=messageProperties.remove(object,op.tags);op.propertyProblems=problems.length;
+                            const problems=[];
+                            for(const [index,tag] of op.tags.entries()) {
+                                const contact=contacts.remove(scope,object,tag);
+                                if(contact===false)problems.push({index,tag,code:NOT_SUPPORTED});
+                                else if(contact===undefined)for(const p of messageProperties.remove(object,[tag]))problems.push({...p,index});
+                            }
+                            op.propertyProblems=problems.length;
                             body.u16(problems.length);for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);break;
                         }
                         const valid=(current,candidate)=>candidate.type==='logon' ? candidate.id===box.id : candidate.type==='folder'&&folders(current).some(f=>f.id===candidate.id);

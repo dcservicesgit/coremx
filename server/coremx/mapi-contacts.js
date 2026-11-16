@@ -1,0 +1,135 @@
+'use strict';
+// Contacts use the same validated ApplicationData as ActiveSync. They never
+// acquire a transport MIME blob merely because Outlook saved them.
+const crypto=require('node:crypto');
+const {node:n,value,child}=require('./wbxml');
+const metadata=require('./mapi-message-properties');
+const ADDRESS='0420060000000000c000000000000046';
+const fields=new Map([
+    [0x3a06,'FirstName'],[0x3a11,'LastName'],[0x3a44,'MiddleName'],[0x3a05,'Suffix'],[0x3a45,'Title'],
+    [0x3a16,'CompanyName'],[0x3a17,'JobTitle'],[0x3a18,'Department'],[0x3a19,'OfficeLocation'],
+    [0x3a08,'BusinessPhoneNumber'],[0x3a09,'HomePhoneNumber'],[0x3a1c,'MobilePhoneNumber'],
+    [0x3a24,'BusinessFaxNumber'],[0x3a25,'HomeFaxNumber'],[0x3a21,'PagerNumber'],
+    [0x3a30,'AssistantName'],[0x3a2e,'AssistantPhoneNumber'],[0x3a48,'Spouse'],[0x3a51,'WebPage'],
+    [0x3a59,'HomeAddressCity'],[0x3a5a,'HomeAddressCountry'],[0x3a5b,'HomeAddressPostalCode'],
+    [0x3a5c,'HomeAddressState'],[0x3a5d,'HomeAddressStreet'],[0x3a5f,'OtherAddressCity'],
+    [0x3a60,'OtherAddressCountry'],[0x3a61,'OtherAddressPostalCode'],[0x3a62,'OtherAddressState'],[0x3a63,'OtherAddressStreet']
+].map(([id,name])=>[id,'Contacts:'+name]));
+const namedFields=new Map([[0x8005,'FileAs'],[0x8083,'Email1Address'],[0x8093,'Email2Address'],[0x80a3,'Email3Address']]
+    .map(([id,name])=>[id,'Contacts:'+name]));
+const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI contact unavailable'),{mapiCode:code});};
+function contactFolder(scope,id) {
+    const folder=scope.get('folders',id);
+    return !!folder&&(folder.containerClass?folder.containerClass==='IPF.Contact':folder.type===9);
+}
+function record(scope,item) {
+    return !!item&&!item.blob&&(item.mapiClass==='IPM.Contact'||(!item.mapiClass&&
+        (contactFolder(scope,item.folder)||item.applicationData?.some(c=>/^(Contacts|Contacts2):/.test(c.name)))));
+}
+function active(scope,object) {
+    return object.type==='message'&&!object.associated&&
+        (object.values?.get(0x001a)==='IPM.Contact'||record(scope,require('./mapi-message-record').get(scope,object)));
+}
+function description(scope,id) {
+    if(fields.has(id))return {field:fields.get(id)};
+    if(id>=0x8000) {
+        const name=require('./mapi-names').names(scope,[id])[0];
+        if(name?.nameKind===0&&name.guid===ADDRESS&&namedFields.has(name.lid))return {field:namedFields.get(name.lid)};
+    }
+    if([0x001a,0x0037,0x0e1d,0x003d,0x3001,0x1000,0x1013,0x1016,0x0e1f].includes(id))return {};
+}
+function root(item) {return n('AirSync:ApplicationData',item?.applicationData||[]);}
+function display(data) {
+    return ['Title','FirstName','MiddleName','LastName','Suffix'].map(key=>value(data,'Contacts:'+key)).filter(Boolean).join(' ')
+        ||value(data,'Contacts:FileAs')||value(data,'Contacts:CompanyName')||value(data,'Contacts:Email1Address')||'';
+}
+function read(scope,object,tag) {
+    if(!active(scope,object))return;
+    const id=tag>>>16,type=tag&0xffff,desc=description(scope,id);
+    if(!desc)return;
+    const text=[30,31].includes(type);
+    if(desc.field) {
+        if(!text)return {value:undefined};
+        return {value:object.contactChanged?.has(id)?object.values.get(id):value(root(require('./mapi-message-record').get(scope,object)),desc.field)||undefined};
+    }
+    const data=root(require('./mapi-message-record').get(scope,object)),body=child(data,'AirSyncBase:Body');
+    const bodyType=value(body,'AirSyncBase:Type'),bodyData=value(body,'AirSyncBase:Data');
+    if(id===0x001a)return {value:text?'IPM.Contact':undefined};
+    if([0x0037,0x0e1d,0x3001].includes(id))return {value:text?(object.contactChanged?.has(id)?object.values.get(id):display(data)):undefined};
+    if(id===0x003d)return {value:text?'':undefined};
+    if(id===0x0e1f)return {value:type===11?false:undefined};
+    if(id===0x1016)return {value:type===3?(bodyType==='2'?3:1):undefined};
+    if(id===0x1000&&!text||id===0x1013&&type!==258)return {value:undefined};
+    const streamed=require('./mapi-streams').value(object,tag);
+    if(streamed!==undefined)return {value:streamed};
+    if(object.contactChanged?.has(id))return {value:object.values.get(id)};
+    return {value:id===0x1000&&text?(bodyType==='1'?bodyData:''):
+        id===0x1013&&type===258&&bodyType==='2'?Buffer.from(bodyData):undefined};
+}
+function prepare(scope,object,item) {
+    if(!record(scope,item))return false;
+    if(object.revision!==undefined&&object.revision!==item.revision)fail(0x80040109);
+    object.revision=item.revision;object.folder=item.folder;object.values=new Map([[0x001a,'IPM.Contact']]);
+    metadata.prepare(object,item);object.recipients=new Map();object.receivedOnly=false;return true;
+}
+function set(scope,object,p) {
+    const id=p.tag>>>16,type=p.tag&0xffff;
+    if(id===0x001a&&[30,31].includes(type)) {
+        if(p.value!=='IPM.Contact')return active(scope,object)?false:undefined;
+        if(!active(scope,object)&&(!contactFolder(scope,object.folder)||scope.get('messages',object.id)))return false;
+    } else if(!active(scope,object))return;
+    const desc=description(scope,id);if(!desc)return;
+    if((id===0x1013?type!==258:![30,31].includes(type))||[0x1016,0x0e1f].includes(id))return false;
+    if(typeof p.value==='string'&&(p.value.includes('\0')||p.value.length>256*1024))return false;
+    object.values.set(id,p.value);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);
+    for(const tag of object.streamValues?.keys()||[])if(tag>>>16===id)object.streamValues.delete(tag);
+    object.dirty=true;return true;
+}
+function remove(scope,object,tag) {
+    if(!active(scope,object)||!description(scope,tag>>>16))return;
+    const id=tag>>>16;if([0x001a,0x1016,0x0e1f].includes(id))return false;
+    object.values.delete(id);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);
+    for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);
+    object.dirty=true;return true;
+}
+async function save(scope,object,force) {
+    if(object.attachments?.size)fail(); // Photos and contact attachments need their own shared mapping.
+    const previous=scope.get('messages',object.id);
+    if(previous&&!record(scope,previous))fail();
+    if(!previous&&!contactFolder(scope,object.folder))fail();
+    const data=new Map((previous?.applicationData||[]).map(c=>[c.name,c]));
+    const changed=new Set([...object.contactChanged||[],...[...object.streamValues?.keys()||[]].map(tag=>tag>>>16)]);
+    for(const id of changed) {
+        const field=description(scope,id)?.field;if(!field)continue;
+        const text=object.values.get(id);if(text)data.set(field,n(field,[text]));else data.delete(field);
+    }
+    if(changed.has(0x1000)||changed.has(0x1013)) {
+        const html=require('./mapi-streams').value(object,0x10130102)??object.values.get(0x1013);
+        const text=require('./mapi-streams').value(object,0x1000001f)??object.values.get(0x1000);
+        const body=html?.length?html.toString('utf8'):text;
+        if(body)data.set('AirSyncBase:Body',n('AirSyncBase:Body',[
+            n('AirSyncBase:Type',[html?.length?'2':'1']),n('AirSyncBase:Data',[body]),
+            n('AirSyncBase:EstimatedDataSize',[String(Buffer.byteLength(body))]),n('AirSyncBase:Truncated',['0'])]));
+        else data.delete('AirSyncBase:Body');
+    }
+    const applicationData=[...data.values()];
+    try {require('./classes').validate('Contacts',applicationData);}catch {fail(0x80070057);}
+    await scope.transaction('mapi-contact:'+crypto.randomUUID(),current=>{
+        const item=current.get('messages',object.id);
+        if((item&&!record(current,item))||(!item&&previous)||(!force&&item?.revision!==object.revision))fail(0x80040109);
+        if(!item&&!contactFolder(current,object.folder))fail();
+        metadata.retainSearchKey(scope,object);
+        const properties=metadata.serialize(object);metadata.check(current,object.id,properties);
+        return [{collection:'messages',id:object.id,value:{...item,mailbox:scope.mailbox,folder:item?.folder||object.folder,
+            mapiClass:'IPM.Contact',applicationData,mapiProperties:properties,subject:display(root({applicationData})),
+            read:true,size:0,date:item?.date||new Date().toISOString()}}];
+    });
+    object.revision=scope.get('messages',object.id).revision;object.contactChanged=new Set();object.changedMetadata=new Set();
+    object.streamValues?.clear();object.dirty=false;
+}
+function tags(scope,object) {
+    if(!active(scope,object))return [];
+    const ids=scope.list('mapiNamedProperties').filter(name=>name.guid===ADDRESS&&name.nameKind===0&&namedFields.has(name.lid)).map(name=>name.propertyId);
+    return [...fields.keys(),...ids,0x3001].map(id=>id*65536+31);
+}
+module.exports={record,active,prepare,read,set,remove,save,tags,ADDRESS};

@@ -3334,3 +3334,46 @@ test('Outlook copies preserve effective legacy attachment metadata without activ
     assert.equal(await display(c.f.scope.get('messages',message.id)),'proof.bin');
     await c.rop(0x33,1,moveCopyFields(2,[fid(c.f.box,message.id)],true));const second=c.f.scope.list('messages',m=>m.folder===trash.id&&m.id!==first.id)[0];assert.equal(await display(second),'proof.bin');
 });
+
+test('Outlook Contacts share validated Unicode fields with ActiveSync and survive restart without MIME',async t=>{
+    const c=await mailboxSession(t),w=require('../server/coremx/wbxml'),folder=c.f.scope.list('folders',f=>f.type===9)[0];
+    const address=require('../server/coremx/mapi-contacts').ADDRESS;
+    const named=[{nameKind:0,guid:address,lid:0x8083},{nameKind:0,guid:address,lid:0x8005}];
+    const ids=await require('../server/coremx/mapi-names').ids(c.f.scope,named,true),email=ids[0]*65536+31,fileAs=ids[1]*65536+31;
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    const fields=[[0x3a06001f,'Zoë'],[0x3a11001f,'Example'],[0x3a16001f,'CoreMX café'],[email,'zoe@example.test'],[fileAs,'Example, Zoë'],[0x1000001f,'Unicode contact — 🌍'],[0x001a001f,'IPM.Contact']];
+    const set=(await c.rop(10,1,setProperties(fields))).r;assert.equal(set.u16(),0);set.end();
+    await c.save();let item=c.f.scope.list('messages')[0];assert.equal(item.blob,undefined);assert.equal(item.draft,undefined);assert.equal(item.mapiClass,'IPM.Contact');
+    const data=await c.f.eas.applicationData(item,{},128*1024,'14.1');
+    assert.equal(w.value(data,'Contacts:FirstName'),'Zoë');assert.equal(w.value(data,'Contacts:Email1Address'),'zoe@example.test');
+    assert.equal(w.value(w.child(data,'AirSyncBase:Body'),'AirSyncBase:Data'),'Unicode contact — 🌍');
+    const initial=await c.f.sync(folder,'0',w.node('AirSync:Supported',w.node('Contacts:FirstName'),w.node('Contacts:CompanyName')));
+    const received=await c.f.sync(folder,w.value(initial,'AirSync:SyncKey'));
+    const changed=await c.f.sync(folder,w.value(received,'AirSync:SyncKey'),w.node('AirSync:Commands',w.node('AirSync:Change',w.node('AirSync:ServerId',item.id),w.node('AirSync:ApplicationData',w.node('Contacts:FirstName','Alicia')))));
+    assert.equal(w.value(w.child(w.child(changed,'AirSync:Responses'),'AirSync:Change'),'AirSync:Status'),'1');
+    const get=async(client,input,tag,expected)=>{const r=(await client.rop(7,input,new Writer().u16(8192).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);if(expected===undefined){assert.equal(r.u8(),10);assert.equal(r.u32(),0x8004010f);}else{assert.equal(r.u8(),0);assert.equal(r.string(true),expected);}r.end();};
+    // An existing open object reads the current shared record, including removals.
+    await get(c,1,0x3a06001f,'Alicia');await get(c,1,0x3a16001f,undefined);await get(c,1,email,'zoe@example.test');
+    await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);
+    const info=readMessageInfo((await next.rop(3,0,openMessageFields(next,item))).r);assert.equal(info.total,0);assert.equal(info.subject,'Alicia Example');
+    await get(next,1,0x001a001f,'IPM.Contact');await get(next,1,0x3a06001f,'Alicia');await get(next,1,email,'zoe@example.test');
+    await next.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,folder.id)).u8(0));
+    const count=(await next.rop(5,2,new Writer().u8(3).u8(0))).r;assert.equal(count.u32(),1);count.end();
+});
+
+test('Outlook Contacts reject wrong-folder classes, invalid shared data and stale writes without publishing mail',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],pim=require('../server/coremx/mapi-contacts');
+    await c.draft();const denied=(await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact']]))).r;assert.equal(denied.u16(),1);assert.equal(c.f.scope.list('messages').length,0);
+    const [id]=await require('../server/coremx/mapi-names').ids(c.f.scope,[{nameKind:0,guid:pim.ADDRESS,lid:0x8083}],true);
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Original'],[id*65536+31,'bad\r\naddress']]));
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);assert.equal(c.f.scope.list('messages').length,0);
+    await c.rop(10,1,setProperties([[id*65536+31,'safe@example.test']]));await c.save();
+    let item=c.f.scope.list('messages')[0];const stale=await mailboxSession(t,c.f);
+    await stale.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(1).u64(fid(c.f.box,item.id)));
+    await stale.rop(10,1,setProperties([[0x3a06001f,'Stale']]));
+    await c.f.scope.transaction('external-contact-edit',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),applicationData:[require('../server/coremx/wbxml').node('Contacts:FirstName','Current')]}}]);
+    const sequence=c.f.store.sequence;await stale.rop(12,0,new Writer().u8(1).u8(2),0x80040109);assert.equal(c.f.store.sequence,sequence);
+    assert.equal(require('../server/coremx/wbxml').value(require('../server/coremx/wbxml').node('AirSync:ApplicationData',c.f.scope.get('messages',item.id).applicationData),'Contacts:FirstName'),'Current');
+    assert.equal(c.f.scope.list('outbox').length,0);assert.equal(c.f.scope.list('messages').length,1);
+});
