@@ -28,7 +28,7 @@ def main():
         assert p.parent.as_posix() == 'server/coremx', 'Unexpected module tree'
         data[p.name] = subprocess.check_output(['git','-C',str(ROOT),'show',f'{baseline}:{name}'])
     current = subprocess.check_output(['git','-C',str(ROOT),'ls-tree','-r','--name-only',revision,'server/coremx'],text=True).splitlines()
-    overrides = {'calendar-codec.js','pim-body.js','calendar.js','store.js','http.js','webmail.js','outbox.js','mime.js','search.js','activesync.js','message-flags.js','mail.js'}
+    overrides = {'health.js','calendar-codec.js','pim-body.js','calendar.js','store.js','http.js','webmail.js','outbox.js','mime.js','search.js','activesync.js','message-flags.js','mail.js'}
     # Every override comes from one committed revision. Dirty/untracked mobile
     # or performance work must never enter an otherwise verified Outlook stage.
     for name in current:
@@ -39,7 +39,7 @@ def main():
         assert old.is_file(), 'Unexpected stage content'
         if old.name not in data: old.unlink()
     for name,value in data.items(): (modules/name).write_bytes(value)
-    report = {'baseline':baseline,'sourceCommit':revision,'overrides':'committed mapi*.js, store.js, http.js, webmail.js, outbox.js, mime.js, search.js, activesync.js, message-flags.js, mail.js',
+    report = {'baseline':baseline,'sourceCommit':revision,'overrides':'committed mapi*.js and '+', '.join(sorted(overrides)),
         'sha256':{name:hashlib.sha256(value).hexdigest() for name,value in sorted(data.items())}}
     (DEST/'inputs.json').write_text(json.dumps(report,indent=2)+'\n')
     print('Frozen Outlook modules with baseline',baseline[:7],'; concurrent mobile modules excluded')

@@ -26,7 +26,7 @@ def main():
     manifest['moduleSources'] = {}
     for name, expected in manifest['sha256'].items():
         assert re.fullmatch(r'[a-zA-Z0-9_-]+\.js', name), 'Unexpected module name'
-        override = name.startswith('mapi') or name in ('calendar-codec.js','pim-body.js','calendar.js', 'store.js', 'http.js', 'webmail.js', 'outbox.js', 'mime.js', 'mail.js', 'search.js', 'activesync.js', 'message-flags.js')
+        override = name.startswith('mapi') or name in ('health.js','calendar-codec.js','pim-body.js','calendar.js', 'store.js', 'http.js', 'webmail.js', 'outbox.js', 'mime.js', 'mail.js', 'search.js', 'activesync.js', 'message-flags.js')
         source = revision if override else manifest['baseline']
         data = subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{source}:server/coremx/{name}'])
         assert hashlib.sha256(data).hexdigest() == expected, f'Committed source mismatch: {name}'
