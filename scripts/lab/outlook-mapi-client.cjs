@@ -25,15 +25,16 @@ module.exports=async credential=>{
         assert.equal(r.u32(),0);assert.equal(r.u32(),0);assert.equal(r.u32(),0);const out=new Reader(unpack(r.sized()));assert.equal(r.u32(),0);r.end();const operations=new Reader(out.take(out.u16()-2));handles=[];while(out.offset<out.bytes.length)handles.push(out.u32());return operations;
     };
     const rop=async(id,input,body=new Writer(),expected=0)=>{const r=await execute(new Writer().u8(id).u8(0).u8(input).bytes(body.finish()).finish());if(id===1){r.end();return r;}assert.equal(r.u8(),id);r.u8();const code=r.u32();if(expected===null)return {r,code};assert.equal(code,expected,'Read-only lab MAPI operation '+id.toString(16));return r;};
-    const notificationProbe=async()=>new Promise((resolve,reject)=>{
+    const notificationProbe=async(seconds=35)=>new Promise((resolve,reject)=>{
+        assert.ok([35,75].includes(seconds),'Bounded notification observation period');
         const started=Date.now(),chunks=[];
-        const child=spawn('curl',['--silent','--show-error','--no-buffer','--max-time','35','--socks5-hostname','127.0.0.1:10991',
+        const child=spawn('curl',['--silent','--show-error','--no-buffer','--max-time',String(seconds),'--socks5-hostname','127.0.0.1:10991',
             '--cacert',path.resolve('.cache/live-acceptance/lab-ca.pem'),'--header','@'+headers,'--header','X-RequestType: NotificationWait',
             '--header','X-RequestId: '+requestId+':'+(++sequence),'--cookie',cookies,'--data-binary','@-','https://mail.coremx.test/mapi/emsmdb/'],{stdio:['pipe','pipe','pipe']});
         // Record framing/timing only. No response headers, cookies or raw bytes.
         child.stdout.on('data',bytes=>{chunks.push({atMs:Date.now()-started,bytes:bytes.length,
             processing:bytes.includes(Buffer.from('PROCESSING\r\n')),pending:bytes.includes(Buffer.from('PENDING\r\n')),done:bytes.includes(Buffer.from('DONE\r\n'))});if(chunks.length>100)child.kill();});
-        child.stderr.resume();child.on('error',reject);child.on('close',code=>[0,28].includes(code)
+        child.stderr.resume();child.on('error',reject);child.on('close',code=>[0,18,28,52,56].includes(code)
             ?resolve({elapsedMs:Date.now()-started,exitCode:code,chunks}):reject(new Error('Notification stream probe failed: '+code)));
         child.stdin.on('error',()=>{});child.stdin.end(new Writer().u32(0).u32(0).finish());
     });

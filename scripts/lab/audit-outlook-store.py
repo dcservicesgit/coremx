@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--recover-html-queue', action='store_true')
     parser.add_argument('--mapi-search', action='store_true', help='Read-only native MAPI search-folder audit')
     parser.add_argument('--mapi-notification-probe', action='store_true', help='Read-only HTTPS notification keepalive timing')
+    parser.add_argument('--probe-seconds', type=int, choices=[35,75], default=35)
     parser.add_argument('--recipients', choices=['web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'])
     args = parser.parse_args()
     assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients), args.mapi_search, args.mapi_notification_probe]) <= 1, 'Run separate fixture mutation modes'
@@ -29,7 +30,7 @@ def main():
     ssh = ['ssh', '-S', str(control), '-F', str(config)]
     command = ['node', 'scripts/lab/browser-deployed.cjs', '--login', '--passkey', '--outlook-recipient-audit' if args.recipients else '--outlook-store-audit']
     if args.mapi_search: command = ['node', 'scripts/lab/outlook-search-audit.cjs']
-    if args.mapi_notification_probe: command = ['node', 'scripts/lab/outlook-notification-probe.cjs']
+    if args.mapi_notification_probe: command = ['node', 'scripts/lab/outlook-notification-probe.cjs', '--seconds='+str(args.probe_seconds)]
     if args.approve:
         command.append({'plain':'--outlook-approve-self','html':'--outlook-approve-html-self','attachment':'--outlook-approve-attachment-self','cold-attachment':'--outlook-approve-cold-attachment-self','direct-attachment':'--outlook-approve-direct-attachment-self','forward-attachment':'--outlook-approve-forward-attachment-self','rich-attachment':'--outlook-approve-rich-attachment-self','large-retry-attachment':'--outlook-approve-large-retry-attachment-self'}[args.approve])
     if args.recover_html_queue: command.append('--outlook-recover-html-queue')

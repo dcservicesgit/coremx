@@ -6,7 +6,7 @@ On 15 November 2026 the user explicitly authorized the existing Windows VM on th
 
 The acceptance target is a fully working **classic Outlook desktop client**, including online and cached operation. Passing transport mail tests or a narrow workflow does not accept the whole client. The running Windows fixture is classic Outlook LTSC 2024; new Outlook is a separate client and has no acceptance evidence in this campaign.
 
-Current verified product stage: **86da120**, **339 passing tests**, **83 deployed modules**, strict HTTPS storage/submission readiness. This is a lab stage, not a production cutover approval. The authoritative issue list is [outlook-bugs.md](outlook-bugs.md).
+Current verified product stage: **cd871dc**, **341 passing CoreMX tests**, **83 deployed modules**, strict HTTPS storage/submission readiness. The shared gateway is Central **3db789d0**, with **123 passing Rust tests**; its source-recorded x86_64 musl artifact is deployed to this fixture. Native notification transport now completes a full five-minute idle cycle and rearms; display-cache gates remain open. This is a lab stage, not a production cutover approval. The authoritative issue list is [outlook-bugs.md](outlook-bugs.md).
 
 | Order | Gate | Demonstrated now | Still required before full acceptance |
 | --- | --- | --- | --- |
@@ -48,6 +48,8 @@ The `--outlook-device` flag on `browser-deployed.cjs --login --passkey` issues a
 The initial campaign credential was revoked after acceptance readback. For a later campaign, verify its `.revoked` marker, archive the old private credential/marker together and issue a fresh device password; update the synthetic Outlook account's remembered password. Retaining an old Windows credential does not keep a revoked device usable. Local RDP/X display processes were stopped at the end of the initial campaign and must be reopened for interactive tests.
 
 ## Protocol diagnostics and deployment
+
+`deploy-outlook-gateway.sh` deploys only the source-recorded CentralFW executable to this owned fixture, checks its ELF target/hash and every existing capability value, retains the original executable and requires strict readiness after restart. Shared gateway source changes belong in Central, as required by its `AGENTS.md`; do not maintain a separate CoreMX gateway fork. `audit-outlook-store.py --mapi-notification-probe` records only HTTPS chunk framing/timing, with a bounded 35- or 75-second observation. The probe intentionally ends at its observation limit; a premature truncated stream is retained as failure evidence. The native 300-second idle/rearm proof is separate.
 
 `install-outlook-diagnostics.sh` enables an owned nginx access log containing paths, method/status, MAPI request type/capability and user-agent metadata. Authentication headers, cookies and message bodies are excluded. The previous nginx site is retained under `/var/lib/coremx-lab-checkpoints/outlook-diagnostics-20261115`.
 
