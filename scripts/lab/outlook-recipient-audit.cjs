@@ -9,7 +9,7 @@ const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['quarantine-calendar-note', 'audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
+    assert.ok(['web-edit-calendar-location', 'quarantine-calendar-note', 'audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -27,6 +27,23 @@ module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(state.admin, true);
     const primary = state.ownedMailboxes.find(box => box.id === credential.mailbox);
     assert.equal(primary?.email, credential.email);
+    if(mode==='web-edit-calendar-location') {
+        const fixture=JSON.parse(await fs.readFile(path.join(root,'outlook-calendar-fixture-20261116.json'),'utf8'));
+        assert.equal(fixture.owner,'coremx-outlook-20261115');assert.equal(fixture.synthetic,true);
+        const audit=require('./outlook-calendar-audit.cjs'),before=await audit(root,credential,primary,mail);assert.equal(before.apiCount,1);
+        const item=before.items[0],expected=fixture.item;
+        for(const key of ['idSha256','mapiMessageIdSha256','uidSha256','subject','start','end','notesSha256','allDay','busy','reminder'])assert.equal(item[key],expected[key]);
+        assert.equal(item.location,'CoreMX Lab London');
+        const list=await mail(primary,'calendarList',{from:'2026-11-16T00:00:00Z',to:'2026-11-20T00:00:00Z'});assert.equal(list.items.length,1);
+        const entry=list.items[0];assert.equal(crypto.createHash('sha256').update(entry.id).digest('hex'),expected.idSha256);
+        const current=await mail(primary,'calendarGet',{id:entry.id});assert.equal(current.revision,item.revision);assert.deepEqual(current.calendar.attendees,[]);
+        assert.equal((await mail(primary,'outbox')).total,0);
+        await mail(primary,'calendarSave',{id:entry.id,revision:item.revision,location:'CoreMX Lab London / shared edit'});
+        const after=await audit(root,credential,primary,mail);assert.equal(after.apiCount,1);assert.equal(after.mapiCount,1);
+        for(const key of ['idSha256','mapiMessageIdSha256','uidSha256','subject','start','end','notesSha256','allDay','busy','reminder','htmlSha256'])assert.equal(after.items[0][key],item[key]);
+        assert.equal(after.items[0].location,'CoreMX Lab London / shared edit');assert.ok(after.items[0].revision>item.revision);
+        assert.equal((await mail(primary,'outbox')).total,0);return after;
+    }
     if(['audit-calendar','quarantine-calendar-note'].includes(mode))return require('./outlook-calendar-audit.cjs')(root,credential,primary,mail,mode);
     if(mode==='audit-contacts')return require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
     if(mode==='audit-contact-trash')return require('./outlook-contact-trash-audit.cjs')(root,credential,primary,mail);

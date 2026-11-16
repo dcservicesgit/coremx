@@ -110,8 +110,13 @@ try {
         if ($target.Count -ne 1) { throw "Expected one target control; found $($target.Count)" }
         if ($action.Type -eq 'read') {
             if ($target[0].Current.IsPassword) { throw 'Do not read password controls' }
-            $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-            $result.Value=$pattern.Current.Value
+            try {
+                $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                $result.Value=$pattern.Current.Value
+            } catch {
+                $pattern=$target[0].GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+                $result.Value=$pattern.DocumentRange.GetText(-1)
+            }
         } elseif ($action.Type -eq 'set') {
             try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
             catch { $pattern=$null }

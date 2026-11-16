@@ -46,13 +46,14 @@ module.exports=async(root,credential,primary,mail,mode)=>{
    const get=async tag=>{const r=await rop(7,3,new Writer().u16(65535).u16(1).u16(1).u32(tag));assert.equal(r.u8(),1);assert.equal(r.u8(),0);const result=require('../../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return result;};
    assert.equal(await get(0x001a001f),'IPM.Appointment');assert.equal(await get(0x0037001f),item.calendar.subject);assert.equal(await get(0x1000001f),item.calendar.body||'');
    const rtf=await get(0x10090102);assert.equal(require('../../server/coremx/mapi-rtf').toText(rtf),item.calendar.body||'');
+   const html=item.calendar.bodyHtml;if(html!==undefined)assert.equal((await get(0x10130102)).toString('utf8'),html);
    const named=require('../../server/coremx/mapi-names'),request=new Writer().u8(0).u16(2);
    for(const lid of [0x820d,0x820e])request.bytes(named.encode({nameKind:0,guid:require('../../server/coremx/mapi-calendar').APPOINTMENT,lid}));
    const lookup=await rop(0x56,0,request);assert.equal(lookup.u16(),2);const start=lookup.u16(),end=lookup.u16();lookup.end();assert.ok(start&&end);
    const date=ft=>new Date(Number(ft/10000n-11644473600000n)).toISOString();
    assert.equal(date(await get(start*65536+64)),item.calendar.start);assert.equal(date(await get(end*65536+64)),item.calendar.end);
    items.push({idSha256:hash(item.id),mapiMessageIdSha256:hash(fid(box,item.id)),revision:item.revision,uidSha256:hash(item.calendar.uid),subject:item.calendar.subject,
-    start:item.calendar.start,end:item.calendar.end,wallStart:item.wallStart,wallEnd:item.wallEnd,location:item.calendar.location,notes:item.calendar.body||'',notesSha256:hash(item.calendar.body||''),rtfSha256:crypto.createHash('sha256').update(rtf).digest('hex'),allDay:!!item.calendar.allDay,busy:item.calendar.busy,reminder:item.calendar.reminder});await rop(1,3);
+    start:item.calendar.start,end:item.calendar.end,wallStart:item.wallStart,wallEnd:item.wallEnd,location:item.calendar.location,notes:item.calendar.body||'',notesSha256:hash(item.calendar.body||''),htmlSha256:html===undefined?null:hash(html),rtfSha256:crypto.createHash('sha256').update(rtf).digest('hex'),allDay:!!item.calendar.allDay,busy:item.calendar.busy,reminder:item.calendar.reminder});await rop(1,3);
   }
   const report={at:new Date().toISOString(),synthetic:true,apiCount:shared.items.length,mapiCount:count,items},name='outlook-calendar-audit-'+Date.now()+'.json';
   await fs.writeFile(path.join(root,name),JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});console.log(JSON.stringify({calendarAudit:name,apiCount:shared.items.length,mapiCount:count}));return report;
