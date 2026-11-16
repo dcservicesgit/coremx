@@ -109,6 +109,9 @@ async function source(mail,auth,object,op,property) {
         }
         if(scope.get(kind,object.id)?.revision!==before?.revision)fail(0x80040109);
     }
+    return context(mail,auth,builder);
+}
+async function context(mail,auth,builder) {
     const result={type:'ftdownload',parts:builder.parts,part:0,offset:0,totalBytes:builder.size,sentBytes:0};
     if(builder.size>spool.THRESHOLD) {
         const bytes=Buffer.concat(builder.parts.map(part=>part.bytes));
@@ -140,4 +143,4 @@ function tags(scope,object) {
     return object.type==='attachment'?ATTACHMENT_TAGS:[...MESSAGE_TAGS,...(object.associated
         ?[...(object.propertyTypes||[])].map(([id,type])=>id*65536+type):messageProperties.tags(scope,object)),...(object.streamValues?.keys()||[])];
 }
-module.exports={source,read,tags,data};
+module.exports={source,read,tags,data,Builder,context};

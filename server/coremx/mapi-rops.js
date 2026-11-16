@@ -26,6 +26,7 @@ const propertyCopy=require('./mapi-copy-properties');
 const messageMoveCopy=require('./mapi-move-copy');
 const messageRecord=require('./mapi-message-record'),messageDelete=require('./mapi-delete-messages');
 const fastTransfer=require('./mapi-fast-transfer');
+const synchronization=require('./mapi-ics');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
 function restrictionShape(node) {
@@ -367,7 +368,7 @@ async function property(mail, box, object, tag, cache = {}) {
     if (clientValue !== undefined) return clientValue;
     const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
         : object.type === 'message' ? messageRecord.get(scope,object) : box;
-    if(id===0x3007&&['message','folder'].includes(object.type)) {
+    if((id===0x3007||id===0x3008&&identityItem?.virtual)&&['message','folder'].includes(object.type)) {
         // Virtual folders originate with the mailbox's immutable default
         // folders; mailbox.recordedAt changes whenever quota/usage changes.
         const origin=identityItem?.virtual?scope.list('folders',folder=>folder.type===2)[0]:identityItem;
@@ -815,10 +816,15 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                 const object = get(op);
                 switch (op.id) {
                     case 0x70:
+                        put(op,synchronization.configure(object,op));break;
                     case 0x75:
+                        synchronization.begin(object,op.stateProperty,op.stateSize);break;
                     case 0x76:
+                        synchronization.append(object,op.stateData);break;
                     case 0x77:
+                        synchronization.end(object);break;
                     case 0x82:
+                        put(op,await synchronization.getState(mail,auth,object));break;
                     case 0x7e:
                         // Decode known ICS requests to preserve Execute framing.
                         // Do not acknowledge synchronization until its complete
@@ -851,9 +857,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x69:
                         put(op,await fastTransfer.source(mail,auth,object,op,(target,tag,cache)=>property(mail,box,target,tag,cache)));break;
                     case 0x4e:
-                        body.bytes(await fastTransfer.read(object,op.bufferSize,available-15,mail,auth));break;
+                        body.bytes(object.type==='icsdownload'
+                            ?await synchronization.read(mail,auth,object,op.bufferSize,available-15,()=>folders(scope),(target,tag,cache)=>property(mail,box,target,tag,cache))
+                            :await fastTransfer.read(object,op.bufferSize,available-15,mail,auth));break;
                     case 0x86:
-                        if(!['ftdownload','ftupload'].includes(object.type))fail();
+                        if(!['ftdownload','ftupload','icsdownload'].includes(object.type))fail();
                         object.peerVersion=op.version;break;
                     case 0x53:
                         put(op,await transferUpload.configure(mail,auth,object,op,objects,handles[op.input]));break;

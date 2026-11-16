@@ -32,6 +32,10 @@ function namespace(box) {
     bytes[6]=(bytes[6]&15)|80;bytes[8]=(bytes[8]&63)|128;
     return bytes.toString('hex');
 }
+function virtualNamespace(box) {
+    const bytes=crypto.createHash('sha256').update('CoreMX virtual folder changes v1\0'+box.id+'\0'+(box.mapiGeneration||'1')).digest().subarray(0,16);
+    bytes[6]=(bytes[6]&15)|80;bytes[8]=(bytes[8]&63)|128;return bytes.toString('hex');
+}
 function counter(value) {
     if(!validCounter(value))return undefined;
     const bytes=Buffer.alloc(6);bytes.writeUIntBE(value,0,6);return bytes;
@@ -43,11 +47,14 @@ function property(box,item,tag) {
         if(type!==258||(id===0x65e1&&!parent))return undefined;
         return Buffer.concat([guid(box.id),ids.counter(box,id===0x65e0?item.id:parent)]);
     }
-    const bytes=counter(item.mapiChangeId);if(!bytes)return undefined;
-    if(id===0x67a4)return type===20?new Writer().u16(3).bytes(bytes).finish().readBigUInt64LE():undefined;
+    // The fixed synthetic hierarchy never enters the journal. Its immutable
+    // versions use a separate namespace, so journal counters cannot collide.
+    const virtual=item.virtual&&require('./mapi-identifiers').virtualFolders.has(item.id);
+    const bytes=counter(virtual?[...require('./mapi-identifiers').virtualFolders].indexOf(item.id)+1:item.mapiChangeId);if(!bytes)return undefined;
+    if(id===0x67a4)return !virtual&&type===20?new Writer().u16(3).bytes(bytes).finish().readBigUInt64LE():undefined;
     if(type!==258)return undefined;
     if(id===0x65e2||id===0x65e3) {
-        const xid=Buffer.concat([guid(namespace(box)),bytes]);
+        const xid=Buffer.concat([guid(virtual?virtualNamespace(box):namespace(box)),bytes]);
         return id===0x65e2?xid:Buffer.concat([Buffer.from([xid.length]),xid]);
     }
 }
@@ -63,4 +70,4 @@ async function ensure(scope,limit=500) {
     }
     return ![...KINDS].some(kind=>scope.list(kind,m=>!validCounter(m.mapiChangeId)).length);
 }
-module.exports={check,project,namespace,property,ensure,PROVIDER,createdAt};
+module.exports={check,project,namespace,virtualNamespace,property,ensure,PROVIDER,createdAt};

@@ -2732,13 +2732,13 @@ async function ftAll(c,handle=2,requested=32768) {
 function ftEvents(bytes) {
     // Independent consumer: DWORD binary/string/multivalue sizes, WORD bools,
     // uncounted named-property names and standalone 32-bit marker tags.
-    const r=new Reader(bytes),events=[],markers=new Set([0x40030003,0x40040003,0x40000003,0x400e0003]);
+    const r=new Reader(bytes),events=[],markers=new Set([0x40030003,0x40040003,0x40000003,0x400e0003,0x40120003,0x40130003,0x40140003,0x403a0003,0x403b0003]);
     const scalar=type=>{
         if(type===2)return r.u16();if(type===3)return r.u32();if(type===11)return !!r.u16();if([20,64].includes(type))return r.u64();if(type===72)return Buffer.from(r.take(16));
         if([30,31,251,258,0x84b0].includes(type)){const raw=Buffer.from(r.take(r.u32()));if([30,31,0x84b0].includes(type))return new Reader(raw).string(type!==30);return raw;}
         throw new Error('Unexpected transfer property type '+type.toString(16));
     };
-    while(r.offset<r.bytes.length){const tag=r.u32();if(markers.has(tag)){events.push({marker:tag});continue;}const type=tag&0xffff,id=tag>>>16;let name;if(id>=0x8000){const guid=r.take(16).toString('hex'),kind=r.u8();name={guid,kind,value:kind?r.string(true):r.u32()};}const value=type&0x1000?Array.from({length:r.u32()},()=>scalar(type&~0x1000)):scalar(type);events.push({tag,value,...name?{name}:{}});}r.end();return events;
+    while(r.offset<r.bytes.length){const tag=r.u32();if(markers.has(tag)){events.push({marker:tag});continue;}const type=tag&0xffff,id=tag>>>16;let name;if(id>=0x8000){const guid=r.take(16).toString('hex'),kind=r.u8();name={guid,kind,value:kind?r.string(true):r.u32()};}const value=tag===0x40170003?Buffer.from(r.take(r.u32())):type&0x1000?Array.from({length:r.u32()},()=>scalar(type&~0x1000)):scalar(type);events.push({tag,value,...name?{name}:{}});}r.end();return events;
 }
 
 test('Outlook FastTransfer CopyProperties matches independent protocol bytes, field widths and string representation flags',async t=>{
@@ -3802,6 +3802,88 @@ test('native daily and weekly calendar recurrences persist in the shared model, 
  await fresh.rop(11,1,new Writer().u16(1).u32(tags[3]));await fresh.rop(12,0,new Writer().u8(1).u8(2),0x80040102);
  await fresh.rop(10,1,setProperties([[tags[2],false]]));await fresh.save();item=c.f.scope.get('messages',item.id);assert.equal(item.calendar.rrule,undefined);assert.deepEqual(item.calendar.exceptions,[]);
  assert.equal(recurrence.encode(item.calendar),undefined);assert.equal(codec.toEas(item.calendar).some(n=>n.name==='Calendar:Recurrence'),false);assert.equal(c.f.scope.list('outbox').length,0);
+});
+
+function icsFields(flags=0x101,extra=1,tags=[]) {
+ const fields=new Writer().u8(2).u8(2).u8(1).u16(flags).u16(0).u32(extra).u16(tags.length);for(const tag of tags)fields.u32(tag);return fields;
+}
+async function icsUpload(c,tag,bytes) {
+ await c.rop(0x75,2,new Writer().u32(tag).u32(bytes.length));
+ for(let i=0;i<bytes.length;i+=13){const part=bytes.subarray(i,i+13);await c.rop(0x76,2,new Writer().u32(part.length).bytes(part));}
+ await c.rop(0x77,2);
+}
+async function icsStart(c,state,flags=0x101,extra=1,tags=[]) {
+ await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));await c.rop(0x70,1,icsFields(flags,extra,tags));
+ if(state)for(const tag of [0x40170003,0x67960102])await icsUpload(c,tag,state.get(tag));
+}
+async function icsState(c) {
+ await c.rop(0x82,2,new Writer().u8(5));const result=ftEvents(await ftAll(c,5));await c.rop(1,5);
+ assert.deepEqual(result.filter(e=>e.marker).map(e=>e.marker),[0x403a0003,0x403b0003]);
+ return new Map(result.filter(e=>e.tag).map(e=>[e.tag,e.value]));
+}
+const icsChanges=events=>{
+ const rows=[];let current;
+ for(const event of events){if(event.marker){current=event.marker===0x40120003?new Map():null;if(current)rows.push(current);}else if(current)current.set(event.tag,event.value);}
+ return rows;
+};
+test('ICS hierarchy download exports real parent-ordered folders and advances state only after the full transfer',async t=>{
+ const c=await mailboxSession(t),idset=require('../server/coremx/mapi-idset');
+ await c.rop(2,0,new Writer().u8(6).u64(fid(c.f.box,'mapi_ipm')).u8(0));await c.rop(0x1c,6,createFolderFields('ICS parent café',1,7));await c.rop(0x1c,7,createFolderFields('ICS child Zoë',1,8));
+ const parent=c.f.scope.list('folders',f=>f.name==='ICS parent café')[0],child=c.f.scope.list('folders',f=>f.name==='ICS child Zoë')[0],sequence=c.f.store.sequence;
+ await icsStart(c);await c.rop(0x86,2,new Writer().u16(16).u16(0).u16(0));
+ const initial=await icsState(c);assert.equal(initial.get(0x40170003).length,0);assert.equal(initial.get(0x67960102).length,0);
+ const first=ftChunk((await c.rop(0x4e,2,new Writer().u16(64))).r);assert.equal(first.status,1);assert.deepEqual(await icsState(c),initial);
+ const events=ftEvents(Buffer.concat([first.bytes,await ftAll(c,2,64)])),rows=icsChanges(events),final=await icsState(c);
+ assert.equal(rows.length,c.f.scope.list('folders').length+8);assert.equal(events.at(-1).marker,0x40140003);
+ const byId=new Map(rows.map((row,i)=>[row.get(0x67480014),i]));assert.ok(byId.get(fid(c.f.box,parent.id))<byId.get(fid(c.f.box,child.id)));
+ for(const row of rows) {
+  for(const tag of [0x65e00102,0x65e10102,0x65e20102,0x65e30102,0x30080040,0x3001001f])assert.ok(row.has(tag),tag.toString(16));
+  assert.equal(row.get(0x65e00102).length,22);assert.deepEqual(row.get(0x65e30102),Buffer.concat([Buffer.from([22]),row.get(0x65e20102)]));
+  if(row.get(0x67490014)===fid(c.f.box,'mapi_root'))assert.equal(row.get(0x65e10102).length,0);
+  else assert.ok(byId.get(row.get(0x67490014))<byId.get(row.get(0x67480014)));
+ }
+ const given=idset.decode(final.get(0x40170003));assert.equal(given[0].ranges.length,rows.length);
+ assert.deepEqual(new Map(events.filter(e=>[0x40170003,0x67960102].includes(e.tag)).map(e=>[e.tag,e.value])),final);
+ const virtualKey=await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'folder',id:'mapi_ipm'},0x65e20102);assert.deepEqual(rows[byId.get(fid(c.f.box,'mapi_ipm'))].get(0x65e20102),virtualKey);
+ assert.equal(c.f.store.sequence,sequence);await c.f.store.checkpoint();await c.f.restart();const next=await mailboxSession(t,c.f);await icsStart(next,final);
+ assert.equal(icsChanges(ftEvents(await ftAll(next,2))).length,0);assert.deepEqual(await icsState(next),final);
+});
+test('ICS hierarchy deltas retain exact IDs, include changed parents before new children and represent deletions without enumerating counters',async t=>{
+ const c=await mailboxSession(t),idset=require('../server/coremx/mapi-idset'),identifiers=require('../server/coremx/mapi-identifiers');
+ await c.rop(2,0,new Writer().u8(6).u64(fid(c.f.box,'mapi_ipm')).u8(0));await c.rop(0x1c,6,createFolderFields('ICS retained parent',1,7));await c.rop(0x1c,7,createFolderFields('ICS removed child',1,8));
+ const parent=c.f.scope.list('folders',f=>f.name==='ICS retained parent')[0],child=c.f.scope.list('folders',f=>f.name==='ICS removed child')[0];
+ await icsStart(c);await ftAll(c,2);const original=await icsState(c);
+ await c.f.scope.transaction('independent-hierarchy-edit',current=>[
+  {collection:'folders',id:parent.id,value:{...current.get('folders',parent.id),name:'ICS changed café'}},
+  {collection:'folders',id:child.id,value:null},
+  {collection:'folders',id:'ics-new-child',value:{parent:parent.id,name:'ICS new Zoë',type:12}}
+ ]);
+ await icsStart(c,original);const events=ftEvents(await ftAll(c,2,64)),rows=icsChanges(events),state=await icsState(c);
+ assert.deepEqual(rows.map(row=>row.get(0x3001001f)),['ICS changed café','ICS new Zoë']);assert.equal(rows[0].get(0x67480014),fid(c.f.box,parent.id));
+ assert.deepEqual(idset.decode(events.find(e=>e.tag===0x67e50102).value,'replid'),[{replica:1,ranges:[[identifiers.counter(c.f.box,child.id).readUIntBE(0,6),identifiers.counter(c.f.box,child.id).readUIntBE(0,6)]]}]);
+ await icsStart(c,state);assert.equal(icsChanges(ftEvents(await ftAll(c,2))).length,0);
+ await icsStart(c,original,0x103,0,[0x3001001f,0x3613001f]);const noDelete=ftEvents(await ftAll(c,2));assert.equal(noDelete.some(e=>e.tag===0x67e50102),false);assert.ok(icsChanges(noDelete).every(row=>row.has(0x3001001f)&&!row.has(0x3613001f)&&!row.has(0x67480014)));
+ const retained=idset.decode((await icsState(c)).get(0x40170003)),key=identifiers.counter(c.f.box,child.id).readUIntBE(0,6);
+ assert.ok(idset.has(retained,require('../server/coremx/mapi-binary').guid(c.f.box.id).toString('hex'),key));
+});
+test('ICS incomplete and invalid state uploads preserve the previous state and unsupported scope cannot acknowledge a download',async t=>{
+ const c=await mailboxSession(t),idset=require('../server/coremx/mapi-idset');await icsStart(c);await ftAll(c,2);const state=await icsState(c);await icsStart(c,state);const before=await icsState(c),sequence=c.f.store.sequence;
+ await c.rop(0x75,2,new Writer().u32(0x40170003).u32(17));await c.rop(0x76,2,new Writer().u32(1).u8(0));
+ await c.rop(0x77,2,new Writer(),0x80070057);await c.rop(0x4e,2,new Writer().u16(100),0x80040109);await c.rop(0x82,2,new Writer().u8(5),0x80040109);
+ await c.rop(0x76,2,new Writer().u32(18).bytes(Buffer.alloc(18)),0x80070057);
+ await c.rop(0x76,2,new Writer().u32(16).bytes(Buffer.alloc(16)));await c.rop(0x77,2);assert.equal((await icsState(c)).get(0x40170003).length,0);
+ await icsStart(c,before);await c.rop(0x75,2,new Writer().u32(0x40170102).u32(17));await c.rop(0x76,2,new Writer().u32(17).bytes(Buffer.alloc(17,0xff)));await c.rop(0x77,2,new Writer(),0x4b6);
+ await icsStart(c,before);assert.deepEqual(await icsState(c),before);
+ await c.rop(0x75,2,new Writer().u32(0x67da0102).u32(0),0x80070057);await c.rop(0x75,2,new Writer().u32(0x40170003).u32(idset.MAX_BYTES+1),0x8007000e);
+ const foreign=idset.encode([{replica:'00112233445566778899aabbccddeeff',ranges:[[0,idset.MAX_COUNTER]]}]);await icsUpload(c,0x40170003,foreign);await c.rop(0x4e,2,new Writer().u16(32768),0x80040102);assert.deepEqual((await icsState(c)).get(0x40170003),foreign);
+ assert.equal(c.f.store.sequence,sequence);
+});
+test('ICS snapshot state cannot suppress a folder edit committed during an interrupted download',async t=>{
+ const c=await mailboxSession(t);await icsStart(c);const first=ftChunk((await c.rop(0x4e,2,new Writer().u16(64))).r);assert.equal(first.status,1);
+ const folder=c.f.scope.list('folders',f=>f.type===2)[0];await c.f.scope.transaction('edit-during-ics',current=>[{collection:'folders',id:folder.id,value:{...current.get('folders',folder.id),name:'Changed while downloading café'}}]);
+ const old=ftEvents(Buffer.concat([first.bytes,await ftAll(c,2)]));assert.equal(icsChanges(old).some(row=>row.get(0x3001001f)==='Changed while downloading café'),false);
+ const state=await icsState(c);await icsStart(c,state);const next=icsChanges(ftEvents(await ftAll(c,2)));assert.deepEqual(next.map(row=>row.get(0x3001001f)),['Changed while downloading café']);
+ await c.rop(0x75,2,new Writer().u32(0x40170003).u32(0),0x80040109);
 });
 
 test('unsupported cached synchronization requests return individual ROP errors without aborting ordinary requests or acknowledging state',async t=>{
