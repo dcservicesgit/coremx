@@ -1382,7 +1382,7 @@ test('Outlook NSPI QueryRows consumes negative movement when returning rows and 
     const request=stat=>{const w=new Writer().u32(2).u8(255);for(const n of stat)w.u32(n>>>0);return w.u32(0).u32(20).u8(255).u32(1).u32(0x39fe001f).u32(0).finish();};
     const stat=[0,0,2,-4,4,4,1252,2057,1033],first=seekResponse((await c.call('QueryRows',request(stat),{target:'/mapi/nspi/'})).body);assert.equal(first.error,0);assert.equal(first.rows.length,4);assert.equal(first.stat[2],2);assert.equal(first.stat[3],0);assert.equal(first.stat[4],4);assert.equal(first.stat[5],4);
     const next=seekResponse((await c.call('QueryRows',request(first.stat),{target:'/mapi/nspi/'})).body);assert.equal(next.error,0);assert.deepEqual(next.rows,[]);assert.equal(next.stat[3],0);assert.equal(next.stat[2],2);
-    const overshoot=seekResponse((await c.call('QueryRows',request([0,0,2,-28,4,4,1252,2057,1033]),{target:'/mapi/nspi/'})).body);assert.equal(overshoot.rows.length,4);assert.equal(overshoot.stat[3]|0,-24);assert.equal(overshoot.stat[4],0);assert.equal(overshoot.stat[5],4);
+    const overshoot=seekResponse((await c.call('QueryRows',request([0,0,2,-28,4,4,1252,2057,1033]),{target:'/mapi/nspi/'})).body);assert.equal(overshoot.rows.length,4);assert.equal(overshoot.stat[3],0);assert.equal(overshoot.stat[4],4);assert.equal(overshoot.stat[5],4);
 });
 function updateStatRequest(stat,delta=true) {
     const w=new Writer().u32(12345).u8(stat?255:0);if(stat)for(const n of stat)w.u32(n>>>0);return w.u8(delta?255:0).u32(0).finish();
@@ -1394,7 +1394,7 @@ test('Outlook NSPI UpdateStat positions sorted visible GAL entries, clamps signe
     const c=await client(t),a=await c.f.mail.createMailbox({email:'aaron@example.test',owner:'aaron'}),z=await c.f.mail.createMailbox({email:'zoe@example.test',owner:'zoe'}),hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});
     await c.f.store.transaction('hide-update-stat',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,hiddenFromAddressBook:true}}]);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
     const mid=require('../server/coremx/mapi-directory').mid,stat=[0,0,0,1,999,999,1252,2057,1033],wire=updateStatRequest(stat),response=await c.call('UpdateStat',wire,{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');
-    const result=updateStatResponse(response.body);assert.equal(result.error,0);assert.deepEqual(result.stat,[0,0,mid(c.f.box),1,1,3,1252,2057,1033]);assert.equal(result.delta,1);
+    const result=updateStatResponse(response.body);assert.equal(result.error,0);assert.deepEqual(result.stat,[0,0,mid(c.f.box),0,1,3,1252,2057,1033]);assert.equal(result.delta,1);
     const replay=await c.handler({...response.request,body:Readable.from([wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),response.raw);
     const end=updateStatResponse((await c.call('UpdateStat',updateStatRequest([0,0,mid(z),99,2,3,1252,1033,1033]),{target:'/mapi/nspi/'})).body);assert.equal(end.stat[2],2);assert.equal(end.stat[4],3);assert.equal(end.delta,1);
     const back=updateStatResponse((await c.call('UpdateStat',updateStatRequest([0,0,2,-2,3,3,1252,1033,1033]),{target:'/mapi/nspi/'})).body);assert.equal(back.stat[2],mid(c.f.box));assert.equal(back.delta,-2);
@@ -2444,6 +2444,24 @@ test('Outlook NoType recipient rows accept ASCII SMTP and EX labels while other 
     }
     const bad=new Writer().u16(0x8208).string('FAX').string('not-an-email',true).u16(0).u8(0).finish(),input=new Reader(new Writer().u16(1).u32(0).u8(1).u16(bad.length).bytes(bad).finish());
     assert.throws(()=>require('../server/coremx/mapi-compose').recipients(input,[]),error=>error.mapiRecipientPhase==='address-kind');
+});
+test('Outlook unspecified property reads include actual types, stable binary values and correctly typed missing errors',async t=>{
+    const c=await mailboxSession(t);await c.draft();
+    await c.rop(0x0a,1,setProperties([[0x0037001f,'Typed subject café'],[0x7002101f,['café','Zoë']]]));await c.save();
+    const typed=await c.rop(7,1,new Writer().u16(32768).u16(1).u16(1).u32(0x300b0102));assert.equal(typed.r.u8(),1);assert.equal(typed.r.u8(),0);const searchKey=Buffer.from(typed.r.take(typed.r.u16()));typed.r.end();
+    const tags=[0x300b0000,0x00370000,0x0e070000,0x0e1b0000,0x70010000,0x300b0000],fields=new Writer().u16(32768).u16(1).u16(tags.length);for(const tag of tags)fields.u32(tag);
+    const result=await c.rop(7,1,fields),r=result.r;assert.equal(r.u8(),1);
+    const binary=()=>{assert.equal(r.u16(),258);assert.equal(r.u8(),0);return Buffer.from(r.take(r.u16()));};
+    assert.deepEqual(binary(),searchKey);assert.equal(r.u16(),31);assert.equal(r.u8(),0);assert.equal(r.string(true),'Typed subject café');assert.equal(r.u16(),3);assert.equal(r.u8(),0);assert.equal(r.u32()&8,8);assert.equal(r.u16(),11);assert.equal(r.u8(),0);assert.equal(r.u8(),0);
+    assert.equal(r.u16(),10);assert.equal(r.u8(),10);assert.equal(r.u32(),0x8004010f);assert.deepEqual(binary(),searchKey);r.end();
+    const ansi=(await c.rop(7,1,new Writer().u16(32768).u16(0).u16(1).u32(0x70020000))).r;assert.equal(ansi.u8(),1);assert.equal(ansi.u16(),0x101e);assert.equal(ansi.u8(),0);assert.equal(ansi.u32(),2);assert.equal(ansi.string(),'café');assert.equal(ansi.string(),'Zoë');ansi.end();
+    const wrong=(await c.rop(7,1,new Writer().u16(32768).u16(1).u16(1).u32(0x70020003))).r;assert.equal(wrong.u8(),1);assert.equal(wrong.u8(),10);assert.equal(wrong.u32(),0x8004010f);wrong.end();
+});
+test('Outlook unspecified values honor ANSI preference and encode typed stream fallback without rereading MIME per property',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Typed café',new Date(),'Long retained text '.repeat(100));await c.rop(3,0,openMessageFields(c,message,1));
+    const parse=c.f.mail.parse.bind(c.f.mail);let reads=0;c.f.mail.parse=async bytes=>{reads++;return parse(bytes);};
+    const fields=new Writer().u16(32).u16(0).u16(4).u32(0x00370000).u32(0x10000000).u32(0x30080000).u32(0x00370000),result=await c.rop(7,1,fields),r=result.r;
+    assert.equal(r.u8(),1);assert.equal(r.u16(),30);assert.equal(r.u8(),0);assert.equal(r.string(),'Typed café');assert.equal(r.u16(),10);assert.equal(r.u8(),10);assert.equal(r.u32(),0x8007000e);assert.equal(r.u16(),64);assert.equal(r.u8(),0);assert.ok(r.u64()>0n);assert.equal(r.u16(),30);assert.equal(r.u8(),0);assert.equal(r.string(),'Typed café');r.end();assert.equal(reads,1);
 });
 test('Outlook GAL recipients accept the X500 prefix indicator outside bulk transfers and retain the full visible DN',async t=>{
     const c=await mailboxSession(t);await c.draft();

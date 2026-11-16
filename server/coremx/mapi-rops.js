@@ -491,36 +491,44 @@ function encodeValue(tag, value) {
             return null;
     }
 }
-async function row(mail, box, object, columns, limit = 32768,cache = {},diagnostic) {
+async function row(mail, box, object, columns, limit = 32768,cache = {},diagnostic,unicode=true) {
     const values = [],
         properties = new Map();
     let used = 1;
     for (const tag of columns) {
-        if (!properties.has(tag)) properties.set(tag, await property(mail, box, object, tag, cache));
-        const value = properties.get(tag);
+        const unspecified=(tag&0xffff)===0;
+        if (!properties.has(tag)) {
+            let actual=tag,value;
+            if(unspecified) {
+                const strings=unicode?[31,30]:[30,31],multipleStrings=unicode?[0x101f,0x101e]:[0x101e,0x101f],types=[...strings,258,3,11,20,64,72,2,...multipleStrings,0x1003,0x1002,0x1014,0x1040,0x1048,0x1102,251];
+                for(const type of types){const candidate=((tag&0xffff0000)|type)>>>0;value=await property(mail,box,object,candidate,cache);if(value!==undefined){actual=candidate;break;}}
+            } else value=await property(mail,box,object,tag,cache);
+            properties.set(tag,{actual,value});
+        }
+        const {actual,value}=properties.get(tag),prefix=unspecified?2:0;
         const size = Buffer.isBuffer(value)
             ? value.length + 2
             : typeof value === 'string'
-              ? (value.length + 1) * ((tag & 0xffff) === 31 ? 2 : 1)
+              ? (value.length + 1) * ((actual & 0xffff) === 31 ? 2 : 1)
               : 16;
         const candidate =
             value === undefined || size > (limit || 32768) || used + size > 48000
                 ? null
-                : encodeValue(tag, value);
-        const encoded=candidate && candidate.length <= (limit || 32768) && used+candidate.length+1<=48000 ? candidate : null;
-        used += encoded ? encoded.length + 1 : 5;
+                : encodeValue(actual, value);
+        const encoded=candidate && candidate.length <= (limit || 32768) && used+candidate.length+prefix+1<=48000 ? candidate : null;
+        used += prefix+(encoded ? encoded.length + 1 : 5);
         values.push(
             encoded && encoded.length <= (limit || 32768)
-                ? new Writer().u8(0).bytes(encoded).finish()
+                ? (unspecified?new Writer().u16(actual&0xffff):new Writer()).u8(0).bytes(encoded).finish()
                 : new Writer()
-                      .u8(10)
+                      .bytes(unspecified?new Writer().u16(10).finish():Buffer.alloc(0)).u8(10)
                       .u32(value === undefined ? NOT_FOUND : 0x8007000e)
                       .finish()
         );
     }
     if(diagnostic && object.type==='attachment')diagnostic('attachment-row-properties',{
         attachmentNumber:object.number,columnCount:columns.length,
-        missingTags:columns.filter(tag=>properties.get(tag)===undefined).map(tag=>tag.toString(16))
+        missingTags:columns.filter(tag=>properties.get(tag).value===undefined).map(tag=>tag.toString(16))
     });
     return new Writer().u8(1).bytes(Buffer.concat(values)).finish();
 }
@@ -1047,7 +1055,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if(!folders(scope).some(f=>f.id===object.id))fail(NOT_FOUND);
                         put(op,{type:'table',rules:true,folder:object.id,position:0,columns:[]});break;
                     case 0x07:
-                        body.bytes(await row(mail, box, object, op.tags, op.limit,readCache(object)));
+                        body.bytes(await row(mail, box, object, op.tags, op.limit,readCache(object),undefined,!!op.unicode));
                         break;
                     case 0x12:
                         if (object.type !== 'table' || op.flags & ~1) fail();

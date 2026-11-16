@@ -495,6 +495,7 @@ class Mapi {
         const stat=state(r),requested=!!r.u8();auxiliary(r);
         const position=require('./mapi-directory-position'),items=position.ordered(await this.mail.search.directory());
         const located=position.locate(stat,items,true),result=located.code?stat:position.at(stat,items,located.position);
+        if(!located.code)result[3]=0; // Movement has been consumed; do not apply it on the next call.
         const w=new Writer().u32(0).u32(located.code).u8(255);for(const value of result)w.u32(value);
         w.u8(!located.code&&requested?255:0);if(!located.code&&requested)w.u32(located.moved>>>0);
         this.diagnostic('directory-update-stat',{code:located.code,sort:stat[0],codepage:stat[6],container:stat[1],requestedDelta:requested,rowCount:items.length,position:located.position??null,moved:located.moved??null});
@@ -528,10 +529,8 @@ class Mapi {
         const selected = items.slice(start, start + Math.min(requested, 100));
         let result=stat;
         if(!ids.length) {
-            const movement=[...stat],delta=(stat[3]|0)+selected.length;
-            if(delta>0x7fffffff){const w=new Writer().u32(0).u32(0x80070057).u8(255);for(const n of stat)w.u32(n);return w.u8(0).u32(0).finish();}
-            movement[3]=delta>>>0;
-            result=position.at(movement,items,position.locate(movement,items).position);
+            result=position.at(stat,items,start+selected.length);
+            result[3]=0;
         }
         this.diagnostic('directory-rows',{flags,explicit:!!ids.length,requested,rowCount:selected.length,inputDelta:stat[3]|0,inputPosition:stat[4],inputTotal:stat[5],resultDelta:result[3]|0,position:result[4],total:result[5]});
         const w = new Writer().u32(0).u32(0).u8(255);

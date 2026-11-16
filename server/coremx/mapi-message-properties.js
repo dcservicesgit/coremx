@@ -24,7 +24,7 @@ function read(scope,object,tag) {
     if(MAPPED.has(id)||PROTECTED.has(id))return undefined;
     const stored=object.propertyTypes?.has(id)?{type:object.propertyTypes.get(id),value:object.values.get(id)}:require('./mapi-message-record').get(scope,object)?.mapiProperties?.[id];
     if(!stored)return undefined;
-    if(stored.type!==type&&!((stored.type&0x1000)===(type&0x1000)&&[30,31].includes(type&~0x1000)&&[30,31].includes(stored.type&~0x1000)))return undefined;
+    if(stored.type!==type&&!((stored.type&0x1000)===(type&0x1000)&&[30,31].includes(type&~0x1000)&&[30,31].includes(stored.type&~0x1000)))return ABSENT;
     return object.propertyTypes?.has(id)?stored.value:codec.decode(stored);
 }
 function searchKey(scope,object) {
