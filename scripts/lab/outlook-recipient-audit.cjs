@@ -140,6 +140,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
                 mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),
                 fromMatches: headerMatches(parsed.from, [definition.sender]),
                 toMatches: headerMatches(parsed.to, definition.to), ccMatches: headerMatches(parsed.cc, definition.cc),
+                ...(['name-resolution','directory-recipient'].includes(definition.key)?{toAddressCount:addresses(parsed.to).length,toOwnedRoles:fixture.boxes.filter(candidate=>addresses(parsed.to).includes(candidate.email)).map(candidate=>candidate.role)}:{}),
                 bccMatches: sent ? headerMatches(parsed.bcc, definition.bcc) : !parsed.headers.has('bcc'),
                 attachmentCountMatches: attachments.length === definition.attachments,
                 ...(definition.key === 'reply-all' ? { threadingMatches: !!sourceMessageId && parsed.inReplyTo === sourceMessageId &&

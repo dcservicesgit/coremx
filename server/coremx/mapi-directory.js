@@ -25,7 +25,7 @@ function property(entry, tag, context = {}) {
         return null;
     }
     const strings = {
-        0x3001: entry.name, 0x39ff: entry.name, 0x3002: 'EX', 0x3003: dn(entry), 0x39fe: entry.email,
+        0x3001: entry.name, 0x39ff: entry.name, 0x3a20: entry.name, 0x3002: 'EX', 0x3003: dn(entry), 0x39fe: entry.email,
         0x3a00: entry.email.split('@')[0], 0x3a06: entry.firstName || '',
         0x3a11: entry.lastName || '', 0x3a16: entry.company || '', 0x3a08: entry.phone || ''
     };
@@ -33,7 +33,8 @@ function property(entry, tag, context = {}) {
         if (![0, 30, 31].includes(requested)) return null;
         return { type: requested || 31, value: strings[id] };
     }
-    const numbers = { 0x3000: mid(entry), 0x0ffe: 6, 0x3900: 0, 0x3905: 0, 0x3f08: 0, 0xfffd: 0 };
+    if(id===0x3a40&&[0,11].includes(requested))return {type:11,value:false}; // MIME, without TNEF/RTF/OLE capability.
+    const numbers = { 0x3000: mid(entry), 0x0ffe: 6, 0x3900: 0, 0x3905: 0, 0x3f08: 0, 0xfffd: 0, 0x3a71: 0 };
     if (Object.hasOwn(numbers, id)) return [0, 3].includes(requested) ? { type: 3, value: numbers[id] } : null;
     if (id === 0x800f && [0, 0x101e, 0x101f].includes(requested))
         return { type: requested || 0x101f, value: ['SMTP:' + entry.email] };
