@@ -7,10 +7,16 @@ const ids=require('../../server/coremx/mapi-idset');
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 function events(bytes) {
  const r=new Reader(bytes),result=[],markers=new Set([0x40120003,0x40130003,0x403a0003,0x403b0003,0x40140003]);
+ const scalar=type=>{
+  if([251,258].includes(type))return Buffer.from(r.take(r.u32()));
+  if([30,31,0x84b0].includes(type))return new Reader(r.take(r.u32())).string(type!==30);
+  if(type===3)return r.u32();if(type===2)return r.u16();if(type===11)return !!r.u16();if([20,64].includes(type))return r.u64();
+  if(type===5)return r.f64();if(type===72)return Buffer.from(r.take(16));throw new Error('Unexpected hierarchy transfer type');
+ };
  while(r.offset<r.bytes.length) {
   const tag=r.u32(),type=tag&0xffff;if(markers.has(tag)){result.push({marker:tag});continue;}
-  let value;if(tag===0x40170003||type===258)value=Buffer.from(r.take(r.u32()));
-  else if(type===31)value=new Reader(r.take(r.u32())).string(true);else if(type===3)value=r.u32();else if(type===11)value=!!r.u16();else if([20,64].includes(type))value=r.u64();else throw new Error('Unexpected hierarchy transfer type');
+  if(tag>>>16>=0x8000){r.take(16);const kind=r.u8();assert.ok([0,1].includes(kind));if(kind)r.string(true);else r.u32();}
+  const value=tag===0x40170003?Buffer.from(r.take(r.u32())):type&0x1000?Array.from({length:r.u32()},()=>scalar(type&~0x1000)):scalar(type);
   result.push({tag,value});
  }
  r.end();return result;

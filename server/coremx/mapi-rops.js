@@ -60,7 +60,7 @@ function folders(scope) {
     return [
         ...virtual,
         ...scope.list('folders').map((f) => ({ ...f, parent: f.parent === '0' ? 'mapi_ipm' : f.parent }))
-    ];
+    ].map(folder=>require('./mapi-change-tracking').folder(scope,folder));
 }
 function lookup(items, box, id) {
     const matches = items.filter((item) => fid(box, item.id) === id);
@@ -372,7 +372,7 @@ async function property(mail, box, object, tag, cache = {}) {
         // Virtual folders originate with the mailbox's immutable default
         // folders; mailbox.recordedAt changes whenever quota/usage changes.
         const origin=identityItem?.virtual?scope.list('folders',folder=>folder.type===2)[0]:identityItem;
-        const at=require('./mapi-change-tracking').createdAt(origin)||object.createdAt;
+        const at=id===0x3008&&identityItem?.mapiModifiedAt?identityItem.mapiModifiedAt:require('./mapi-change-tracking').createdAt(origin)||object.createdAt;
         return (tag&0xffff)===64&&at?(BigInt(Date.parse(at))+11644473600000n)*10000n:undefined;
     }
     if(id===0x3008&&object.type==='message'&&!identityItem&&object.createdAt)

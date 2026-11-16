@@ -3866,6 +3866,25 @@ test('ICS hierarchy deltas retain exact IDs, include changed parents before new 
  const retained=idset.decode((await icsState(c)).get(0x40170003)),key=identifiers.counter(c.f.box,child.id).readUIntBE(0,6);
  assert.ok(idset.has(retained,require('../server/coremx/mapi-binary').guid(c.f.box.id).toString('hex'),key));
 });
+test('ICS hierarchy includes default calendar references and replicates real and virtual folder metadata with coherent change keys',async t=>{
+ const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0],calendar=c.f.scope.list('folders',f=>f.type===8)[0],identifier=require('../server/coremx/mapi-identifiers');
+ await icsStart(c);const initial=icsChanges(ftEvents(await ftAll(c,2))),row=initial.find(row=>row.get(0x67480014)===fid(c.f.box,inbox.id));
+ assert.deepEqual(row.get(0x36d00102),identifier.folderEntryId(c.f.box,calendar.id));const state=await icsState(c);
+ await c.rop(2,0,new Writer().u8(6).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(10,6,setProperties([[0x7c040102,Buffer.from('Inbox metadata café')]]));
+ await c.rop(2,0,new Writer().u8(7).u64(fid(c.f.box,'mapi_common')).u8(0));await c.rop(10,7,setProperties([[0x7c040102,Buffer.from('Virtual metadata Zoë')]]));
+ await icsStart(c,state);const delta=icsChanges(ftEvents(await ftAll(c,2)));assert.equal(delta.length,2);
+ for(const [id,expected]of [[inbox.id,'Inbox metadata café'],['mapi_common','Virtual metadata Zoë']]) {
+  const row=delta.find(row=>row.get(0x67480014)===fid(c.f.box,id));assert.deepEqual(row.get(0x7c040102),Buffer.from(expected));
+  const key=await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'folder',id},0x65e20102);assert.deepEqual(row.get(0x65e20102),key);
+ }
+ const retained=await icsState(c);await c.f.store.checkpoint();await c.f.restart();const next=await mailboxSession(t,c.f);await icsStart(next,retained);assert.equal(icsChanges(ftEvents(await ftAll(next,2))).length,0);
+});
+test('ICS no-replicate folder metadata removal keeps the visible synchronization version until a replicated edit',async t=>{
+ const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];await c.rop(2,0,new Writer().u8(6).u64(fid(c.f.box,inbox.id)).u8(0));await c.rop(10,6,setProperties([[0x7c040102,Buffer.from('Replicated')]]));
+ await icsStart(c);await ftAll(c,2);const state=await icsState(c),tracking=require('../server/coremx/mapi-rops'),key=await tracking.property(c.f.mail,c.f.box,{type:'folder',id:inbox.id},0x65e20102);
+ await c.rop(0x7a,6,new Writer().u16(1).u32(0x7c040102));await icsStart(c,state);assert.equal(icsChanges(ftEvents(await ftAll(c,2))).length,0);assert.deepEqual(await tracking.property(c.f.mail,c.f.box,{type:'folder',id:inbox.id},0x65e20102),key);
+ await c.rop(10,6,setProperties([[0x7c040102,Buffer.from('Replicated next')]]));await icsStart(c,state);const rows=icsChanges(ftEvents(await ftAll(c,2)));assert.equal(rows.length,1);assert.deepEqual(rows[0].get(0x7c040102),Buffer.from('Replicated next'));assert.notDeepEqual(rows[0].get(0x65e20102),key);
+});
 test('ICS incomplete and invalid state uploads preserve the previous state and unsupported scope cannot acknowledge a download',async t=>{
  const c=await mailboxSession(t),idset=require('../server/coremx/mapi-idset');await icsStart(c);await ftAll(c,2);const state=await icsState(c);await icsStart(c,state);const before=await icsState(c),sequence=c.f.store.sequence;
  await c.rop(0x75,2,new Writer().u32(0x40170003).u32(17));await c.rop(0x76,2,new Writer().u32(1).u8(0));

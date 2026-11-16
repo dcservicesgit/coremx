@@ -85,7 +85,7 @@ async function prepare(mail,auth,context,allFolders,property) {
         const folder=items[i],source=sources[i],target={type:'folder',id:folder.id};
         const change=tracking.property(box,{...folder,kind:'folders'},0x65e20102);if(!change)fail(0x80040109);
         if(ids.has(context.state.given,replica,source.readUIntBE(16,6))&&ids.has(context.state.seen,change.subarray(0,16).toString('hex'),change.readUIntBE(16,6)))continue;
-        const modified=folder.virtual?tracking.createdAt(scope.list('folders',f=>f.type===2)[0]):folder.mapiModifiedAt||folder.recordedAt;
+        const modified=folder.mapiModifiedAt||(folder.virtual?tracking.createdAt(scope.list('folders',f=>f.type===2)[0]):folder.recordedAt);
         if(!Number.isFinite(Date.parse(modified)))fail(0x8004011b);
         builder.marker(0x40120003);
         builder.property(0x65e10102,folder.parent===context.folder?Buffer.alloc(0):Buffer.concat([guid(box.id),identifiers.counter(box,folder.parent)]));
@@ -93,7 +93,12 @@ async function prepare(mail,auth,context,allFolders,property) {
         builder.property(0x65e30102,Buffer.concat([Buffer.from([22]),change]));builder.property(0x3001001f,folder.name);
         if(context.options.extra&1)builder.property(0x67480014,identifiers.fid(box,folder.id));
         builder.property(0x67490014,identifiers.fid(box,folder.parent));
-        for(const tag of [0x3004001f,0x3613001f,0x36010003,0x10f4000b])if(!excluded.has(tag>>>16)) {
+        const metadata=scope.get('mapiObjectProperties','folder_'+folder.id);
+        const optional=new Map([0x3004001f,0x3613001f,0x36010003,0x10f4000b,0x30070040,
+            0x35e00102,0x35e20102,0x35e30102,0x35e40102,0x35e50102,0x35e60102,0x35e70102,
+            0x36d00102,0x36d10102,0x36d30102,0x36d40102,0x36d70102].map(tag=>[tag>>>16,tag]));
+        for(const [id,p]of Object.entries(metadata?.properties||{}))if(p.encoding!=='deleted')optional.set(Number(id),Number(id)*65536+p.type);
+        for(const tag of optional.values())if(!excluded.has(tag>>>16)) {
             const value=await property(target,tag,{});if(value!==undefined)builder.property(tag,value);
         }
         changes.push(change);

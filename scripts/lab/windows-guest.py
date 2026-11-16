@@ -8,8 +8,10 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
+import sys
 
 SSH = ['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
        '-o', 'ConnectTimeout=8', 'root@192.168.11.101']
@@ -28,11 +30,35 @@ def main():
             parser.error('--ssh requires a script and cannot read a QEMU process status')
         known = Path(__file__).resolve().parents[2] / '.cache/live-acceptance/windows/known_hosts'
         assert known.is_file(), 'Obtain the Windows host public key through the trusted guest agent first'
-        script = "if ($env:COMPUTERNAME -ne 'CENTRAL-WIN25') { throw 'Wrong Windows guest' };\n" + args.script.read_text()
+        # Windows' outer SSH shell can swallow powershell.exe's failure status.
+        # Require an explicit completion frame; a missing frame fails closed.
+        script = r'''
+$coremxLabStatus=0
+try {
+    & {
+        $ErrorActionPreference='Stop'
+        if ($env:COMPUTERNAME -ne 'CENTRAL-WIN25') { throw 'Wrong Windows guest' }
+''' + args.script.read_text() + r'''
+    }
+    if (-not $?) { $coremxLabStatus=1 }
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    $coremxLabStatus=1
+}
+[Console]::Out.WriteLine('__COREMX_LAB_EXIT_20261116__:'+$coremxLabStatus)
+exit $coremxLabStatus
+'''
         encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
         result = subprocess.run(SSH[:-1] + ['-o', f'UserKnownHostsFile={known}', 'Administrator@192.168.11.50',
-            shlex.join(['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])], check=False)
-        raise SystemExit(result.returncode)
+            shlex.join(['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])],
+            check=False, capture_output=True, text=True)
+        frames=re.findall(r'(?m)^__COREMX_LAB_EXIT_20261116__:(\d+)\r?$',result.stdout)
+        output=re.sub(r'(?m)^__COREMX_LAB_EXIT_20261116__:\d+\r?\n?', '',result.stdout)
+        sys.stdout.write(output)
+        sys.stderr.write(result.stderr)
+        if result.returncode or len(frames)!=1 or frames[0]!='0':
+            raise SystemExit(result.returncode or 1)
+        return
     assert remote(['hostname']).strip() == 'testserver', 'Wrong Proxmox node'
     config = remote(['qm', 'config', '100'])
     assert '\nname: central-lab-win25\n' in '\n' + config, 'Unexpected Windows VM'

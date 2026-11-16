@@ -2,9 +2,10 @@
 // Journal positions reserve 1,000 slots, matching the transaction change bound.
 // Distinct objects in one atomic transaction therefore get distinct versions.
 const crypto=require('node:crypto'),{Writer,guid}=require('./mapi-binary');
-const KINDS=new Set(['messages','folders','mapiAssociatedMessages']),MAX=0xffffffffffff;
+const KINDS=new Set(['messages','folders','mapiAssociatedMessages','mapiObjectProperties']),MAX=0xffffffffffff;
 const PROVIDER=new Set([0x65e0,0x65e1,0x65e2,0x65e3,0x67a4]);
-const tracked=(value,collection)=>value&&KINDS.has(value.kind)&&typeof value.mailbox==='string'&&collection==='mailbox_'+value.mailbox;
+const eligible=value=>value&&KINDS.has(value.kind)&&(value.kind!=='mapiObjectProperties'||value.objectType==='folder');
+const tracked=(value,collection)=>eligible(value)&&typeof value.mailbox==='string'&&collection==='mailbox_'+value.mailbox;
 const validCounter=value=>Number.isSafeInteger(value)&&value>0&&value<=MAX;
 const createdAt=item=>item?.mapiCreatedAt||item?.mapiModifiedAt||item?.recordedAt;
 function check(record) {
@@ -13,13 +14,16 @@ function check(record) {
 }
 function content(value) {
     const copy={...value};
-    for(const key of ['id','kind','recordId','mailbox','revision','recordedAt','read','mapiChangeId','mapiReadChangeId','mapiModifiedAt','mapiCreatedAt'])delete copy[key];
+    for(const key of ['id','kind','recordId','mailbox','revision','recordedAt','read','mapiChangeId','mapiReadChangeId','mapiModifiedAt','mapiCreatedAt','mapiNoReplicateState'])delete copy[key];
     return JSON.stringify(copy);
 }
 function project(value,before,record,index,collection) {
     if(!tracked(value,collection))return value;
+    if(value.kind==='mapiObjectProperties'&&record.changes[index]?.mapiNoReplicate)return {...value,
+        mapiChangeId:before?.mapiChangeId,mapiModifiedAt:before?.mapiModifiedAt,
+        mapiCreatedAt:createdAt(before)||record.at,mapiReadChangeId:before?.mapiReadChangeId,mapiNoReplicateState:true};
     const version=record.sequence*1000+index,same=before&&content(value)===content(before);
-    return {...value,
+    return {...value,...value.kind==='mapiObjectProperties'?{mapiNoReplicateState:false}:{},
         // Preserve the first known boundary for legacy checkpoint records.
         // New MAPI objects supply their actual CreateMessage processing time.
         mapiCreatedAt:createdAt(before)||value.mapiCreatedAt||record.at,
@@ -49,7 +53,7 @@ function property(box,item,tag) {
     }
     // The fixed synthetic hierarchy never enters the journal. Its immutable
     // versions use a separate namespace, so journal counters cannot collide.
-    const virtual=item.virtual&&require('./mapi-identifiers').virtualFolders.has(item.id);
+    const virtual=item.virtual&&!validCounter(item.mapiChangeId)&&require('./mapi-identifiers').virtualFolders.has(item.id);
     const bytes=counter(virtual?[...require('./mapi-identifiers').virtualFolders].indexOf(item.id)+1:item.mapiChangeId);if(!bytes)return undefined;
     if(id===0x67a4)return !virtual&&type===20?new Writer().u16(3).bytes(bytes).finish().readBigUInt64LE():undefined;
     if(type!==258)return undefined;
@@ -60,14 +64,21 @@ function property(box,item,tag) {
 }
 async function ensure(scope,limit=500) {
     let remaining=limit;
+    // MailboxScope removes the collection's internal kind field from reads.
+    const needs=(kind,item)=>eligible({...item,kind})&&!item.mapiNoReplicateState&&!validCounter(item.mapiChangeId);
     for(const collection of KINDS) {
         while(remaining>0) {
-            const batch=scope.list(collection,m=>!validCounter(m.mapiChangeId)).slice(0,Math.min(100,remaining));if(!batch.length)break;
+            const batch=scope.list(collection,m=>needs(collection,m)).slice(0,Math.min(100,remaining));if(!batch.length)break;
             await scope.transaction('mapi-version-backfill:'+crypto.randomUUID(),current=>batch.flatMap(item=>{
                 const record=current.get(collection,item.id);return record&&!validCounter(record.mapiChangeId)?[{collection,id:item.id,value:record}]:[];
             }));remaining-=batch.length;
         }
     }
-    return ![...KINDS].some(kind=>scope.list(kind,m=>!validCounter(m.mapiChangeId)).length);
+    return ![...KINDS].some(kind=>scope.list(kind,m=>needs(kind,m)).length);
 }
-module.exports={check,project,namespace,virtualNamespace,property,ensure,PROVIDER,createdAt};
+function folder(scope,item) {
+    const metadata=scope.get('mapiObjectProperties','folder_'+item.id);
+    if(!validCounter(metadata?.mapiChangeId)||metadata.mapiChangeId<=(item.mapiChangeId||0))return item;
+    return {...item,mapiChangeId:metadata.mapiChangeId,mapiModifiedAt:metadata.mapiModifiedAt};
+}
+module.exports={check,project,namespace,virtualNamespace,property,ensure,PROVIDER,createdAt,folder};
