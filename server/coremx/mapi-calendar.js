@@ -2,13 +2,14 @@
 // Appointment properties project onto the canonical Calendar/ActiveSync event.
 // Unsupported meeting/recurrence writes never become acknowledged partial saves.
 const crypto=require('node:crypto'),metadata=require('./mapi-message-properties'),binary=require('./mapi-calendar-binary');
+const recurrence=require('./mapi-calendar-recurrence');
 const codec=require('./calendar-codec'),rtf=require('./mapi-rtf'),objects=require('./mapi-object-properties');
 const APPOINTMENT='0220060000000000c000000000000046',COMMON='0820060000000000c000000000000046',MEETING='90dad86e0b451b1098da00aa003f1305';
 const fields=new Map([
  [APPOINTMENT,new Map([[0x820d,['start',64]],[0x820e,['end',64]],[0x8208,['location',31]],
   [0x8205,['busy',3]],[0x8215,['allDay',11]],[0x8213,['duration',3]],[0x8217,['meetingStatus',3]],
   [0x8223,['recurring',11]],[0x8216,['recurrence',258]],[0x8233,['legacyZone',258]],
-  [0x825e,['startZone',258]],[0x825f,['endZone',258]],[0x8234,['zoneName',31]]])],
+  [0x825e,['startZone',258]],[0x825f,['endZone',258]],[0x8260,['recurZone',258]],[0x8234,['zoneName',31]]])],
  [COMMON,new Map([[0x8516,['start',64]],[0x8517,['end',64]],[0x8503,['reminderSet',11]],
   [0x8501,['reminder',3]],[0x8502,['reminderTime',64]]])],
  [MEETING,new Map([[3,['globalId',258]],[0x23,['cleanId',258]]])]
@@ -53,10 +54,11 @@ function read(scope,object,tag) {
  case 'codepage':result=item?.mapiProperties?.[id]?.value??65001;break;
  case 'duration':result=e.start&&e.end?(Date.parse(e.end)-Date.parse(e.start))/60000:undefined;break;
  case 'recurring':result=!!e.rrule;break;
+ case 'recurrence':result=recurrence.encode(e);break;
  case 'reminderSet':result=e.reminder!==undefined;break;
  case 'reminderTime':result=e.reminder!==undefined&&e.start?stamp(new Date(Date.parse(e.start)-e.reminder*60000).toISOString()):undefined;break;
  case 'globalId':case 'cleanId':result=item?.mapiProperties?.[id]?objects.decode(item.mapiProperties[id]):e.uid?binary.makeGlobalId(e.uid):undefined;break;
- case 'startZone':case 'endZone':case 'legacyZone':case 'zoneName':result=item?.mapiProperties?.[id]?objects.decode(item.mapiProperties[id]):undefined;break;
+ case 'startZone':case 'endZone':case 'recurZone':case 'legacyZone':case 'zoneName':result=item?.mapiProperties?.[id]?objects.decode(item.mapiProperties[id]):undefined;break;
 
  case 'categories':result=e.categories||[];break;
  case 'allDay':result=!!e.allDay;break;
@@ -84,7 +86,8 @@ function set(scope,object,p) {
  const reject=()=>{object.calendarRejected=new Set(object.calendarRejected);object.calendarRejected.add(id);return false;};
  if(type!==d.type&&!([30,31].includes(type)&&d.type===31)&&!(type===0x101e&&d.type===0x101f))return reject();
  if(['nativeBody','rtfInSync','sender'].includes(d.field))return reject();
- if(d.field==='recurrence'||d.field==='recurring'&&p.value||d.field==='meetingStatus'&&p.value!==0)return reject();
+ if(d.field==='meetingStatus'&&p.value!==0)return reject();
+ if(d.field==='recurrence'){try{recurrence.parse(p.value);}catch{return reject();}}
  if(typeof p.value==='string'&&(p.value.includes('\0')||p.value.length>(d.field==='body'?256*1024:4096)))return reject();
  if(d.field==='categories'&&!require('./mapi-message-labels').valid(scope,p.tag,p.value))return reject();
  if(['start','end','reminderTime'].includes(d.field))date(p.value);
@@ -94,7 +97,7 @@ function set(scope,object,p) {
   binary.globalId(p.value);const prior=read(scope,object,p.tag)?.value;if(prior&&!prior.equals(p.value))return reject();
  }
  if(d.field==='legacyZone')binary.legacyZone(p.value);
- if(['startZone','endZone'].includes(d.field))binary.definition(p.value);
+ if(['startZone','endZone','recurZone'].includes(d.field))binary.definition(p.value);
  if([258,3].includes(type)&&!['sensitivity','busy','duration','reminder','meetingStatus'].includes(d.field)) {
   metadata.checkObject({...metadata.serialize(object),[id]:objects.encode(p)});object.propertyTypes ||= new Map();object.propertyTypes.set(id,type);
  }
@@ -122,12 +125,13 @@ async function save(scope,object,force) {
  // OpenMessage numbers its initial rows from zero. Retain that identity and
  // collapse the repeated owner row Outlook can supply after reopening.
  const recipients=stagedRecipients.length?[{...stagedRecipients.at(-1),id:0}]:[];
- if(prior&&(prior.rrule||prior.exceptions?.length||prior.attendees?.length||prior.meetingStatus||prior.organizer?.email&&prior.organizer.email!==box.email))fail();
+ if(prior&&(prior.attendees?.length||prior.meetingStatus||prior.organizer?.email&&prior.organizer.email!==box.email))fail();
+ if(prior?.rrule)recurrence.encode(prior);
  const e={...prior,uid:prior?.uid||crypto.randomUUID(),subject:prior?.subject||'',body:prior?.body||'',
-  sequence:(prior?.sequence??-1)+1,timeZone:prior?.timeZone||'UTC',attendees:[],exceptions:[],status:'CONFIRMED',
+  sequence:(prior?.sequence??-1)+1,timeZone:prior?.timeZone||'UTC',attendees:[],exceptions:prior?.exceptions||[],status:'CONFIRMED',
   organizer:prior?.organizer||{email:box.email,name:box.displayName||box.email},dtstamp:new Date().toISOString(),ics:undefined};
  const changed=new Set([...object.calendarChanged||[],...[...object.streamValues?.keys()||[]].map(tag=>tag>>>16)]);
- let compressed,plain,html,reminderSet,reminderDelta,uid,clean,zone,legacy,duration;
+ let compressed,plain,html,reminderSet,reminderDelta,uid,clean,zone,legacy,recurZone,duration,pattern,recurring,recurrenceRemoved=false;
  for(const id of changed) {
   const d=description(scope,id);if(!d)continue;
   const tag=id*65536+d.type,v=require('./mapi-streams').value(object,tag)??object.values.get(id);
@@ -146,13 +150,16 @@ async function save(scope,object,force) {
   case 'cleanId':clean=v;break;
   case 'startZone':if(v)zone=binary.definition(v).timezone;break;
   case 'legacyZone':if(v)legacy=binary.legacyZone(v);break;
+  case 'recurZone':if(v)recurZone=binary.definition(v).timezone;break;
+  case 'recurrence':if(v)pattern=recurrence.parse(v);else recurrenceRemoved=true;break;
+  case 'recurring':recurring=!!v;break;
   case 'duration':duration=v;break;
   }
  }
  if(changed.has(0x1013)&&html===undefined)Object.assign(e,require('./pim-body').plain(e,e.body||''));
  if(uid&&clean&&!uid.equals(clean))fail(0x80070057);
  if(uid&&!prior)e.uid=binary.globalId(uid);
- if(zone||legacy)e.timezone=zone||legacy;
+ if(zone||legacy||recurZone)e.timezone=pattern||e.rrule?legacy||recurZone||zone:zone||legacy||recurZone;
  if(duration!==undefined&&duration!==(Date.parse(e.end)-Date.parse(e.start))/60000)fail(0x80070057);
  if(reminderSet===false)delete e.reminder;else if(reminderDelta!==undefined)e.reminder=reminderDelta;else if(reminderSet===true&&e.reminder===undefined)e.reminder=15;
  if(compressed) {Object.assign(e,require('./pim-body').plain(e,rtf.toText(compressed)));object.values.set(0x1009,compressed);object.propertyTypes ||= new Map();object.propertyTypes.set(0x1009,258);}
@@ -168,7 +175,15 @@ async function save(scope,object,force) {
   object.values.set(0x3fde,65001);object.propertyTypes.set(0x3fde,3);object.values.delete(0x1009);object.propertyTypes.delete(0x1009);
  }
  else if(plain!==undefined){Object.assign(e,require('./pim-body').plain(e,plain));object.values.delete(0x1013);object.propertyTypes?.delete(0x1013);object.values.delete(0x1009);object.propertyTypes?.delete(0x1009);}
+ if(recurrenceRemoved&&recurring!==false)fail();
+ if(recurring===false) {
+  if(pattern)fail(0x80070057);
+  delete e.rrule;e.exceptions=[];
+  for(const [id]of object.propertyTypes||[])if(description(scope,id)?.field==='recurrence') {object.propertyTypes.delete(id);object.values.delete(id);}
+ }else if(pattern)Object.assign(e,recurrence.apply(e,pattern));
+ if(recurring===true&&!e.rrule)fail(0x80070057);
  try{codec.validate(e);}catch{fail(0x80070057);}
+ if(e.rrule)recurrence.encode(e);
  await scope.transaction('mapi-calendar:'+crypto.randomUUID(),current=>{
   const item=current.get('messages',object.id);
   if(item&&!record(current,item)||!item&&previous||!force&&item?.revision!==object.revision)fail(0x80040109);

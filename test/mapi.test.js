@@ -3691,7 +3691,7 @@ test('Outlook calendar rejects incomplete, unsupported and stale saves before an
  await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment'],[0x0037001f,'Must not be partial']]));await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);
  const ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n;
  await c.rop(10,1,setProperties([[tags[0],ft('2026-11-17T14:00:00Z')],[tags[1],ft('2026-11-17T15:00:00Z')]]));
- assert.equal((await c.rop(10,1,setProperties([[tags[2],true]]))).r.u16(),1);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040102);assert.equal(c.f.scope.list('messages').length,0);
+ assert.equal((await c.rop(10,1,setProperties([[tags[2],true]]))).r.u16(),0);await c.rop(12,0,new Writer().u8(1).u8(6),0x80070057);assert.equal(c.f.scope.list('messages').length,0);
  await c.rop(10,1,setProperties([[tags[2],false]]));assert.equal((await c.rop(10,1,setProperties([[tags[3],1]]))).r.u16(),1);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);
  await c.rop(10,1,setProperties([[tags[3],0]]));await c.save();let item=c.f.scope.list('messages')[0];
  await c.rop(10,1,setProperties([[0x0037001f,'Stale must not win']]));
@@ -3775,4 +3775,31 @@ test('Outlook delegate tombstone metadata streams persist without rewriting tran
  const sequence=c.f.store.sequence;await next.rop(12,0,new Writer().u8(1).u8(2),0x8007000e);assert.equal(c.f.store.sequence,sequence);assert.equal(c.f.scope.get('messages',message.id).mapiProperties[0x686a],undefined);
  await next.rop(0x2b,1,new Writer().u8(4).u32(0x686a0102).u8(2));await next.save();assert.deepEqual(await binaryProperty(next,1,0x686a0102),Buffer.alloc(0));
 
+});
+
+test('native daily and weekly calendar recurrences persist in the shared model, retain deleted instances and reject partial unsupported saves',async t=>{
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),recurrence=require('../server/coremx/mapi-calendar-recurrence'),codec=require('../server/coremx/calendar-codec');
+ const folder=c.f.scope.list('folders',f=>f.type===8)[0],lids=[0x820d,0x820e,0x8223,0x8216,0x8208],types=[64,64,11,258,31];
+ const ids=await require('../server/coremx/mapi-names').ids(c.f.scope,lids.map(lid=>({nameKind:0,guid:cal.APPOINTMENT,lid})),true),tags=ids.map((id,i)=>id*65536+types[i]);
+ const vector=Buffer.from('043004300B2001000000C0210000010000000000000032000000222000000C0000000000000000000000000000008020BC0C20ADBC0C0630000009300000580200007602000000000000000000000000','hex');
+ const ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n,open=(client,item,output=1)=>new Writer().u8(output).u16(1252).u64(fid(client.f.box,item.folder)).u8(1).u64(fid(client.f.box,item.id));
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+ const set=(await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment'],[0x0037001f,'Weekly café — 🌍'],[0x1000001f,'Exact recurring notes'],[tags[0],ft('2007-03-26T10:00:00Z')],[tags[1],ft('2007-03-26T10:30:00Z')],[tags[2],true],[tags[3],vector]]))).r;
+ assert.equal(set.u16(),0);set.end();await c.save();let item=c.f.scope.list('messages')[0];
+ assert.equal(item.mapiClass,'IPM.Appointment');assert.equal(item.blob,undefined);assert.equal(c.f.scope.list('outbox').length,0);
+ const window={from:'2007-03-01T00:00:00Z',to:'2007-05-01T00:00:00Z'};
+ assert.equal((await c.f.mail.calendar.list(c.f.auth,window.from,window.to)).length,12);assert.deepEqual(await binaryProperty(c,1,tags[3]),vector);
+ await c.f.mail.calendar.save(c.f.auth,{id:item.id,revision:item.revision,location:'Shared edit'});item=c.f.scope.get('messages',item.id);
+ await c.rop(3,0,open(c,item,2));assert.deepEqual(await binaryProperty(c,2,tags[3]),vector);
+ const deleted=recurrence.encode({...item.calendar,exceptions:[{instance:'2007-04-02T10:00:00.000Z',deleted:true}]});
+ await c.rop(10,2,setProperties([[tags[3],deleted]]));await c.rop(12,0,new Writer().u8(2).u8(2));item=c.f.scope.get('messages',item.id);
+ assert.equal((await c.f.mail.calendar.list(c.f.auth,window.from,window.to)).length,11);assert.equal(item.calendar.location,'Shared edit');assert.equal(item.calendar.body,'Exact recurring notes');
+ await c.f.restart();const fresh=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);await fresh.rop(3,0,open(fresh,item));assert.deepEqual(await binaryProperty(fresh,1,tags[3]),deleted);
+ const original=item;const modified=Buffer.from(vector);modified.writeUInt32LE(1,42);
+ assert.equal((await fresh.rop(10,1,setProperties([[tags[3],modified],[tags[4],'Must not partially commit']]))).r.u16(),1);
+ await fresh.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.deepEqual(c.f.scope.get('messages',item.id),original);
+ await fresh.rop(10,1,setProperties([[tags[3],deleted]]));await fresh.save();item=c.f.scope.get('messages',item.id);assert.equal(item.calendar.location,'Must not partially commit');
+ await fresh.rop(11,1,new Writer().u16(1).u32(tags[3]));await fresh.rop(12,0,new Writer().u8(1).u8(2),0x80040102);
+ await fresh.rop(10,1,setProperties([[tags[2],false]]));await fresh.save();item=c.f.scope.get('messages',item.id);assert.equal(item.calendar.rrule,undefined);assert.deepEqual(item.calendar.exceptions,[]);
+ assert.equal(recurrence.encode(item.calendar),undefined);assert.equal(codec.toEas(item.calendar).some(n=>n.name==='Calendar:Recurrence'),false);assert.equal(c.f.scope.list('outbox').length,0);
 });
