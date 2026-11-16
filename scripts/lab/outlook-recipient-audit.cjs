@@ -117,7 +117,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
     const matchesBody = (body, definition) => definition.comment
         ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
         : normalize(body) === normalize(definition.text);
-    if(['web-edit-metadata','web-clear-metadata', 'approve-change-key'].includes(mode)) {
+    if(['web-edit-metadata','web-clear-metadata'].includes(mode)) {
         const definition=definitions.find(d=>d.key==='live-count'),folders=(await mail(primary,'overview')).folders;
         const items=(await mail(primary,'list',{limit:100})).items.filter(i=>i.subject===definition.subject&&folders.find(f=>f.id===i.folder)?.type===2);
         assert.equal(items.length,1,'Only the unique owned received metadata fixture');
