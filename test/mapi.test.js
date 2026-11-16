@@ -577,7 +577,9 @@ test('Outlook compact entry and parent variants identify the same objects as ful
     assert.deepEqual(binaryParent,require('../server/coremx/mapi-identifiers').folderEntryId(c.f.box,inbox.id));
     const denied=(await c.rop(0x0a,1,setProperties([[0x0e0900fb,parent]]))).r;assert.equal(denied.u16(),1);
     await new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).mutate({ids:[item.id],action:'move',folder:deleted.id});
-    assert.deepEqual((await read(1,[0x0e0900fb]))[0],own(deleted.id));
+    assert.deepEqual((await read(1,[0x0e0900fb]))[0],own(inbox.id),'An already opened transaction retains its original parent');
+    await c.rop(3,0,new Writer().u8(2).u16(1252).u64(fid(c.f.box,deleted.id)).u8(0).u64(fid(c.f.box,item.id)));
+    assert.deepEqual((await read(2,[0x0e0900fb]))[0],own(deleted.id));
     await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,'mapi_root')).u8(0));
     const [rootEntry,rootParent]=await read(2,[0x0fff00fb,0x0e0900fb]);assert.deepEqual(rootEntry,own('mapi_root'));assert.deepEqual(rootParent,rootEntry);
 });
@@ -2756,7 +2758,9 @@ test('Outlook FastTransfer snapshots are immutable across backend updates and sm
     const first=await c.rop(0x4e,2,new Writer().u16(7)),firstChunk=ftChunk(first.r);assert.equal(firstChunk.bytes.toString('hex'),'1f003700');
     const replay=await c.handler({...first.response.request,body:Readable.from([first.wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),first.response.raw);
     const read=new Writer().u8(0x4e).u8(0).u8(2).u16(7).finish(),partial=ropResponse((await c.call('Execute',executeBody(read,c.handles,10+c.handles.length*4+14))).body).operations;assert.equal(partial.u8(),0xff);
-    const bytes=Buffer.concat([firstChunk.bytes,await ftAll(c,2,7)]);assert.equal(ftEvents(bytes)[0].value,'Stable snapshot');await c.rop(0x69,1,ftFields(0x69,[0x0037001f],1));assert.equal(ftEvents(await ftAll(c))[0].value,'Changed later');
+    const bytes=Buffer.concat([firstChunk.bytes,await ftAll(c,2,7)]);assert.equal(ftEvents(bytes)[0].value,'Stable snapshot');
+    await c.rop(0x69,1,ftFields(0x69,[0x0037001f],1));assert.equal(ftEvents(await ftAll(c))[0].value,'Stable snapshot');
+    await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',message.id)));await c.rop(0x69,1,ftFields(0x69,[0x0037001f],1));assert.equal(ftEvents(await ftAll(c))[0].value,'Changed later');
 });
 
 test('native large-message FastTransfer snapshots stream exact encrypted binary data and remain immutable after source replacement',async t=>{
@@ -3353,8 +3357,11 @@ test('Outlook Contacts share validated Unicode fields with ActiveSync and surviv
     const changed=await c.f.sync(folder,w.value(received,'AirSync:SyncKey'),w.node('AirSync:Commands',w.node('AirSync:Change',w.node('AirSync:ServerId',item.id),w.node('AirSync:ApplicationData',w.node('Contacts:FirstName','Alicia')))));
     assert.equal(w.value(w.child(w.child(changed,'AirSync:Responses'),'AirSync:Change'),'AirSync:Status'),'1');
     const get=async(client,input,tag,expected)=>{const r=(await client.rop(7,input,new Writer().u16(8192).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);if(expected===undefined){assert.equal(r.u8(),10);assert.equal(r.u32(),0x8004010f);}else{assert.equal(r.u8(),0);assert.equal(r.string(true),expected);}r.end();};
-    // An existing open object reads the current shared record, including removals.
-    await get(c,1,0x3a06001f,'Alicia');await get(c,1,0x3a16001f,undefined);await get(c,1,email,'zoe@example.test');
+    // Existing transactions retain their state; a newly opened instance reads
+    // the shared edit and managed-field removal with its new version.
+    await get(c,1,0x3a06001f,'Zoë');await get(c,1,0x3a16001f,'CoreMX café');
+    await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',item.id),2));
+    await get(c,2,0x3a06001f,'Alicia');await get(c,2,0x3a16001f,undefined);await get(c,2,email,'zoe@example.test');
     await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);
     const info=readMessageInfo((await next.rop(3,0,openMessageFields(next,item))).r);assert.equal(info.total,0);assert.equal(info.subject,'Alicia Example');
     await get(next,1,0x001a001f,'IPM.Contact');await get(next,1,0x3a06001f,'Alicia');await get(next,1,email,'zoe@example.test');
@@ -3389,7 +3396,9 @@ test('Outlook Contacts retain native RTF and share its Unicode notes without rep
     await c.rop(0x69,1,ftFields(0x69,[0x001a001f,0x1000001f,0x10090102],1));const events=ftEvents(await ftAll(c));
     assert.equal(events.find(e=>e.tag===0x001a001f).value,'IPM.Contact');assert.equal(events.find(e=>e.tag===0x1000001f).value,text);assert.deepEqual(events.find(e=>e.tag===0x10090102).value,compressed);
     await c.f.scope.transaction('shared-contact-notes',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),applicationData:[w.node('Contacts:FirstName','Zoë'),w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Changed on mobile — café'))]}}]);
-    assert.equal(rtf.toText(await binaryProperty(c,1,0x10090102)),'Changed on mobile — café');
+    assert.equal(rtf.toText(await binaryProperty(c,1,0x10090102)),text);
+    await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',item.id),2));
+    assert.equal(rtf.toText(await binaryProperty(c,2,0x10090102)),'Changed on mobile — café');
     await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);await next.rop(3,0,openMessageFields(next,item));
     assert.equal(rtf.toText(await binaryProperty(next,1,0x10090102)),'Changed on mobile — café');
     assert.equal(c.f.scope.list('outbox').length,0);assert.equal(item.blob,undefined);
@@ -3491,7 +3500,7 @@ test('in-flight native contact notifications respect changed columns and release
 
 test('native contact RTF retains its codepage metadata while HTML conversion validates and normalizes bytes',async t=>{
     const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],get=require('../server/coremx/mapi-rops').property,rtf=require('../server/coremx/mapi-rtf');
-    for(const codepage of [0,20127,1251]) {
+    for(const codepage of [0,20127,1251,28591]) {
         await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
         const r=(await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3fde0003,codepage],[0x3a06001f,'Zoë'],[0x10090102,rtf.fromText('RTF café — 🌍')]]))).r;assert.equal(r.u16(),0);r.end();await c.save();
         const item=c.f.scope.list('messages').at(-1);assert.equal(await get(c.f.mail,c.f.box,{type:'message',id:item.id},0x3fde0003),codepage);assert.equal(rtf.toText(await binaryProperty(c,1,0x10090102)),'RTF café — 🌍');
@@ -3504,4 +3513,25 @@ test('native contact RTF retains its codepage metadata while HTML conversion val
         await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3fde0003,cp],[0x10130102,bytes]]));
         const sequence=c.f.store.sequence;await c.rop(12,0,new Writer().u8(1).u8(2),code);assert.equal(c.f.store.sequence,sequence);
     }
+});
+
+test('separate Outlook contact handles keep content and change keys in the same transaction snapshot',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],web=new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth);
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[0x3a16001f,'Before']]));await c.save();
+    const item=c.f.scope.list('messages')[0],oldKey=await binaryProperty(c,1,0x65e20102);
+    const text=async(handle,tag)=>{const r=(await c.rop(7,handle,new Writer().u16(8192).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);const value=r.string(true);r.end();return value;};
+    await web.contacts({action:'save',id:item.id,revision:item.revision,firstName:'Zoë',company:'After'});
+    assert.deepEqual(await binaryProperty(c,1,0x65e20102),oldKey,'An older handle must not advertise the new version over its old cached values');
+    assert.equal(await text(1,0x3a16001f),'Before');
+    await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',item.id),2));assert.equal(await text(2,0x3a16001f),'After');assert.notDeepEqual(await binaryProperty(c,2,0x65e20102),oldKey);
+    await c.rop(10,1,setProperties([[0x3a16001f,'Staged old transaction']]));assert.equal(await text(1,0x3a16001f),'Staged old transaction');assert.equal(await text(2,0x3a16001f),'After');
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);assert.equal(c.f.scope.get('messages',item.id).applicationData.find(n=>n.name==='Contacts:CompanyName').children[0],'After');
+});
+
+test('an opened Outlook mail handle does not advance its change key after an external flag edit',async t=>{
+    const c=await mailboxSession(t),message=await c.f.deliver('Consistent transaction'),web=new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth);
+    await c.rop(3,0,openMessageFields(c,message,1));const key=await binaryProperty(c,1,0x65e20102);
+    await web.mutate({ids:[message.id],action:'star',value:true});assert.deepEqual(await binaryProperty(c,1,0x65e20102),key);
+    await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',message.id),2));assert.notDeepEqual(await binaryProperty(c,2,0x65e20102),key);
+    const r=(await c.rop(7,2,new Writer().u16(8192).u16(1).u16(1).u32(0x10900003))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);assert.equal(r.u32(),2);r.end();
 });

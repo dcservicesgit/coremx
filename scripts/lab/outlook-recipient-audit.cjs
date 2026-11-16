@@ -9,7 +9,7 @@ const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
+    assert.ok(['web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -29,6 +29,23 @@ module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(primary?.email, credential.email);
     if(mode==='audit-contacts')return require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
     if(mode==='audit-contact-trash')return require('./outlook-contact-trash-audit.cjs')(root,credential,primary,mail);
+    if(['web-edit-clean-contact-company','web-edit-keyboard-contact-company'].includes(mode)) {
+        const keyboard=mode==='web-edit-keyboard-contact-company';
+        const fixture=JSON.parse(await fs.readFile(path.join(root,'outlook-contact-codepage-fixture-20261116.json'),'utf8'));
+        assert.equal(fixture.owner,'coremx-outlook-20261115');assert.equal(fixture.synthetic,true);
+        const audit=require('./outlook-contacts-audit.cjs'),before=await audit(root,credential,primary,mail);assert.equal(before.apiCount,2);assert.equal(before.mapiCount,2);
+        const expected=fixture.item,item=before.items.find(item=>item.idSha256===expected.idSha256);assert.ok(item);
+        for(const key of ['mapiMessageIdSha256','firstName','lastName','email','notesSha256','internetCodepage'])assert.equal(item[key],expected[key]);
+        assert.equal(item.company,keyboard?'CoreMX native keyboard company':expected.company);
+        const current=(await mail(primary,'contacts')).items,contact=current.find(contact=>crypto.createHash('sha256').update(contact.id).digest('hex')===expected.idSha256);
+        const nextCompany=keyboard?'CoreMX keyboard company / shared edit':'CoreMX codepage acceptance / shared edit';
+        assert.equal(contact.revision,item.revision);await mail(primary,'contacts',{...contact,action:'save',company:nextCompany});
+        const after=await audit(root,credential,primary,mail);assert.equal(after.apiCount,2);assert.equal(after.mapiCount,2);
+        const changed=after.items.find(item=>item.idSha256===expected.idSha256);assert.equal(changed.company,nextCompany);
+        for(const key of ['mapiMessageIdSha256','notesSha256','rtfSha256','internetCodepage'])assert.equal(changed[key],item[key]);assert.notEqual(changed.changeKeySha256,item.changeKeySha256);
+        for(const prior of before.items.filter(item=>item.idSha256!==expected.idSha256))assert.deepEqual(after.items.find(item=>item.idSha256===prior.idSha256),prior);
+        return;
+    }
     if(['web-edit-contact-company','web-edit-contact-company-again','web-edit-contact-company-third','web-edit-contact-company-cycle'].includes(mode)) {
         const planned=JSON.parse(await fs.readFile(path.join(root,'outlook-contact-fixture-20261116.json'),'utf8'));
         assert.equal(planned.owner,'coremx-outlook-20261115');assert.equal(planned.synthetic,true);

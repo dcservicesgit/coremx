@@ -959,6 +959,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         put(op, message.associated ? {...associated.open(message,!!(op.flags&3)&&!message.softDeleted),softDeleted:!!message.softDeleted} : {
                             type: 'message',
                             id: message.id,
+                            recordSnapshot:message,
                             writable: !!(op.flags&3)&&!message.softDeleted,softDeleted:!!message.softDeleted,
                             revision: message.revision
                         });
@@ -1089,6 +1090,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         await transferUpload.apply(mail,auth,object);
                         if(object.associated)await associated.save(scope,object,(current,id)=>folders(current).some(f=>f.id===id),!!(mode&4));
                         else await composition.save(mail, auth, object,!!(mode&4));
+                        if(!object.associated)object.recordSnapshot=scope.get('messages',object.id);
                         if (!(mode&4) && (mode&3)===1) object.writable = false;
                         body.u8(op.input).u64(fid(box, object.id));
                         break;
@@ -1132,7 +1134,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         put(op,{type:'table',rules:true,folder:object.id,position:0,columns:[]});break;
                     case 0x07:
                         if(mail.configuration?.mapiDiagnostics===true&&contacts.active(scope,object)) {
-                            const current=messageRecord.get(scope,object),canonical={type:'message',id:object.id},cache=readCache(object);
+                            const current=scope.get(object.softDeleted?'mapiDeletedMessages':'messages',object.id),canonical={type:'message',id:object.id,softDeleted:object.softDeleted},cache=readCache(object);
                             const result={record:crypto.createHash('sha256').update(object.id).digest('hex').slice(0,12),
                                 revision:current?.revision,openedRevision:object.revision,dirty:!!object.dirty};
                             for(const [tag,label]of [[0x3a16001f,'company'],[0x1000001f,'notes'],[0x10090102,'rtf']])if(op.tags.includes(tag)) {
@@ -1450,8 +1452,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         // for this same unchanged message in this session.
                         // Compare inside the transaction so a concurrent content
                         // edit cannot be hidden by this revision update.
-                        for(const candidate of objects.values())if(candidate.type==='message'&&!candidate.associated&&!candidate.softDeleted&&candidate.id===object.id&&candidate.revision===previous)
-                            candidate.revision=changed?revision:previous;
+                        const current=scope.get('messages',object.id);
+                        for(const candidate of objects.values())if(candidate.type==='message'&&!candidate.associated&&!candidate.softDeleted&&candidate.id===object.id&&candidate.revision===previous){
+                            candidate.revision=changed?revision:previous;candidate.recordSnapshot=current;
+                        }
                         body.u8(0);
                         break;
                     }

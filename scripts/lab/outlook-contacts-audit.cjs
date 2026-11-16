@@ -17,7 +17,7 @@ module.exports=async(root,credential,primary,mail)=>{
         const names=require('../../server/coremx/mapi-names'),address=require('../../server/coremx/mapi-contacts').ADDRESS;
         const request=new Writer().u8(0).u16(1).bytes(names.encode({nameKind:0,guid:address,lid:0x8083}));
         const lookup=await rop(0x56,0,request);assert.equal(lookup.u16(),1);const emailId=lookup.u16();lookup.end();
-        const tags=[0x001a001f,0x3a06001f,0x3a11001f,0x3a16001f,0x3a1c001f,0x1000001f,emailId*65536+31,0x7c060003,0x3016000b];
+        const tags=[0x001a001f,0x3a06001f,0x3a11001f,0x3a16001f,0x3a1c001f,0x1000001f,emailId*65536+31,0x7c060003,0x3016000b,0x3fde0003];
         const items=[];
         for(const mid of mids) {
             await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(mid));
@@ -34,7 +34,7 @@ module.exports=async(root,credential,primary,mail)=>{
             assert.equal(rtfNotes,values[5]||'','Current canonical notes and RTF agree');
             items.push({idSha256:hash(api.id),mapiMessageIdSha256:hash(mid),revision:api.revision,
                 firstName:api.firstName,lastName:api.lastName,company:api.company,email:api.email,phone:api.phone,
-                messageClass:values[0],notesSha256:hash(values[5]||''),notes:values[5]||'',viewFlags:values[7],hidden:values[8],
+                messageClass:values[0],notesSha256:hash(values[5]||''),notes:values[5]||'',viewFlags:values[7],hidden:values[8],internetCodepage:values[9],
                 changeKeySha256:crypto.createHash('sha256').update(changeKey).digest('hex'),rtfSha256:crypto.createHash('sha256').update(rtf).digest('hex'),rtfNotesSha256:hash(rtfNotes)});
             await rop(1,3);
         }
