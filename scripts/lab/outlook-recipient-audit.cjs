@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { simpleParser } = require('mailparser');
+const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
@@ -168,6 +169,8 @@ module.exports = async (page, evidence, mode = 'audit') => {
                 ...(mapi?{mapi}:{}),
                 ...(['live-count'].includes(definition.key)?{starred:item.starred,labels:item.labels}:{}),
                 itemIdSha256: crypto.createHash('sha256').update(item.id).digest('hex'),
+                mapiMessageIdSha256:crypto.createHash('sha256').update(fid(box,item.id).toString()).digest('hex'),
+                mapiFolderIdSha256:crypto.createHash('sha256').update(fid(box,item.folder).toString()).digest('hex'),
                 mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),
                 fromMatches: headerMatches(parsed.from, [definition.sender]),
                 toMatches: headerMatches(parsed.to, definition.to), ccMatches: headerMatches(parsed.cc, definition.cc),
