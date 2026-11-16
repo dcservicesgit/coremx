@@ -138,3 +138,6 @@ Shared flag reads now project linked TaskStatus, PercentComplete, TaskComplete, 
 
 
 For committed shared flag/category changes, message ObjectModified notifications now carry a bounded list of the actual affected property tags, including linked completion fields and modification time. Other notification layouts retain their existing encoding. [MS-OXCNOTIF permits the Tags array](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcnotif/bf44a6b5-33f4-4a39-b204-04d1b2e4295d), although it recommends a zero count for generic ObjectModified events. This explicit list is an interoperability change under OL-076; native reading-pane refresh remains unaccepted until retested.
+
+
+A shared clear also exposes empty FlagRequest/FlagString, neutral To-Do ordering and no stale common/task dates or reminder state for ordinary email, following the [MS-OXOFLAG clear-state values](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoflag/c082e4e5-7dd9-4eea-bc90-8ac26ef4a0be). Meeting/PIM records retain their distinct property semantics. A native fresh-process clear display remains pending; explicit notification tags did not resolve the stale selected pane in OL-076.

@@ -2564,6 +2564,16 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
 
+test('webmail clear hides the native follow-up banner, dates and reminder while retaining the received MIME',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth);
+    const definitions=[[0x8530,31,'Follow up'],[0x85c0,3,3],[0x8516,64,133000000000000000n],[0x8517,64,133000100000000000n],[0x8503,11,true],[0x85a1,31,'55555']].map(([lid,type,value])=>({lid,type,value,nameKind:0,guid:'0820060000000000c000000000000046'}));
+    const registered=await c.rop(0x56,0,nameRequest(definitions));assert.equal(registered.r.u16(),definitions.length);for(const d of definitions)d.id=registered.r.u16();
+    const props=new Writer().u16(definitions.length+1).u32(0x10900003).u32(2);for(const d of definitions){props.u32(d.id*65536+d.type);if(d.type===31)props.string(d.value,true);else if(d.type===64)props.u64(d.value);else if(d.type===11)props.u8(1);else props.u32(d.value);}const bytes=props.finish();
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));assert.equal((await c.rop(10,1,new Writer().u16(bytes.length).bytes(bytes))).r.u16(),0);await c.save();await web.mutate({ids:[message.id],action:'star',value:false});
+    const expected=['',0,undefined,undefined,false,''];for(const [index,d]of definitions.entries())assert.equal(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:message.id},d.id*65536+d.type),expected[index]);assert.equal(c.f.scope.get('messages',message.id).blob,message.blob);
+    const labels=require('../server/coremx/mapi-message-labels'),saved=c.f.scope.get('messages',message.id);for(const special of [{meeting:true},{calendar:{}},{applicationData:[]},{messageClass:'IPM.Task'}])assert.equal(labels.read(c.f.scope,{...saved,...special},definitions[0].id*65536+31),undefined,'Ordinary flag projection does not rewrite meeting/PIM fields');
+});
+
 test('native selected-message notifications identify shared flag and category properties changed by another client',async t=>{
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth);
     const ids=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}]));ids.r.u16();const category=ids.r.u16();

@@ -4,7 +4,16 @@ const crypto=require('node:crypto'),w=require('./wbxml');
 const flags=require('./message-flags');
 const LINKED=[
     [0x8101,3,'taskStatus'],[0x8102,5,'percentComplete'],[0x811c,11,'taskComplete'],[0x810f,64,'taskDateCompleted']
-].map(([lid,type,field])=>{const definition={nameKind:0,guid:'0320060000000000c000000000000046',lid};return {definition,type,field,key:crypto.createHash('sha256').update(JSON.stringify(definition)).digest('hex')};});
+].map(([lid,type,field])=>({lid,type,field,guid:'0320060000000000c000000000000046'})).concat([
+    [0x8104,64,'startDate'],[0x8105,64,'dueDate']
+].map(([lid,type,field])=>({lid,type,field,guid:'0320060000000000c000000000000046',clear:undefined})),[
+    [0x8530,31,'flagRequest',''],[0x85c0,3,'flagString',0],[0x8516,64,'commonStart',undefined],
+    [0x8517,64,'commonEnd',undefined],[0x8503,11,'reminderSet',false],[0x8502,64,'reminderTime',undefined],
+    [0x85bf,64,'flagProof',undefined],[0x85a1,31,'subOrdinal',''],[0x85a4,31,'toDoTitle',undefined],
+    [0x85a0,64,'ordinalDate',(BigInt(Date.parse('4501-01-01T00:00:00.000Z'))+11644473600000n)*10000n]
+].map(([lid,type,field,clear])=>({lid,type,field,clear,guid:'0820060000000000c000000000000046'}))).map(field=>{
+    const definition={nameKind:0,guid:field.guid,lid:field.lid};return {...field,definition,key:crypto.createHash('sha256').update(JSON.stringify(definition)).digest('hex')};
+});
 const KEYWORDS={nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'};
 const KEY=crypto.createHash('sha256').update(JSON.stringify(KEYWORDS)).digest('hex');
 function categoryId(scope) {
@@ -28,12 +37,17 @@ function read(scope,item,tag,cache={}) {
     const field=kind(scope,tag>>>16),type=tag&0xffff;
     if(!item)return undefined;
     const known=item.flag!==undefined||item.starred!==undefined||item.mapiProperties?.[0x1090]?.type===3,status=flags.status(item);
+    const flagMessage=!item.meeting&&!item.calendar&&!item.applicationData&&(item.messageClass||'IPM.Note')==='IPM.Note';
     if(field==='flag'&&known) {
         return {value:type===3&&[1,2].includes(status)?status:undefined};
     }
-    if(known&&(tag>>>16)===0x0e2b)return {value:type===3?((item.mapiProperties?.[0x0e2b]?.value||0)&~1)|(status?1:0):undefined};
-    const related=known&&(tag>>>16)>=0x8000?linked(scope,cache).find(p=>p.id===(tag>>>16)):undefined;
-    if(known&&((tag>>>16)===0x1091||related?.field==='taskDateCompleted')) {
+    if(known&&flagMessage&&(tag>>>16)===0x0e2b)return {value:type===3?((item.mapiProperties?.[0x0e2b]?.value||0)&~1)|(status?1:0):undefined};
+    const related=known&&flagMessage&&(tag>>>16)>=0x8000?linked(scope,cache).find(p=>p.id===(tag>>>16)):undefined;
+    if(related&&Object.hasOwn(related,'clear')) {
+        if(status===0)return {value:type===related.type||([30,31].includes(type)&&related.type===31)?related.clear:undefined};
+        return undefined;
+    }
+    if(known&&flagMessage&&((tag>>>16)===0x1091||related?.field==='taskDateCompleted')) {
         if(type!==64||status!==1)return {value:undefined};
         const time=flags.completeTime(item);
         if(time){const milliseconds=related?Date.parse(time.slice(0,10)+'T00:00:00.000Z'):Date.parse(time);return {value:(BigInt(milliseconds)+11644473600000n)*10000n};}
