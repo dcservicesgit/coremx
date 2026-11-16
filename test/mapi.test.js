@@ -2375,6 +2375,17 @@ test('Outlook FastTransfer snapshots are immutable across backend updates and sm
     const bytes=Buffer.concat([firstChunk.bytes,await ftAll(c,2,7)]);assert.equal(ftEvents(bytes)[0].value,'Stable snapshot');await c.rop(0x69,1,ftFields(0x69,[0x0037001f],1));assert.equal(ftEvents(await ftAll(c))[0].value,'Changed later');
 });
 
+test('native large-message FastTransfer snapshots stream exact encrypted binary data and remain immutable after source replacement',async t=>{
+    const c=await mailboxSession(t),content=Buffer.from(Array.from({length:3*1024*1024},(_,i)=>i%256)),message=await deliverRecipientFixture(c,{attachments:[{filename:'native-large.bin',content}]});
+    await c.rop(3,0,openMessageFields(c,message));await c.rop(0x4d,1,ftFields(0x4d,[],0,8,0x2000));
+    assert.equal(c.f.scope.list('uploads').length,1);assert.ok(c.f.scope.list('uploads')[0].size>content.length);
+    const replacement=await require('../server/coremx/mime').compose({from:'sender@example.test',to:c.f.box.email,subject:message.subject,text:'Changed afterward',attachments:[{filename:'native-large.bin',content:Buffer.alloc(content.length,0x33)}]});
+    const blob=await c.f.store.putBlob(replacement);await c.f.scope.transaction('replace-ft-source',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),blob,size:replacement.length}}]);
+    const events=ftEvents(await ftAll(c)),file=events.find(event=>event.tag===0x37010102);assert.deepEqual(file.value,content);
+    assert.equal(c.f.scope.list('uploads').length,0,'Completed snapshot releases its encrypted lease');
+    assert.equal((await c.f.mail.parse(await c.f.store.getBlob(blob))).attachments[0].content[0],0x33);
+});
+
 test('Outlook FastTransfer associated named properties preserve GUID/name metadata, Unicode multivalues and WORD booleans',async t=>{
     const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
     const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'12345678123456781234567812345678',name:'Transfer values'}]));registered.r.u16();const id=registered.r.u16();await associatedMessage(c,inbox);await c.rop(0x0a,2,setProperties([[id*65536+0x101f,['Zoë','全体']],[0x7c06000b,true]]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
@@ -2387,7 +2398,7 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x4d,1,ftFields(0x4d,[],0,0x80),0x80070057);await c.rop(0x4d,1,ftFields(0x4d,[],0,8,0x80000000),0x80070057);assert.deepEqual(c.handles,handles);
     const parse=c.f.mail.parse.bind(c.f.mail);let change=true;c.f.mail.parse=async bytes=>{const result=await parse(bytes);if(change){change=false;await c.f.scope.transaction('source-race',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),subject:'Raced'}}]);}return result;};
     await c.rop(0x4d,1,ftFields(0x4d),0x80040109);assert.deepEqual(c.handles,handles);c.f.mail.parse=parse;
-    const large=await c.f.deliver('Too large',new Date(),'x'.repeat(1100000));await c.rop(3,0,openMessageFields(c,large));await c.rop(0x4d,1,ftFields(0x4d),0x8007000e);assert.equal(c.handles[2],0xffffffff);assert.equal(c.f.scope.get('messages',large.id).size,large.size);
+    const large=await c.f.deliver('Too large',new Date(),'x'.repeat(17*1024*1024));await c.rop(3,0,openMessageFields(c,large));await c.rop(0x4d,1,ftFields(0x4d),0x8007000e);assert.equal(c.handles[2],0xffffffff);assert.equal(c.f.scope.get('messages',large.id).size,large.size);
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
 

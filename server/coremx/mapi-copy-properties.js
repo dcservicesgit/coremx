@@ -39,7 +39,7 @@ async function copy(mail,auth,source,destination,op,objects,parent,property) {
     const snapshot=await download.source(mail,auth,source,{id:0x69,tags:local?selected.filter(tag=>tag>>>16!==0x0e13):selected,level:op.id===0x39&&!op.subobjects?1:0,flags:0,sendOptions:8},property);
     if(original&&scope.get('messages',source.id)?.revision!==original.revision)fail(0x80040109);
     const context={...await upload.configure(mail,auth,destination,{sourceOperation:2,flags:0},objects,parent),logon:source.logon};
-    const bytes=Buffer.concat(snapshot.parts.map(part=>part.bytes));
+    const bytes=await download.data(mail,auth,snapshot);
     for(let offset=0;offset<bytes.length;offset+=32768)await upload.put(mail,auth,context,objects,bytes.subarray(offset,offset+32768));
     await upload.apply(mail,auth,destination);
     if(files) {

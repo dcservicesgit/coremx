@@ -80,6 +80,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-060 | P1 | accepted | Before native Copy Item, Outlook attempts named binary SetProperties and named date DeletePropertiesNoReplicate on the received source; composition rejects all non-draft writes. Support bounded metadata-only received updates without rewriting MIME, turning received items into drafts or allowing arbitrary recipient/content changes. | Native source metadata operations complete with zero problems; exact source MIME/state remain unchanged, with stale/foreign/read-only writes rejected and restart retention verified. |
 
+| OL-061 | P0 | implemented / client verification pending | After encrypted attachment WriteStream and SaveChangesAttachment succeed for 3 MiB, native Save calls full-message FastTransferSourceCopyTo (`0x4d`, flags `0x2000`). Its former 2 MiB in-memory snapshot rejects with `0x8007000e`, and Outlook displays a fallback-folder save prompt. Snapshot downloads now use encrypted chunks with bounded context descriptors and atom-safe reads. | Fresh native 3 MiB save/reopen/send/receive/download completes, exact hashes match, source snapshots survive concurrent replacement, and leases reclaim correctly. Evidence: `large-retry-native-save-full-diagnostics.log`, `large-retry-native-save.png` and `outlook-large-fast-transfer-before.log`. |
+
 
 ## Completed bootstrap fixes
 
@@ -249,3 +251,10 @@ The final staging stage passes **281 full workspace tests**, including **149 MAP
 3. Implement and accept contacts, calendar, recurrence/timezones, meetings, tasks and reminders (OL-009), followed by full cached/offline synchronization and reconciliation (OL-002).
 4. Complete shared/delegate permissions, sending, rules, automatic replies and scheduling availability (OL-010/018).
 5. Complete network/idle/restart/uncertain-write/quota/restore recovery and repeat stability runs, then close the final matrix only when every required gate has native evidence (OL-003/011/019/013).
+
+
+Stage `4f3fd64` deploys with all 72 module hashes verified and strict readiness. A fresh Outlook process inserts the retained 3 MiB fixture. Large WriteStream, SetStreamSize and SaveChangesAttachment now succeed; Save then exposes OL-061 at full-message source FastTransfer. TellVersion/GetBuffer failures follow the missing source handle and are not counted as independent root causes. Outlook's default-folder fallback prompt is left unaccepted, and the ordinary API again finds no acknowledged large-message draft or submission. Evidence: `large-attachment-spool-deploy.log`, `large-retry-native-save-full-diagnostics.log`, `large-retry-native-save.png` and `outlook-store-audit-1794788339197.json`.
+
+Large FastTransfer source snapshots now serialize at most 32 MiB into the same encrypted chunk store, retaining only atom lengths/variable boundaries and a bounded descriptor in the context. GetBuffer reads a contiguous bounded range, preserves fixed-atom boundaries and releases the snapshot lease on completion. Complete local CopyTo can consume that snapshot without depending on in-memory part buffers. The attachment stream limit remains 23 MiB; wider snapshot representation does not raise write limits. The existing excessive-snapshot test now uses a source whose Unicode representation exceeds the 32 MiB limit. A new native-flags 3 MiB binary snapshot test fails before this change and passes afterward, proving exact original bytes after the source MIME is replaced. **150 MAPI tests pass**; native acceptance remains pending deployment. Evidence: `outlook-large-fast-transfer-before.log` and `outlook-large-fast-transfer-tests.log`.
+
+The FastTransfer snapshot stage passes **282 full workspace tests**, with no skips. Evidence: `continue-coremx-regressions.log`.

@@ -722,7 +722,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x69:
                         put(op,await fastTransfer.source(mail,auth,object,op,(target,tag,cache)=>property(mail,box,target,tag,cache)));break;
                     case 0x4e:
-                        body.bytes(fastTransfer.read(object,op.bufferSize,available-15));break;
+                        body.bytes(await fastTransfer.read(object,op.bufferSize,available-15,mail,auth));break;
                     case 0x86:
                         if(!['ftdownload','ftupload'].includes(object.type))fail();
                         object.peerVersion=op.version;break;

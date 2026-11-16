@@ -2,6 +2,7 @@
 const {Writer,ansi}=require('./mapi-binary');
 const names=require('./mapi-names'),addresses=require('./mapi-message-addresses'),attachments=require('./mapi-attachments');
 const messageProperties=require('./mapi-message-properties');
+const spool=require('./mapi-spool');
 const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI FastTransfer unavailable'),{mapiCode:code});};
 const MESSAGE_TAGS=[0x001a001f,0x300b0102,0x00170003,0x00360003,0x0037001f,0x003d001f,0x0e1d001f,0x0e070003,0x0e080003,
     0x0e1b000b,0x0e04001f,0x0e03001f,0x0e02001f,0x0c1a001f,0x0c1e001f,0x0c1f001f,0x0c190102,0x0c1d0102,
@@ -19,7 +20,7 @@ class Builder {
     add(bytes,variable=false) {
         if(!bytes.length)return;
         this.size+=bytes.length;
-        if(this.size>2*1024*1024||this.parts.length>=32768)fail(0x8007000e);
+        if(this.size>spool.MAX||this.parts.length>=32768)fail(0x8007000e);
         this.parts.push({bytes,variable});
     }
     marker(tag){this.add(new Writer().u32(tag).finish());}
@@ -108,25 +109,35 @@ async function source(mail,auth,object,op,property) {
         }
         if(scope.get(kind,object.id)?.revision!==before?.revision)fail(0x80040109);
     }
-    return {type:'ftdownload',parts:builder.parts,part:0,offset:0,totalBytes:builder.size,sentBytes:0};
+    const result={type:'ftdownload',parts:builder.parts,part:0,offset:0,totalBytes:builder.size,sentBytes:0};
+    if(builder.size>spool.THRESHOLD) {
+        const bytes=Buffer.concat(builder.parts.map(part=>part.bytes));
+        result.spool=await spool.write(mail,auth,bytes,bytes.length,undefined,spool.MAX);
+        result.parts=builder.parts.map(part=>({length:part.bytes.length,variable:part.variable}));
+    }
+    return result;
 }
-function read(context,requested,budget) {
+async function data(mail,auth,context) {
+    return context.spool?spool.range(mail,auth,context.spool,0,context.totalBytes):Buffer.concat(context.parts.map(part=>part.bytes));
+}
+async function read(context,requested,budget,mail,auth) {
     if(context.type!=='ftdownload')fail(0x80070057);
     if(!requested)fail(0x80070057);
-    const limit=Math.min(requested,32768,Math.max(0,budget)),chunks=[];let used=0;
+    const limit=Math.min(requested,32768,Math.max(0,budget)),chunks=[],start=context.sentBytes;let used=0;
     while(context.part<context.parts.length) {
-        const part=context.parts[context.part],remaining=part.bytes.length-context.offset,space=limit-used;
+        const part=context.parts[context.part],length=part.length??part.bytes.length,remaining=length-context.offset,space=limit-used;
         if(!space||(!part.variable&&remaining>space))break;
-        const size=Math.min(remaining,space);chunks.push(part.bytes.subarray(context.offset,context.offset+size));
+        const size=Math.min(remaining,space);if(!context.spool)chunks.push(part.bytes.subarray(context.offset,context.offset+size));
         context.offset+=size;used+=size;context.sentBytes+=size;
-        if(context.offset===part.bytes.length){context.part++;context.offset=0;}
+        if(context.offset===length){context.part++;context.offset=0;}
     }
+    const bytes=context.spool?await spool.range(mail,auth,context.spool,start,used):Buffer.concat(chunks);
     const done=context.part===context.parts.length;
-    if(done){context.parts=[];context.part=0;context.offset=0;}
-    return new Writer().u16(done?3:used?1:2).u16(0).u16(0).u8(0).u16(used).bytes(Buffer.concat(chunks)).finish();
+    if(done){context.parts=[];context.part=0;context.offset=0;delete context.spool;}
+    return new Writer().u16(done?3:used?1:2).u16(0).u16(0).u8(0).u16(used).bytes(bytes).finish();
 }
 function tags(scope,object) {
     return object.type==='attachment'?ATTACHMENT_TAGS:[...MESSAGE_TAGS,...(object.associated
         ?[...(object.propertyTypes||[])].map(([id,type])=>id*65536+type):messageProperties.tags(scope,object)),...(object.streamValues?.keys()||[])];
 }
-module.exports={source,read,tags};
+module.exports={source,read,tags,data};

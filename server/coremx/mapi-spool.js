@@ -4,16 +4,16 @@
 // only bounded descriptors live in a MAPI context. Upload leases protect chunks
 // until the handle is released or ordinary upload expiry/maintenance runs.
 const crypto=require('node:crypto');
-const CHUNK=64*1024,THRESHOLD=128*1024,LIMIT=23*1024*1024;
+const CHUNK=64*1024,THRESHOLD=128*1024,LIMIT=23*1024*1024,MAX=32*1024*1024;
 const is=value=>value?.mapiSpool===true;
 const length=value=>is(value)?value.size:value.length;
 const fail=(code=0x8007000e)=>{throw Object.assign(new Error('MAPI encrypted staging unavailable'),{mapiCode:code});};
 function check(auth,value) {
-    if(!is(value)||value.mailbox!==auth.mailbox.id||typeof value.id!=='string'||!Number.isSafeInteger(value.size)||value.size<0||value.size>LIMIT||
-        !Array.isArray(value.chunks)||value.chunks.length>Math.ceil(LIMIT/CHUNK))fail(0x80070005);
+    if(!is(value)||value.mailbox!==auth.mailbox.id||typeof value.id!=='string'||!Number.isSafeInteger(value.size)||value.size<0||value.size>MAX||
+        !Array.isArray(value.chunks)||value.chunks.length>Math.ceil(MAX/CHUNK))fail(0x80070005);
 }
 async function range(mail,auth,value,start,count) {
-    if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(count)||count<0||count>LIMIT)fail(0x80070057);
+    if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(count)||count<0||count>MAX)fail(0x80070057);
     if(!is(value))return value.subarray(start,start+count);
     check(auth,value);
     const end=Math.min(value.size,start+count),result=Buffer.alloc(Math.max(0,end-start));
@@ -26,8 +26,8 @@ async function range(mail,auth,value,start,count) {
     }
     return result;
 }
-async function write(mail,auth,previous,size,patch) {
-    if(!Number.isSafeInteger(size)||size<0||size>LIMIT)fail(0x80040305);
+async function write(mail,auth,previous,size,patch,limit=LIMIT) {
+    if(!Number.isSafeInteger(limit)||limit>MAX||!Number.isSafeInteger(size)||size<0||size>limit)fail(0x80040305);
     if(patch&&(!Number.isSafeInteger(patch.position)||patch.position<0||!Buffer.isBuffer(patch.data)||patch.position+patch.data.length>size))fail(0x80070057);
     if(is(previous))check(auth,previous);
     const scope=mail.store.forMailbox(auth.mailbox.id),id=is(previous)?previous.id:crypto.randomUUID(),now=Date.now();
@@ -68,4 +68,4 @@ async function cleanup(mail,auth,session) {
     const scope=mail.store.forMailbox(auth.mailbox.id),orphaned=scope.list('uploads',item=>item.mapiSpool&&item.mapiContext===session.id&&!live.has(item.id));
     if(orphaned.length)await scope.transaction('mapi-spool-release:'+crypto.randomUUID(),()=>orphaned.map(item=>({collection:'uploads',id:item.id,value:null})));
 }
-module.exports={is,length,range,write,cleanup,CHUNK,THRESHOLD,LIMIT};
+module.exports={is,length,range,write,cleanup,CHUNK,THRESHOLD,LIMIT,MAX};
