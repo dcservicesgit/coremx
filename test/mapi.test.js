@@ -3804,6 +3804,27 @@ test('native daily and weekly calendar recurrences persist in the shared model, 
  assert.equal(recurrence.encode(item.calendar),undefined);assert.equal(codec.toEas(item.calendar).some(n=>n.name==='Calendar:Recurrence'),false);assert.equal(c.f.scope.list('outbox').length,0);
 });
 
+test('unsupported cached synchronization requests return individual ROP errors without aborting ordinary requests or acknowledging state',async t=>{
+ const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'ICS rejection guard'],[0x1000001f,'Retain exact acknowledged content']]));await c.save();
+ const before=c.f.scope.list('messages')[0],sequence=c.f.store.sequence;
+ await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,'mapi_ipm')).u8(0));
+ const requests=[
+  [0x70,new Writer().u8(3).u8(2).u8(1).u16(1).u16(0).u32(1).u16(0),3],
+  [0x70,new Writer().u8(3).u8(1).u8(1).u16(0x21).u16(5).u8(8).u32(0x0037001f).u32(0xf).u16(1).u32(0x1000001f),3],
+  [0x75,new Writer().u32(0x40170003).u32(32),2],
+  [0x76,new Writer().u32(3).bytes(Buffer.from([0,0,0])),2],
+  [0x77,new Writer(),2],[0x82,new Writer().u8(3),3],[0x7e,new Writer().u8(3).u8(1),3]
+ ];
+ for(const [id,fields,index]of requests) {
+  const request=new Writer().u8(id).u8(0).u8(2).bytes(fields.finish()).u8(4).u8(0).u8(2).u8(4).u8(0).finish();
+  const response=ropResponse((await c.call('Execute',executeBody(request,c.handles))).body),r=response.operations;
+  assert.equal(r.u8(),id);assert.equal(r.u8(),index);assert.equal(r.u32(),0x80040102);
+  assert.equal(r.u8(),4);assert.equal(r.u8(),4);assert.equal(r.u32(),0);assert.ok(r.u32()>0);r.end();
+  assert.equal(response.handles[3],0xffffffff);assert.notEqual(response.handles[4],0xffffffff);
+  assert.deepEqual(c.f.scope.get('messages',before.id),before);assert.equal(c.f.store.sequence,sequence);
+ }
+});
+
 test('known unsupported embedded-message requests return a framed ROP error and retain the enclosing message',async t=>{
  const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'Embedded request guard'],[0x1000001f,'Keep exact acknowledged notes']]));await c.save();
  const before=c.f.scope.list('messages')[0],sequence=c.f.store.sequence;

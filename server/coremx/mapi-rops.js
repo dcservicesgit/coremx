@@ -86,6 +86,19 @@ function decode(bytes) {
         const op = { start:r.offset,id: r.u8(), logon: r.u8(), input: r.u8() };
         try {
         switch (op.id) {
+            case 0x70:
+                op.output=r.u8();op.synchronizationType=r.u8();op.sendOptions=r.u8();op.synchronizationFlags=r.u16();
+                op.synchronizationRestriction=Buffer.from(r.take(r.u16()));op.synchronizationExtraFlags=r.u32();op.tags=tags(r,4096);break;
+            case 0x75:
+                op.stateProperty=r.u32();op.stateSize=r.u32();break;
+            case 0x76:
+                op.stateData=Buffer.from(r.take(r.u32()));break;
+            case 0x77:
+                break;
+            case 0x82:
+                op.output=r.u8();break;
+            case 0x7e:
+                op.output=r.u8();op.contentsCollector=r.u8();break;
             case 0x1f:
                 op.message=r.u64();break;
             case 0x33:
@@ -738,7 +751,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             propertyProblems: op.propertyProblems ?? null,
             notificationTypes:op.notificationTypes??null,wholeStore:op.wholeStore??null,messageScoped:op.id===0x29?!!op.message:null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null,
-            level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null
+            level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null,
+            synchronizationType:op.synchronizationType??null,synchronizationFlags:op.synchronizationFlags??null,
+            synchronizationExtraFlags:op.synchronizationExtraFlags??null,synchronizationRestrictionBytes:op.synchronizationRestriction?.length??null,
+            stateProperty:op.stateProperty??null,stateSize:op.stateSize??op.stateData?.length??null
         });
         // MS-OXCROPS 2.2.6.9.2 uses the SetMessageStatus response ID for Get too.
         const responseId=op.id===0x1f?0x20:op.id;
@@ -798,6 +814,16 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             } else {
                 const object = get(op);
                 switch (op.id) {
+                    case 0x70:
+                    case 0x75:
+                    case 0x76:
+                    case 0x77:
+                    case 0x82:
+                    case 0x7e:
+                        // Decode known ICS requests to preserve Execute framing.
+                        // Do not acknowledge synchronization until its complete
+                        // download/import semantics are implemented.
+                        fail();break;
                     case 0x1f: {
                         if(object.type!=='folder')fail(0x4b9);
                         const folder=folders(scope).find(folder=>folder.id===object.id);
