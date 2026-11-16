@@ -42,7 +42,7 @@ class Builder {
                 // FastTransfer counts are DWORDs; fixed atoms cannot be split.
                 this.add(w.u32(bytes.length).finish());this.add(bytes,true);return;
             }
-            if(base===2)w.u16(entry);else if(base===3)w.u32(entry);else if(base===11)w.u16(entry?1:0);
+            if(base===2)w.u16(entry);else if(base===3)w.u32(entry);else if(base===5&&Number.isFinite(entry))w.f64(entry);else if(base===11)w.u16(entry?1:0);
             else if([20,64].includes(base))w.u64(entry);else if(base===72)w.bytes(entry);else fail();
             this.add(w.finish());
         };

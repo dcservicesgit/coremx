@@ -2564,6 +2564,24 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
 
+test('native Outlook follow-up Floating64 metadata survives wire reads, restart and split FastTransfer without altering received MIME',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),definition={nameKind:0,guid:'0320060000000000c000000000000046',lid:0x8102};
+    const registered=await c.rop(0x56,0,nameRequest([definition]));registered.r.u16();const id=registered.r.u16(),tag=id*65536+5;
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    const number=Buffer.alloc(8);number.writeDoubleLE(0.375);const entries=new Writer().u16(1).u32(tag).bytes(number).finish();
+    assert.equal((await c.rop(10,1,new Writer().u16(entries.length).bytes(entries))).r.u16(),0);assert.equal(c.f.scope.get('messages',message.id).mapiProperties,undefined);await c.save();
+    const get=await c.rop(7,1,new Writer().u16(32768).u16(1).u16(2).u32(tag).u32(id*65536));assert.equal(get.r.u8(),1);assert.equal(get.r.u8(),0);assert.equal(get.r.take(8).readDoubleLE(),0.375);assert.equal(get.r.u16(),5);assert.equal(get.r.u8(),0);assert.equal(get.r.take(8).readDoubleLE(),0.375);get.r.end();
+    await c.f.store.checkpoint();await c.f.restart();assert.equal(c.f.scope.get('messages',message.id).blob,message.blob);
+    assert.equal(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:message.id},tag),0.375);
+    const next=await mailboxSession(t,c.f);await next.draft();await next.rop(0x53,1,new Writer().u8(2).u8(2).u8(0));
+    const transfer=new Writer().u32(0x81230005).bytes(Buffer.from(definition.guid,'hex')).u8(0).u32(definition.lid).bytes(number).finish();
+    for(let offset=0;offset<transfer.length;offset+=3)await uploadPut(next,transfer.subarray(offset,offset+3));await next.save();
+    const copy=c.f.scope.list('messages',m=>m.id!==message.id)[0];assert.equal(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:copy.id},tag),0.375);
+    await next.rop(0x4d,1,ftFields(0x4d));const downloaded=await ftAll(next),expected=new Writer().u32(tag).bytes(Buffer.from(definition.guid,'hex')).u8(0).u32(definition.lid).bytes(number).finish();assert.ok(downloaded.includes(expected),'FastTransfer source preserves named DOUBLE wire bytes');
+    const encode=require('../server/coremx/mapi-object-properties');for(const bad of [NaN,Infinity,-Infinity]){assert.equal(encode.encode({tag,value:bad}),null);const raw=Buffer.alloc(8);raw.writeDoubleLE(bad);assert.throws(()=>require('../server/coremx/mapi-compose').value(new Reader(raw),5),{mapiCode:0x80070057});}
+    assert.equal(Object.is(encode.decode(encode.encode({tag,value:-0})),-0),true);assert.throws(()=>require('../server/coremx/mapi-compose').value(new Reader(number.subarray(0,7)),5),/Truncated/);
+});
+
 test('Outlook ordinary message metadata survives save, restart, typed reads and deletion without altering provider identities',async t=>{
     const c=await mailboxSession(t);await c.draft();
     const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'12345678123456781234567812345678',name:'Ordinary message values'}]));registered.r.u16();const named=registered.r.u16();

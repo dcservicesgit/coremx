@@ -24,6 +24,11 @@ function value(r, type) {
         case 3:
         case 10:
             return r.u32();
+        case 5: {
+            const n=r.f64();
+            if(!Number.isFinite(n))throw Object.assign(new Error('Invalid MAPI floating-point property'),{mapiCode:0x80070057});
+            return n;
+        }
         case 11:
             return !!r.u8();
         case 20:

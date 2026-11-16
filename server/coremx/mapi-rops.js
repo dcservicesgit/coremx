@@ -470,6 +470,8 @@ function encodeValue(tag, value) {
             return w.u16(Number(value)).finish();
         case 3:
             return w.u32(Number(value)).finish();
+        case 5:
+            return typeof value==='number'&&Number.isFinite(value)?w.f64(value).finish():null;
         case 11:
             return w.u8(value ? 1 : 0).finish();
         case 20:
@@ -500,7 +502,7 @@ async function row(mail, box, object, columns, limit = 32768,cache = {},diagnost
         if (!properties.has(tag)) {
             let actual=tag,value;
             if(unspecified) {
-                const strings=unicode?[31,30]:[30,31],multipleStrings=unicode?[0x101f,0x101e]:[0x101e,0x101f],types=[...strings,258,3,11,20,64,72,2,...multipleStrings,0x1003,0x1002,0x1014,0x1040,0x1048,0x1102,251];
+                const strings=unicode?[31,30]:[30,31],multipleStrings=unicode?[0x101f,0x101e]:[0x101e,0x101f],types=[...strings,258,3,5,11,20,64,72,2,...multipleStrings,0x1003,0x1002,0x1014,0x1040,0x1048,0x1102,251];
                 for(const type of types){const candidate=((tag&0xffff0000)|type)>>>0;value=await property(mail,box,object,candidate,cache);if(value!==undefined){actual=candidate;break;}}
             } else value=await property(mail,box,object,tag,cache);
             properties.set(tag,{actual,value});
@@ -993,7 +995,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         const valid=(current,candidate)=>candidate.type==='logon' ? candidate.id===box.id : candidate.type==='folder'&&folders(current).some(f=>f.id===candidate.id);
                         const present=async tag=>{
                             const cache={};
-                            for(const type of new Set([tag&0xffff,2,3,11,20,30,31,64,72,258,0x101f,0x1102])) {
+                            for(const type of new Set([tag&0xffff,2,3,5,11,20,30,31,64,72,258,0x101f,0x1102])) {
                                 if(await property(mail,box,object,((tag>>>16)*65536)+type,cache)!==undefined)return true;
                             }
                             return false;

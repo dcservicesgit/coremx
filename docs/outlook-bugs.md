@@ -109,6 +109,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-073 | P0 | accepted | A native 14-column ResolveNames request reports one match and a permanent identity but lacks TransmittableDisplayName (`0x3a20`), SendRichInfo (`0x3a40`) and SendInternetEncoding (`0x3a71`). Return the authoritative name, no TNEF/RTF/OLE capability and provider-selected MIME encoding. The initial empty-To observation used UI Automation; keyboard input retains the recipient without another server lookup, so the empty-To cause is unproven. | Actual uncached Check Names keeps the intended resolved recipient with no missing requested properties; native keyboard lookup/save/send and independent exact delivery remain correct. Evidence: `resolver-probe-native-check.png`, `resolver-probe-native-diagnostics.log`, `resolve-transport-properties-before.log`. |
 
+| OL-074 | P0 | in progress | Native Follow Up / Today reports “The operation failed.” The real SetProperties request is rejected while decoding PtypFloating64 (`0x0005`); subsequent fallback metadata/body operations cannot complete the flag. | Actual native flag/set/complete/clear persists, agrees with webmail and survives restart without changing the original received MIME. Baseline: `flags-native-today-click.png`, `flags-native-today-failure-diagnostics.log`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |

@@ -31,6 +31,9 @@ class Reader {
     u64() {
         return this.take(8).readBigUInt64LE();
     }
+    f64() {
+        return this.take(8).readDoubleLE();
+    }
     string(unicode = false, max = 4096) {
         const start = this.offset,
             width = unicode ? 2 : 1;
@@ -76,6 +79,11 @@ class Writer {
     u64(n) {
         const b = Buffer.alloc(8);
         b.writeBigUInt64LE(BigInt(n));
+        return this.bytes(b);
+    }
+    f64(n) {
+        const b = Buffer.alloc(8);
+        b.writeDoubleLE(n);
         return this.bytes(b);
     }
     string(value, unicode = false) {

@@ -20,6 +20,10 @@ function encode(property) {
     }
     if (([258,72].includes(type) || (type===251&&validServerId(value))) && Buffer.isBuffer(value)) return { type, encoding:'base64', value:value.toString('base64') };
     if ([20,64].includes(type) && typeof value === 'bigint') return { type, encoding:'integer64', value:value.toString() };
+    if(type===5 && typeof value==='number' && Number.isFinite(value)) {
+        const bytes=Buffer.alloc(8);bytes.writeDoubleLE(value);
+        return {type,encoding:'floating64',value:bytes.toString('base64')};
+    }
     if (([2,3].includes(type) && Number.isInteger(value)) || (type === 11 && typeof value === 'boolean') ||
         ([30,31].includes(type) && typeof value === 'string')) return { type, value };
     return null;
@@ -33,6 +37,11 @@ function read(scope, object, tag) {
     return decode(value);
 }
 function decode(value) {
+    if(value.encoding==='floating64') {
+        const bytes=Buffer.from(value.value,'base64');
+        if(value.type!==5||bytes.length!==8||!Number.isFinite(bytes.readDoubleLE()))fail(0x80070057);
+        return bytes.readDoubleLE();
+    }
     if (value.encoding==='base64') return Buffer.from(value.value,'base64');
     if (value.encoding==='integer64') return BigInt(value.value);
     if (value.encoding==='multi') return value.value.map(decode);

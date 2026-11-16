@@ -24,6 +24,7 @@ function token(r) {
     const multi=!!(type&0x1000),base=type&~0x1000;
     const scalar=()=>{
         if(base===2)return r.u16();if(base===3)return r.u32();if(base===11){const n=r.u16();if(n>1)fail(0x80070057);return !!n;}
+        if(base===5){const value=r.f64();if(!Number.isFinite(value))fail(0x80070057);return value;}
         if([20,64].includes(base))return r.u64();if(base===72)return Buffer.from(r.take(16));
         if([30,31,258,0x84b0,0x84e4,0xfde9].includes(base)) {
             const length=r.u32();if(length>LIMIT)fail(0x8007000e);const bytes=r.take(length);
