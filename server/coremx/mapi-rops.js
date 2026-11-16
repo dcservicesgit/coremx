@@ -349,7 +349,10 @@ async function property(mail, box, object, tag, cache = {}) {
     const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
         : object.type === 'message' ? messageRecord.get(scope,object) : box;
     if(id===0x3007&&['message','folder'].includes(object.type)) {
-        const at=require('./mapi-change-tracking').createdAt(identityItem)||object.createdAt||(object.type==='folder'?box.recordedAt:undefined);
+        // Virtual folders originate with the mailbox's immutable default
+        // folders; mailbox.recordedAt changes whenever quota/usage changes.
+        const origin=identityItem?.virtual?scope.list('folders',folder=>folder.type===2)[0]:identityItem;
+        const at=require('./mapi-change-tracking').createdAt(origin)||object.createdAt;
         return (tag&0xffff)===64&&at?(BigInt(Date.parse(at))+11644473600000n)*10000n:undefined;
     }
     if(id===0x3008&&object.type==='message'&&!identityItem&&object.createdAt)

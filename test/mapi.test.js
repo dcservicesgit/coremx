@@ -3581,6 +3581,11 @@ test('Outlook Contacts reject excessive or wrong-type categories and never reviv
 test('Outlook message creation times exist before save and remain durable across mail and Contact edits',async t=>{
     let c=await mailboxSession(t);const filetime=date=>(BigInt(Date.parse(date))+11644473600000n)*10000n;
     const get=async(input,tag)=>{const r=(await c.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0,'Required creation timestamp');const time=r.u64();r.end();return time;};
+    const rootCreated=box=>require('../server/coremx/mapi-rops').property(c.f.mail,box,{type:'folder',id:'mapi_root'},0x30070040);
+    const virtualCreated=await rootCreated(c.f.store.get('mailboxes',c.f.box.id));
+    await new Promise(resolve=>setTimeout(resolve,5));
+    await c.f.store.transaction('creation-quota-update',store=>[{collection:'mailboxes',id:c.f.box.id,value:{...store.get('mailboxes',c.f.box.id),quotaBytes:c.f.box.quotaBytes+1}}]);
+    assert.equal(await rootCreated(c.f.store.get('mailboxes',c.f.box.id)),virtualCreated,'Virtual folder creation must not follow mailbox quota changes');
     for(const type of [3,9]) {
         const folder=c.f.scope.list('folders',f=>f.type===type)[0];await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
         const created=await get(1,0x30070040);assert.equal(await get(1,0x30080040),created);
