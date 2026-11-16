@@ -690,7 +690,13 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                 const name=named.names(scope,[p.tag>>>16])[0];
                 if(name?.nameKind!==0||!['90dad86e0b451b1098da00aa003f1305','0220060000000000c000000000000046','0820060000000000c000000000000046'].includes(name.guid))return [];
                 const b=p.value;
-                return [{tag:p.tag.toString(16),guid:name.guid,lid:name.lid,size:b.length,header:b.length>=16&&b.subarray(0,16).equals(Buffer.from('040000008200e00074c5b7101a82e008','hex')),
+                const tz=name.guid==='0220060000000000c000000000000046'&&[0x825e,0x825f].includes(name.lid)&&b.length>=10;
+                const offset=tz?10+2*b.readUInt16LE(6):0;
+                const rule=tz&&b.length>=offset+66?b.subarray(offset,offset+66):null;
+                return [{timezone:tz?{version:b[0],minor:b[1],header:b.readUInt16LE(2),reserved:b.readUInt16LE(4),chars:b.readUInt16LE(6),
+                    rules:offset<=b.length?b.readUInt16LE(offset-2):null,keyHasNull:offset<=b.length?Array.from({length:b.readUInt16LE(6)},(_,i)=>b.readUInt16LE(8+i*2)).includes(0):null,
+                    rule:rule?{version:rule[0],minor:rule[1],reserved:rule.readUInt16LE(2),flags:rule.readUInt16LE(4),year:rule.readUInt16LE(6),xNonzero:rule.subarray(8,22).some(Boolean),
+                        biases:[22,26,30].map(i=>rule.readInt32LE(i)),standard:Array.from({length:8},(_,i)=>rule.readUInt16LE(34+i*2)),daylight:Array.from({length:8},(_,i)=>rule.readUInt16LE(50+i*2))}:null}:null,tag:p.tag.toString(16),guid:name.guid,lid:name.lid,size:b.length,header:b.length>=16&&b.subarray(0,16).equals(Buffer.from('040000008200e00074c5b7101a82e008','hex')),
                     exception:b.length>=20&&b.subarray(16,20).some(Boolean),reserved:b.length>=36&&b.subarray(28,36).some(Boolean),dataSize:b.length>=40?b.readUInt32LE(36):null}];
             }):null,
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
