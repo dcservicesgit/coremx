@@ -1377,6 +1377,12 @@ test('Outlook NSPI SeekEntries errors retain STAT and never leak hidden or inval
     }
     assert.equal((await c.call('SeekEntries',new Writer().u32(0).u8(0).u8(255).u32(0x3001001f).u8(2).finish(),{target:'/mapi/nspi/'})).headers['x-responsecode'],'12');
 });
+test('Outlook NSPI QueryRows consumes negative movement when returning rows and cannot repeat the GAL at end',async t=>{
+    const c=await client(t);for(const name of ['aaron','bob','zoe'])await c.f.mail.createMailbox({email:name+'@example.test',owner:name});await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const request=stat=>{const w=new Writer().u32(2).u8(255);for(const n of stat)w.u32(n>>>0);return w.u32(0).u32(20).u8(255).u32(1).u32(0x39fe001f).u32(0).finish();};
+    const stat=[0,0,2,-4,4,4,1252,2057,1033],first=seekResponse((await c.call('QueryRows',request(stat),{target:'/mapi/nspi/'})).body);assert.equal(first.error,0);assert.equal(first.rows.length,4);assert.equal(first.stat[2],2);assert.equal(first.stat[3],0);assert.equal(first.stat[4],4);assert.equal(first.stat[5],4);
+    const next=seekResponse((await c.call('QueryRows',request(first.stat),{target:'/mapi/nspi/'})).body);assert.equal(next.error,0);assert.deepEqual(next.rows,[]);assert.equal(next.stat[3],0);assert.equal(next.stat[2],2);
+});
 function updateStatRequest(stat,delta=true) {
     const w=new Writer().u32(12345).u8(stat?255:0);if(stat)for(const n of stat)w.u32(n>>>0);return w.u8(delta?255:0).u32(0).finish();
 }

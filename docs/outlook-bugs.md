@@ -97,6 +97,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-068 | P0 | implemented / client verification pending | Native Name Only search calls unsupported SeekEntries and displays an Exchange connection error. Implement display-name lower-bound lookup, implicit/explicit sorted table positions, optional real rows and unchanged STAT on error. | Native Name Only typing positions the list without an error; wire regressions cover exact/in-between/end searches, bounded explicit tables, nullable values, visibility and unchanged error state. Evidence: `address-template-native-name-prefix.png`, `directory-native-name-only-diagnostics.log`. |
 
+| OL-069 | P0 | implemented / client verification pending | SeekEntries succeeds, but the native Name Only list repeats the four visible entries. QueryRows returns rows after applying a negative Delta without adding the returned row count to the output Delta, so subsequent reads move backward again. Follow the specified QueryRows/UpdateStat movement rule and retain explicit-table state. | Native Name Only shows each real directory entry once; repeated implicit end reads cannot return the same entries, negative movement is consumed correctly and explicit table STAT stays unchanged. Evidence: `address-seek-native-prefix.png`, `directory-seek-native-diagnostics.log`, `directory-query-delta-before.log`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |
