@@ -3444,3 +3444,14 @@ test('Outlook contact reopen advertises its persisted named properties and coher
     assert.equal(opened.u8(),1,'Persisted canonical named email is advertised on OpenMessage');
     assert.equal(await get(c.f.mail,c.f.box,object,0x0e1f000b),true);assert.equal(await get(c.f.mail,c.f.box,object,0x10160003),2);
 });
+
+test('native contact notifications identify canonical fields changed by shared and mobile clients',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],w=require('../server/coremx/wbxml');
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[0x3a16001f,'Original']]));await c.save();
+    let item=c.f.scope.list('messages')[0];await c.rop(0x29,0,new Writer().u8(2).u16(16).u8(0).u64(fid(c.f.box,item.folder)).u64(fid(c.f.box,item.id)));
+    await new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).contacts({action:'save',id:item.id,revision:item.revision,firstName:'Zoë',company:'Shared edit'});
+    const tags=async()=>{const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;assert.equal(r.u8(),0x2a);r.u32();r.u8();assert.equal(r.u16(),0x8010);r.u64();r.u64();const result=new Set();for(let i=r.u16();i;i--)result.add(r.u32());r.end();return result;};
+    let changed=await tags();assert.ok(changed.has(0x3a16001f));assert.ok(changed.has(0x65e20102));assert.ok(!changed.has(0x10090102));
+    await c.f.scope.transaction('mobile-contact-note-notification',s=>{const current=s.get('messages',item.id);return [{collection:'messages',id:item.id,value:{...current,applicationData:[...current.applicationData,w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Mobile notes — 🌍'))]}}];});
+    changed=await tags();for(const tag of [0x1000001f,0x10090102,0x0e1f000b,0x10160003])assert.ok(changed.has(tag));
+});

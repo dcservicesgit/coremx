@@ -84,7 +84,8 @@ function change(mail,session,record,previous=[]) {
         const type = !before ? 4 : !after ? 8
             : (message ? before.folder!==after.folder : folderParent(before)!==folderParent(after)) ? 0x20 : 0x10;
         const scope=mail.store.forMailbox(box.id),countFolders=new Set();
-        const changedTags=kind==='messages'&&type===0x10?require('./mapi-message-labels').changedTags(scope,before,after):[];
+        const changedTags=kind==='messages'&&type===0x10?[...new Set([
+            ...require('./mapi-message-labels').changedTags(scope,before,after),...require('./mapi-contacts').changedTags(scope,before,after)])]:[];
         if(message) {
             // Hierarchy rows cache folder counts even when the folder record
             // itself did not change. Invalidate their containing hierarchy.

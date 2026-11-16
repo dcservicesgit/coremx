@@ -165,4 +165,18 @@ function tags(scope,object) {
     const ids=scope.list('mapiNamedProperties').filter(name=>name.guid===ADDRESS&&name.nameKind===0&&namedFields.has(name.lid)).map(name=>name.propertyId);
     return [...fields.keys(),...ids,0x3001].map(id=>id*65536+31).concat(0x10090102);
 }
-module.exports={record,active,prepare,read,set,remove,save,tags,ADDRESS};
+function changedTags(scope,before,after) {
+    if(!before||!after||!record(scope,after))return [];
+    const old=root(before),next=root(after),result=[];
+    for(const [id,field]of fields)if(value(old,field)!==value(next,field))result.push(id*65536+31);
+    for(const entry of scope.list('mapiNamedProperties',name=>name.nameKind===0&&name.guid===ADDRESS&&namedFields.has(name.lid))) {
+        const field=namedFields.get(entry.lid);if(value(old,field)!==value(next,field))result.push(entry.propertyId*65536+31);
+    }
+    if(display(old)!==display(next))result.push(0x3001001f,0x0037001f,0x0e1d001f);
+    if(bodyHash(child(old,'AirSyncBase:Body'))!==bodyHash(child(next,'AirSyncBase:Body')))
+        result.push(0x1000001f,0x10090102,0x10130102,0x0e1f000b,0x10160003);
+    for(const [id,key]of [[0x0036,'contactSensitivity'],[0x0017,'contactImportance']])
+        if(before[key]!==after[key])result.push(id*65536+3);
+    return [...new Set(result)];
+}
+module.exports={record,active,prepare,read,set,remove,save,tags,changedTags,ADDRESS};

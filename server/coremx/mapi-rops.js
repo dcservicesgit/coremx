@@ -661,6 +661,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             tableFolderType:objects.get(handles[op.input])?.type==='table'?scope.get('folders',objects.get(handles[op.input]).folder)?.type??null:null,
             restrictionShape:mail.configuration?.mapiDiagnostics===true&&op.restriction?restrictionShape(op.restriction):null,
             propertyProblemTags:op.propertyProblemTags??null,
+            contactReadState:op.contactReadState??null,
             releaseIgnored:op.releaseIgnored??null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
@@ -1115,6 +1116,17 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if(!folders(scope).some(f=>f.id===object.id))fail(NOT_FOUND);
                         put(op,{type:'table',rules:true,folder:object.id,position:0,columns:[]});break;
                     case 0x07:
+                        if(mail.configuration?.mapiDiagnostics===true&&contacts.active(scope,object)) {
+                            const current=messageRecord.get(scope,object),canonical={type:'message',id:object.id},cache=readCache(object);
+                            const result={record:crypto.createHash('sha256').update(object.id).digest('hex').slice(0,12),
+                                revision:current?.revision,openedRevision:object.revision,dirty:!!object.dirty};
+                            for(const [tag,label]of [[0x3a16001f,'company'],[0x1000001f,'notes'],[0x10090102,'rtf']])if(op.tags.includes(tag)) {
+                                const actual=await property(mail,box,object,tag,cache),expected=await property(mail,box,canonical,tag,{});
+                                result[label+'Present']=actual!==undefined&&actual!=='';
+                                result[label+'Current']=Buffer.isBuffer(actual)&&Buffer.isBuffer(expected)?actual.equals(expected):actual===expected;
+                            }
+                            op.contactReadState=result;
+                        }
                         body.bytes(await row(mail, box, object, op.tags, op.limit,readCache(object),undefined,!!op.unicode));
                         break;
                     case 0x12:
