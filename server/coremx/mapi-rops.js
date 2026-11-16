@@ -329,6 +329,10 @@ async function property(mail, box, object, tag, cache = {}) {
     if (object.type === 'attachment') return attachment.property(mail, object, tag, cache, box);
     const scope = mail.store.forMailbox(box.id),
         id = tag >>> 16;
+    // PidTagParentDisplay exists only on search-results contents rows. Resolve
+    // the actual source folder rather than accepting saved client metadata.
+    if(id===0x0e05)return object.type==='message'&&object.searchResult&&object.tableRow&&[30,31].includes(tag&0xffff)
+        ?folders(scope).find(folder=>folder.id===messageRecord.get(scope,object)?.folder)?.name:undefined;
     if(object.type==='message'&&object.associated)return associated.property(scope,box,object,tag,cache);
     if (object.type === 'folder' && !folders(scope).some(folder => folder.id === object.id)) return undefined;
     const clientValue = objectProperties.read(scope, object, tag);
@@ -557,7 +561,7 @@ async function tableModel(scope, object, objects, mail, box) {
         items = [...parent.attachments.values()].map((file) => ({ ...file, type: 'attachment' }));
     } else if (!object.hierarchy && scope.get('folders',object.folder)?.searchFolder) {
         items=(await searchFolders.select(scope,scope.get('folders',object.folder),folders(scope),(m,tag,cache)=>property(mail,box,{type:'message',id:m.id},tag,cache)))
-            .map(m=>({type:'message',id:m.id}));
+            .map(m=>({type:'message',id:m.id,searchResult:true}));
     } else if(object.hierarchy) {
         const all=folders(scope),seen=new Set([object.folder]);
         const children=(parent,depth)=>all.filter(f=>f.parent===parent).map(f=>({type:'folder',id:f.id,depthLevel:depth}));
@@ -844,6 +848,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x30:
                         if(object.type!=='folder')fail();
                         await searchFolders.set(scope,object.id,op,folders,(all,id)=>lookup(all,box,id));
+                        // Include subscriptions created earlier in this same Execute,
+                        // which are not installed in session.objects until its reply.
+                        if(!(op.flags&1))notifications.searchComplete(session,box,object.id,objects);
                         break;
                     case 0x31: {
                         const folder=object.type==='folder' && scope.get('folders',object.id);

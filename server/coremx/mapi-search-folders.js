@@ -28,7 +28,7 @@ async function set(scope,folderId,op,folders,resolve) {
         const bytes=op.restrictionBytes.length ? op.restrictionBytes.toString('base64') : prior?.restriction;
         if(!targets?.length || !bytes)fail(0x80040605);
         if(targets.includes(folderId))fail(0x490);
-        return [{collection:'folders',id:folderId,value:{...folder,searchCriteria:{folders:targets,restriction:bytes,recursive:!!(op.flags&4)}}}];
+        return [{collection:'folders',id:folderId,value:{...folder,searchCriteria:{folders:targets,restriction:bytes,recursive:!!(op.flags&4),generation:crypto.randomUUID()}}}];
     });
 }
 module.exports={select,set};

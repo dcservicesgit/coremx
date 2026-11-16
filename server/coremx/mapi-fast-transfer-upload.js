@@ -112,7 +112,7 @@ async function put(mail,auth,context,objects,bytes,extended=false) {
     const response=new Writer().u16(1);if(extended)response.u32(0).u32(0);else response.u16(0).u16(0);
     return response.u8(0).u16(bytes.length).finish();
 }
-const IDENTITY=new Set([0x0fff,0x0ffb,0x0ff6,0x0ff9,0x0ffe,0x0ff4,0x0ff7,0x0e08,0x0e09,0x0e1b,0x3007,0x3008]);
+const IDENTITY=new Set([0x0fff,0x0ffb,0x0ff6,0x0ff9,0x0ffe,0x0ff4,0x0ff7,0x0e05,0x0e08,0x0e09,0x0e1b,0x3007,0x3008]);
 async function apply(mail,auth,object,continuing=false) {
     const upload=object.upload;if(!upload)return;
     if(upload.failed)fail(0x80040109);

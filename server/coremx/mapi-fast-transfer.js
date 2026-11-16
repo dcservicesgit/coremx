@@ -10,7 +10,7 @@ const MESSAGE_TAGS=[0x001a001f,0x300b0102,0x00170003,0x00360003,0x0037001f,0x003
     0x0e060040,0x00390040,0x30080040,0x1000001f,0x10130102,0x10160003,0x3fde0003];
 const ATTACHMENT_TAGS=[0x0e210003,0x37050003,0x370a0102,0x3704001f,0x3707001f,0x370e001f,0x3712001f,0x370b0003,
     0x37140003,0x7ffe000b,0x7fff000b,0x7ffa0003,0x7ffd0003,0x3703001f,0x30070040,0x30080040,0x37010102];
-const internal=tag=>((tag>>>16)>=0x6600&&(tag>>>16)<=0x67ff)||require('./mapi-change-tracking').PROVIDER.has(tag>>>16);
+const internal=tag=>(tag>>>16)===0x0e05||((tag>>>16)>=0x6600&&(tag>>>16)<=0x67ff)||require('./mapi-change-tracking').PROVIDER.has(tag>>>16);
 class Builder {
     constructor(scope,options) {
         this.options=options;this.parts=[];this.size=0;

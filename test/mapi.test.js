@@ -565,6 +565,60 @@ test('Outlook nested count restrictions limit their own child sets without Boole
     await assert.rejects(r.matches(count,()=>true),e=>e.mapiCode===0x80040102);
 });
 
+test('Outlook completed searches notify the exact subscription after durable configuration, including same-batch registration',async t=>{
+    const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const id=(await c.rop(0x1c,1,createFolderFields('Completion search',1,2,2))).r.u64();
+    const register=new Writer().u8(0x29).u8(0).u8(0).u8(3).u16(0x80).u8(0).u64(id).u64(0).finish();
+    const set=new Writer().u8(0x30).u8(0).u8(2).bytes(searchFields(equalsString(0x0037001f,'Absent'),[fid(c.f.box,inbox.id)]).finish()).finish();
+    const result=ropResponse((await c.call('Execute',executeBody(Buffer.concat([register,set]),c.handles))).body),r=result.operations;
+    assert.equal(r.u8(),0x29);assert.equal(r.u8(),3);assert.equal(r.u32(),0);
+    assert.equal(r.u8(),0x30);assert.equal(r.u8(),2);assert.equal(r.u32(),0);
+    assert.equal(r.u8(),0x2a);assert.equal(r.u32(),result.handles[3]);assert.equal(r.u8(),0);
+    assert.equal(r.u16(),0x80);assert.equal(r.u64(),id);r.end();
+    assert.ok(c.f.scope.list('folders',f=>f.searchFolder)[0].searchCriteria);
+    // Independent observers receive one completion from the committed change.
+    const observer=await mailboxSession(t,c.f);
+    await observer.rop(0x29,0,new Writer().u8(1).u16(0x80).u8(0).u64(id).u64(0));
+    await observer.rop(0x29,0,new Writer().u8(2).u16(0x80).u8(0).u64(fid(c.f.box,inbox.id)).u64(0));
+    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Still absent'),[fid(c.f.box,inbox.id)]));
+    const event=ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations;
+    assert.equal(event.u8(),0x2a);assert.equal(event.u32(),observer.handles[1]);event.u8();assert.equal(event.u16(),0x80);assert.equal(event.u64(),id);event.end();
+    await c.rop(0x30,2,searchFields(Buffer.alloc(0),[],1));
+    ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations.end();
+    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Rejected'),[1n]),0x8004010f);
+    ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations.end();
+});
+
+test('Outlook search result folder display is computed from each actual folder and cannot persist as message metadata',async t=>{
+    const c=await mailboxSession(t),first=await c.f.deliver('Found'),second=await c.f.deliver('Found');
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0],sent=c.f.scope.list('folders',f=>f.type===5)[0];
+    await c.f.scope.transaction('search-folder-display',current=>[{collection:'messages',id:second.id,value:{...current.get('messages',second.id),folder:sent.id,
+        mapiProperties:{3589:{type:31,value:'Spoofed folder'}}}}]);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    await c.rop(0x1c,1,createFolderFields('Display search',1,2,2));
+    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Found'),[fid(c.f.box,inbox.id),fid(c.f.box,sent.id)]));
+    await c.rop(5,2,new Writer().u8(3).u8(0));
+    await c.rop(0x12,3,new Writer().u8(0).u16(3).u32(0x0e05001f).u32(0x67480014).u32(0x674a0014));
+    const result=await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(10));result.r.u8();assert.equal(result.r.u16(),2);
+    for(const [item,folder]of [[first,inbox],[second,sent]]) {
+        assert.equal(result.r.u8(),1);assert.equal(result.r.u8(),0);assert.equal(result.r.string(true),folder.name);
+        assert.equal(result.r.u8(),0);assert.equal(result.r.u64(),fid(c.f.box,folder.id));assert.equal(result.r.u8(),0);assert.equal(result.r.u64(),fid(c.f.box,item.id));
+    }
+    await c.f.scope.transaction('rename-result-folder',current=>[{collection:'folders',id:sent.id,value:{...current.get('folders',sent.id),name:'Sent renamed'}}]);
+    await c.rop(0x18,3,new Writer().u8(0).u32(0).u8(0));
+    await c.rop(0x12,3,new Writer().u8(0).u16(1).u32(0x0e05001e));
+    const ansi=await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(10));ansi.r.u8();assert.equal(ansi.r.u16(),2);
+    for(const name of [inbox.name,'Sent renamed']){assert.equal(ansi.r.u8(),1);assert.equal(ansi.r.u8(),0);assert.equal(ansi.r.string(),name);}
+    await c.rop(3,0,new Writer().u8(5).u16(1252).u64(fid(c.f.box,sent.id)).u8(0).u64(fid(c.f.box,second.id)));
+    await c.rop(0x69,5,ftFields(0x69,[0x0e05001f],1,8,0,6));
+    assert.equal(ftEvents(await ftAll(c,6)).some(event=>event.tag===0x0e05001f),false);
+    await c.rop(3,0,new Writer().u8(4).u16(1252).u64(fid(c.f.box,inbox.id)).u8(1).u64(fid(c.f.box,first.id)));
+    const denied=await c.rop(0x0a,4,setProperties([[0x0e05001f,'Spoofed folder']]));assert.equal(denied.r.u16(),1);
+    const ordinary=await c.rop(7,4,new Writer().u16(32768).u16(1).u16(1).u32(0x0e05001f));
+    assert.equal(ordinary.r.u8(),1);assert.equal(ordinary.r.u8(),10);assert.equal(ordinary.r.u32(),0x8004010f);
+});
+
 test('Outlook dynamic search folders return real matching mail, persist criteria and notify open views on new matches', async t => {
     const c=await mailboxSession(t);
     await c.f.deliver('Keep');await c.f.deliver('Discard');

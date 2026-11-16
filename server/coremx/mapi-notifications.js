@@ -27,6 +27,11 @@ function enqueue(session,handle,object,data,key) {
     queue.push({handle,logon:object.logon,key,bytes:new Writer().u8(0x2a).u32(handle).u8(object.logon).bytes(data).finish()});
     session.wake?.();
 }
+function searchComplete(session,box,folder,objects=session.objects) {
+    for(const [handle,object]of objects)if(object.type==='subscription'&&(object.notificationTypes&0x80)&&
+        (object.wholeStore||(!object.message&&object.folder===fid(box,folder))))
+        enqueue(session,handle,object,new Writer().u16(0x80).u64(fid(box,folder)).finish(),'search-complete:'+handle+':'+folder);
+}
 function eventData(box,kind,before,after,type,tags=[]) {
     const message = ['messages','mapiAssociatedMessages'].includes(kind), item = after || before;
     const folder = message ? item.folder : item.recordId;
@@ -53,6 +58,9 @@ function change(mail,session,record,previous=[]) {
         }
         if (change.collection!=='mailbox_'+session.mailbox) continue;
         const before=previous[index], after=change.value, kind=(after || before)?.kind;
+        if(kind==='folders'&&after?.searchFolder&&after.searchCriteria?.generation&&
+            after.searchCriteria.generation!==before?.searchCriteria?.generation)
+            searchComplete(session,box,after.recordId);
         if(kind==='mapiDeletedMessages') {
             const item=after||before;
             for(const [handle,object] of session.objects)if(object.type==='table'&&object.softDeletes&&!object.noNotifications&&
@@ -122,4 +130,4 @@ function prepare(session,objects,capacity) {
     if (count<queue.length && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
     return {bytes,remaining:queue.slice(count)};
 }
-module.exports = { change,pending,prepare,prune,MAX_EVENTS };
+module.exports = { change,pending,prepare,prune,searchComplete,MAX_EVENTS };
