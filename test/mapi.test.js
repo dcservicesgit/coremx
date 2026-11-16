@@ -3734,3 +3734,18 @@ test('Outlook calendar HTML streams retain formatting and share Unicode text wit
  assert.equal(restored.body,'CoreMX café — Zoë 🌍.');assert.equal(restored.bodyHtml,html);
  const cleared=require('../server/coremx/calendar-codec').fromEas([w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data',''))],restored);assert.equal(cleared.body,'');assert.equal(cleared.bodyHtml,undefined);
 });
+
+test('native standalone appointments preserve the owner recipient without creating attendees or sending mail',async t=>{
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),folder=c.f.scope.list('folders',f=>f.type===8)[0];
+ const ids=await require('../server/coremx/mapi-names').ids(c.f.scope,[0x820d,0x820e].map(lid=>({nameKind:0,guid:cal.APPOINTMENT,lid})),true),ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n;
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+ await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment'],[ids[0]*65536+64,ft('2026-11-17T14:00:00Z')],[ids[1]*65536+64,ft('2026-11-17T15:00:00Z')],[0x0037001f,'Owner appointment']]));
+ const rows=(email,type=1)=>{const row=new Writer().u16(0x031b).string(email,true).string('Appointment owner',true).u16(0).u8(0).finish();return new Writer().u16(0).u16(1).u32(7).u8(type).u16(row.length).bytes(row);};
+ await c.rop(0x0d,1,new Writer().u32(0));await c.rop(0x0e,1,rows(c.f.box.email));await c.save();
+ let item=c.f.scope.list('messages')[0];assert.deepEqual(item.calendar.attendees,[]);assert.equal(item.calendar.organizer.email,c.f.box.email);assert.equal(c.f.scope.list('outbox').length,0);assert.equal(item.blob,undefined);
+ const fresh=await mailboxSession(t,c.f),info=readMessageInfo((await fresh.rop(3,0,openMessageFields(fresh,item))).r);
+ assert.deepEqual(info.rows,[{id:0,type:1,email:c.f.box.email,name:'Appointment owner'}]);
+ await c.f.restart();const restarted=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);assert.equal(readMessageInfo((await restarted.rop(3,0,openMessageFields(restarted,item))).r).total,1);
+ await restarted.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,item.folder)).u8(1).u64(fid(c.f.box,item.id)));
+ await restarted.rop(0x0d,1,new Writer().u32(0));await restarted.rop(0x0e,1,rows('attendee@example.test'));await restarted.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.equal(c.f.scope.list('outbox').length,0);
+});

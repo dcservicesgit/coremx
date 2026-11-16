@@ -72,7 +72,7 @@ const hash=text=>crypto.createHash('sha256').update(text).digest('hex');
 function prepare(scope,object,item) {
  if(!record(scope,item))return false;if(object.revision!==undefined&&object.revision!==item.revision)fail(0x80040109);
  object.revision=item.revision;object.folder=item.folder;object.values=new Map([[0x001a,'IPM.Appointment']]);
- metadata.prepare(object,item);object.recipients=new Map();object.receivedOnly=false;return true;
+ metadata.prepare(object,item);object.recipients=new Map((item.calendarOrganizerRecipients||[]).map(row=>[row.id,{...row}]));object.receivedOnly=false;return true;
 }
 function set(scope,object,p) {
  const id=p.tag>>>16,type=p.tag&0xffff;
@@ -111,10 +111,14 @@ function remove(scope,object,tag) {
  for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);object.dirty=true;return true;
 }
 async function save(scope,object,force) {
- if(object.calendarRejected?.size||object.attachments?.size||object.recipients?.size)fail();
+ if(object.calendarRejected?.size||object.attachments?.size)fail();
  const previous=scope.get('messages',object.id);
  if(previous&&!record(scope,previous)||!previous&&!calendarFolder(scope,object.folder))fail();
  const box=scope.get('mailboxes',scope.mailbox),prior=previous?.calendar;
+ const recipients=[...object.recipients||[]].map(([id,row])=>({...row,id}));
+ // Outlook retains a To row for the owner even on a non-meeting appointment.
+ // It is the organizer, not an attendee and never triggers transport submission.
+ if(recipients.length>1||recipients.some(row=>row.type!==1||row.email!==box.email))fail();
  if(prior&&(prior.rrule||prior.exceptions?.length||prior.attendees?.length||prior.meetingStatus||prior.organizer?.email&&prior.organizer.email!==box.email))fail();
  const e={...prior,uid:prior?.uid||crypto.randomUUID(),subject:prior?.subject||'',body:prior?.body||'',
   sequence:(prior?.sequence??-1)+1,timeZone:prior?.timeZone||'UTC',attendees:[],exceptions:[],status:'CONFIRMED',
@@ -169,7 +173,7 @@ async function save(scope,object,force) {
   metadata.retainSearchKey(scope,object);const properties=metadata.serialize(object);metadata.check(current,object.id,properties);
   return [{collection:'messages',id:object.id,value:{...item,mailbox:scope.mailbox,folder:item?.folder||object.folder,mapiClass:'IPM.Appointment',
    mapiCreatedAt:require('./mapi-change-tracking').createdAt(item)||object.createdAt,mapiProperties:properties,calendar:e,
-   applicationData:codec.toEas(e),calendarRtfBodySha256:compressed?hash(e.body):plain!==undefined?undefined:item?.calendarRtfBodySha256,
+   applicationData:codec.toEas(e),calendarOrganizerRecipients:recipients,calendarRtfBodySha256:compressed?hash(e.body):plain!==undefined?undefined:item?.calendarRtfBodySha256,
    subject:e.subject,date:e.start,read:true,size:0}}];
  });
  object.revision=scope.get('messages',object.id).revision;object.calendarChanged=new Set();object.changedMetadata=new Set();object.streamValues?.clear();object.dirty=false;

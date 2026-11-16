@@ -22,6 +22,8 @@ async function parsed(mail,box,object,cache={}) {
 async function recipients(mail,box,object,cache={}) {
     if(object.associated)return [];
     if(object.recipients)return [...object.recipients].map(([id,item])=>({...item,id,name:item.name||item.email})).sort((a,b)=>a.id-b.id);
+    const item=require('./mapi-message-record').get(mail.store.forMailbox(box.id),object);
+    if(item?.calendar&&item.calendarOrganizerRecipients?.length)return item.calendarOrganizerRecipients.map(row=>({...row,name:row.name||row.email}));
     const mime=await parsed(mail,box,object,cache),result=[];
     for(const [field,type] of [['to',1],['cc',2],['bcc',3]])for(const item of list(mime[field]))result.push({...item,type,id:result.length});
     if(result.length>65535)fail();return result;

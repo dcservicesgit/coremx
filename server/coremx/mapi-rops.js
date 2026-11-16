@@ -686,6 +686,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             rop: op.id.toString(16), code, flags: op.flags ?? null,
             failedPropertyTag:code&&op.failedPropertyTag?op.failedPropertyTag.toString(16):null,
             classPreflightAccepted:op.classPreflightAccepted??null,
+            calendarSaveState:op.calendarSaveState??null,
             calendarBinaryShapes:mail.configuration?.mapiDiagnostics===true&&op.classPreflightAccepted===true?op.properties?.filter(p=>(p.tag&0xffff)===258).flatMap(p=>{
                 const name=named.names(scope,[p.tag>>>16])[0];
                 if(name?.nameKind!==0||!['90dad86e0b451b1098da00aa003f1305','0220060000000000c000000000000046','0820060000000000c000000000000046'].includes(name.guid))return [];
@@ -1132,6 +1133,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         const mode=op.flags&7;
                         if (object.type !== 'message' || (mode&3)===3) fail();
                         await transferUpload.apply(mail,auth,object);
+                        if(mail.configuration?.mapiDiagnostics===true&&require('./mapi-calendar').active(scope,object))op.calendarSaveState={
+                            rejected:object.calendarRejected?.size||0,attachments:object.attachments?.size||0,recipients:object.recipients?.size||0,
+                            ownerOnly:[...object.recipients?.values()||[]].every(row=>row.email===box.email&&row.type===1)};
                         if(object.associated)await associated.save(scope,object,(current,id)=>folders(current).some(f=>f.id===id),!!(mode&4));
                         else await composition.save(mail, auth, object,!!(mode&4));
                         if(!object.associated)object.recordSnapshot=scope.get('messages',object.id);
