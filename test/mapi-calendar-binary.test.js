@@ -26,3 +26,16 @@ test('legacy Outlook timezone maps standard and daylight dates into the shared c
  assert.equal(tz.offsetAt(Date.parse('2026-07-15T12:00:00Z'),'UTC',zone),3600000);
  const bad=Buffer.from(bytes);bad.writeUInt16LE(2026,12);assert.throws(()=>codec.legacyZone(bad));
 });
+test('native Outlook GMT definitions accept the documented full SYSTEMTIME rule start',()=>{
+ const key=Buffer.from('GMT Standard Time','utf16le'),bytes=Buffer.alloc(10+key.length+66),offset=10+key.length;
+ bytes[0]=2;bytes[1]=1;bytes.writeUInt16LE(6+key.length,2);bytes.writeUInt16LE(2,4);bytes.writeUInt16LE(key.length/2,6);key.copy(bytes,8);bytes.writeUInt16LE(1,offset-2);
+ const r=bytes.subarray(offset);r[0]=2;r[1]=1;r.writeUInt16LE(62,2);r.writeUInt16LE(2,4);
+ // Native stStart is 1601-01-01 (Monday), rather than fourteen zero bytes.
+ r.writeUInt16LE(1601,6);r.writeUInt16LE(1,8);r.writeUInt16LE(1,10);r.writeUInt16LE(1,12);
+ r.writeInt32LE(-60,30);r.writeUInt16LE(10,36);r.writeUInt16LE(5,40);r.writeUInt16LE(2,42);
+ r.writeUInt16LE(3,52);r.writeUInt16LE(5,56);r.writeUInt16LE(1,58);
+ const zone=codec.definition(bytes);assert.equal(zone.key,'GMT Standard Time');
+ assert.ok(tz.offsetAt(Date.parse('2026-01-15T12:00:00Z'),'UTC',zone.timezone)===0);
+ assert.equal(tz.offsetAt(Date.parse('2026-07-15T12:00:00Z'),'UTC',zone.timezone),3600000);
+ const bad=Buffer.from(bytes);bad.writeUInt16LE(2,offset+8);bad.writeUInt16LE(30,offset+12);assert.throws(()=>codec.definition(bad),{mapiCode:0x80070057});
+});

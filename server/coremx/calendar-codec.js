@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const { node: n, child, children, value } = require('./wbxml');
 const tz = require('./timezone');
+const bodyCodec = require('./pim-body');
 const { ICAL } = tz;
 const days = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 const f = (key, text) => n('Calendar:' + key, String(text));
@@ -115,6 +116,7 @@ function validate(event) {
         typeof event.subject !== 'string' ||
         event.subject.length > 4096 ||
         String(event.body || '').length > 256 * 1024 ||
+        (event.bodyHtml !== undefined && (typeof event.bodyHtml !== 'string' || event.bodyHtml.length > 256 * 1024 || event.bodyHtml.includes('\0'))) ||
         String(event.location || '').length > 4096
     )
         throw new Error('Calendar field size');
@@ -370,10 +372,15 @@ function fromEas(data, previous, version = '14.1') {
             return override;
         });
     event.exceptions ||= [];
-    return validate(event);
+    const incomingBody=child(root,'AirSyncBase:Body');
+    const normalized=incomingBody?value(incomingBody,'AirSyncBase:Type')==='2'
+        ?bodyCodec.html(event,value(incomingBody,'AirSyncBase:Data'))
+        :bodyCodec.plain(event,value(incomingBody,'AirSyncBase:Data')):event;
+    return validate(normalized);
 }
 function toEas(event, version = '14.1') {
     const newer = version !== '14.1';
+    const body = bodyCodec.content(event);
     return [
         f('TimeZone', event.timezone || tz.encodeZone(event.timeZone || 'UTC', Date.parse(event.start))),
         f('AllDayEvent', event.allDay ? 1 : 0),
@@ -414,9 +421,9 @@ function toEas(event, version = '14.1') {
             : f('Location', event.location || ''),
         n(
             'AirSyncBase:Body',
-            n('AirSyncBase:Type', '1'),
-            n('AirSyncBase:EstimatedDataSize', String(Buffer.byteLength(event.body || ''))),
-            n('AirSyncBase:Data', event.body || '')
+            n('AirSyncBase:Type', body.type),
+            n('AirSyncBase:EstimatedDataSize', String(Buffer.byteLength(body.data))),
+            n('AirSyncBase:Data', body.data)
         ),
         recurrenceData(event.rrule),
         event.attendees?.length

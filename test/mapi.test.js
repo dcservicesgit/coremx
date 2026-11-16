@@ -3708,3 +3708,29 @@ test('a rolled-back Outlook class batch cannot leave default mail eligible for S
  await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040102);
  assert.equal(c.f.scope.list('messages').length,0);assert.equal(c.f.scope.list('outbox').length,0);
 });
+
+test('Outlook calendar HTML streams retain formatting and share Unicode text without stale markup after edits',async t=>{
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),folder=c.f.scope.list('folders',f=>f.type===8)[0],w=require('../server/coremx/wbxml');
+ const ids=await require('../server/coremx/mapi-names').ids(c.f.scope,[0x820d,0x820e].map(lid=>({nameKind:0,guid:cal.APPOINTMENT,lid})),true);
+ const ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n;
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+ const html='<html><body><p>CoreMX <b>café — Zoë 🌍</b>.</p></body></html>',bytes=Buffer.from(html);
+ // Outlook streams its default HTML notes before it sends the item class.
+ await c.rop(0x2b,1,new Writer().u8(2).u32(0x10130102).u8(2));await c.rop(0x2d,2,new Writer().u16(bytes.length).bytes(bytes));await c.rop(1,2);
+ const set=(await c.rop(10,1,setProperties([[ids[0]*65536+64,ft('2026-11-17T14:00:00Z')],[ids[1]*65536+64,ft('2026-11-17T15:00:00Z')],[0x0037001f,'HTML appointment'],[0x3fde0003,65001],[0x001a001f,'IPM.Appointment']]))).r;assert.equal(set.u16(),0);await c.save();
+ let item=c.f.scope.list('messages')[0];assert.equal(item.calendar.body,'CoreMX café — Zoë 🌍.');assert.equal(item.calendar.bodyHtml,html);assert.equal(item.blob,undefined);
+ const shared=require('../server/coremx/calendar-codec').toEas(item.calendar);const body=shared.find(n=>n.name==='AirSyncBase:Body');assert.equal(w.value(body,'AirSyncBase:Type'),'2');assert.equal(w.value(body,'AirSyncBase:Data'),html);
+ const read=async(tag,input=1)=>{const r=(await c.rop(7,input,new Writer().u16(65535).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);const v=require('../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return v;};
+ assert.deepEqual(await read(0x10130102),bytes);assert.equal(await read(0x10160003),3);
+ const easHtml=await c.f.eas.applicationData(item,{preferences:[{type:2}]},128*1024,'14.1');assert.equal(w.value(w.child(easHtml,'AirSyncBase:Body'),'AirSyncBase:Data'),html);
+ const easPlain=await c.f.eas.applicationData(item,{preferences:[{type:1}]},128*1024,'14.1');assert.equal(w.value(w.child(easPlain,'AirSyncBase:Body'),'AirSyncBase:Data'),'CoreMX café — Zoë 🌍.');
+ assert.equal((await c.rop(11,1,new Writer().u16(1).u32(0x10130102))).r.u16(),0);await c.save();item=c.f.scope.get('messages',item.id);assert.equal(item.calendar.bodyHtml,undefined);assert.equal(item.calendar.body,'CoreMX café — Zoë 🌍.');
+ await c.rop(10,1,setProperties([[0x10130102,bytes]]));await c.save();item=c.f.scope.get('messages',item.id);assert.equal(item.calendar.bodyHtml,html);
+
+ await c.f.mail.calendar.save(c.f.auth,{id:item.id,revision:item.revision,subject:'Shared plain edit',body:'Current plain notes café — 🌍'});
+ item=c.f.scope.get('messages',item.id);await c.rop(3,0,openMessageFields(c,item,2));assert.equal(await read(0x1000001f,2),'Current plain notes café — 🌍');assert.equal(await read(0x10160003,2),1);
+ const current=require('../server/coremx/calendar-codec').toEas(item.calendar).find(n=>n.name==='AirSyncBase:Body');assert.equal(w.value(current,'AirSyncBase:Type'),'1');assert.equal(w.value(current,'AirSyncBase:Data'),'Current plain notes café — 🌍');
+ const restored=require('../server/coremx/calendar-codec').fromEas([w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','2'),w.node('AirSyncBase:Data',html))],item.calendar);
+ assert.equal(restored.body,'CoreMX café — Zoë 🌍.');assert.equal(restored.bodyHtml,html);
+ const cleared=require('../server/coremx/calendar-codec').fromEas([w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data',''))],restored);assert.equal(cleared.body,'');assert.equal(cleared.bodyHtml,undefined);
+});

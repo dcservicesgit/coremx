@@ -9,7 +9,7 @@ const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
+    assert.ok(['quarantine-calendar-note', 'audit-calendar', 'web-edit-clean-contact-company-cycle', 'web-edit-keyboard-contact-company', 'web-edit-clean-contact-company', 'audit-contact-trash', 'web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -27,7 +27,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(state.admin, true);
     const primary = state.ownedMailboxes.find(box => box.id === credential.mailbox);
     assert.equal(primary?.email, credential.email);
-    if(mode==='audit-calendar')return require('./outlook-calendar-audit.cjs')(root,credential,primary,mail);
+    if(['audit-calendar','quarantine-calendar-note'].includes(mode))return require('./outlook-calendar-audit.cjs')(root,credential,primary,mail,mode);
     if(mode==='audit-contacts')return require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
     if(mode==='audit-contact-trash')return require('./outlook-contact-trash-audit.cjs')(root,credential,primary,mail);
     if(['web-edit-clean-contact-company','web-edit-keyboard-contact-company','web-edit-clean-contact-company-cycle'].includes(mode)) {

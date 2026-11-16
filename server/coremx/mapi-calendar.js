@@ -46,8 +46,9 @@ function read(scope,object,tag) {
  case 'start':case 'end':result=e[d.field]?stamp(e[d.field]):undefined;break;
  case 'subject':result=e.subject||'';break;
  case 'body':result=e.body||'';break;
+ case 'html':{const body=require('./pim-body').content(e);result=body.type==='2'?Buffer.from(body.data):undefined;break;}
  case 'rtf':{const stored=item?.mapiProperties?.[id];result=stored?.type===258&&item.calendarRtfBodySha256===hash(e.body||'')?objects.decode(stored):rtf.fromText(e.body||'');break;}
- case 'nativeBody':result=item?.mapiProperties?.[0x1009]&&item.calendarRtfBodySha256===hash(e.body||'')?2:1;break;
+ case 'nativeBody':result=require('./pim-body').content(e).type==='2'?3:item?.mapiProperties?.[0x1009]&&item.calendarRtfBodySha256===hash(e.body||'')?2:1;break;
  case 'rtfInSync':result=![0x1000,0x1009,0x1013].some(i=>object.calendarChanged?.has(i))&&!object.streamValues?.size;break;
  case 'codepage':result=item?.mapiProperties?.[id]?.value??65001;break;
  case 'duration':result=e.start&&e.end?(Date.parse(e.end)-Date.parse(e.start))/60000:undefined;break;
@@ -82,7 +83,7 @@ function set(scope,object,p) {
  const d=description(scope,id);if(!d)return;
  const reject=()=>{object.calendarRejected=new Set(object.calendarRejected);object.calendarRejected.add(id);return false;};
  if(type!==d.type&&!([30,31].includes(type)&&d.type===31)&&!(type===0x101e&&d.type===0x101f))return reject();
- if(['nativeBody','rtfInSync','sender','html'].includes(d.field))return reject();
+ if(['nativeBody','rtfInSync','sender'].includes(d.field))return reject();
  if(d.field==='recurrence'||d.field==='recurring'&&p.value||d.field==='meetingStatus'&&p.value!==0)return reject();
  if(typeof p.value==='string'&&(p.value.includes('\0')||p.value.length>(d.field==='body'?256*1024:4096)))return reject();
  if(d.field==='categories'&&!require('./mapi-message-labels').valid(scope,p.tag,p.value))return reject();
@@ -110,7 +111,7 @@ function remove(scope,object,tag) {
  for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);object.dirty=true;return true;
 }
 async function save(scope,object,force) {
- if(object.calendarRejected?.size||object.attachments?.size||object.recipients?.size||object.values?.has(0x1013)||[...object.streamValues?.keys()||[]].some(tag=>tag>>>16===0x1013))fail();
+ if(object.calendarRejected?.size||object.attachments?.size||object.recipients?.size)fail();
  const previous=scope.get('messages',object.id);
  if(previous&&!record(scope,previous)||!previous&&!calendarFolder(scope,object.folder))fail();
  const box=scope.get('mailboxes',scope.mailbox),prior=previous?.calendar;
@@ -119,7 +120,7 @@ async function save(scope,object,force) {
   sequence:(prior?.sequence??-1)+1,timeZone:prior?.timeZone||'UTC',attendees:[],exceptions:[],status:'CONFIRMED',
   organizer:prior?.organizer||{email:box.email,name:box.displayName||box.email},dtstamp:new Date().toISOString(),ics:undefined};
  const changed=new Set([...object.calendarChanged||[],...[...object.streamValues?.keys()||[]].map(tag=>tag>>>16)]);
- let compressed,plain,reminderSet,reminderDelta,uid,clean,zone,legacy,duration;
+ let compressed,plain,html,reminderSet,reminderDelta,uid,clean,zone,legacy,duration;
  for(const id of changed) {
   const d=description(scope,id);if(!d)continue;
   const tag=id*65536+d.type,v=require('./mapi-streams').value(object,tag)??object.values.get(id);
@@ -128,6 +129,7 @@ async function save(scope,object,force) {
   case 'subject':case 'location':e[d.field]=v||'';break;
   case 'body':plain=v||'';break;
   case 'rtf':compressed=v;break;
+  case 'html':html=v;break;
   case 'busy':case 'sensitivity':e[d.field]=v??(d.field==='busy'?2:0);break;
   case 'allDay':e.allDay=!!v;break;
   case 'categories':e.categories=v||[];break;
@@ -140,13 +142,25 @@ async function save(scope,object,force) {
   case 'duration':duration=v;break;
   }
  }
+ if(changed.has(0x1013)&&html===undefined)Object.assign(e,require('./pim-body').plain(e,e.body||''));
  if(uid&&clean&&!uid.equals(clean))fail(0x80070057);
  if(uid&&!prior)e.uid=binary.globalId(uid);
  if(zone||legacy)e.timezone=zone||legacy;
  if(duration!==undefined&&duration!==(Date.parse(e.end)-Date.parse(e.start))/60000)fail(0x80070057);
  if(reminderSet===false)delete e.reminder;else if(reminderDelta!==undefined)e.reminder=reminderDelta;else if(reminderSet===true&&e.reminder===undefined)e.reminder=15;
- if(compressed) {e.body=rtf.toText(compressed);object.values.set(0x1009,compressed);object.propertyTypes ||= new Map();object.propertyTypes.set(0x1009,258);}
- else if(plain!==undefined){e.body=plain;object.values.delete(0x1009);object.propertyTypes?.delete(0x1009);}
+ if(compressed) {Object.assign(e,require('./pim-body').plain(e,rtf.toText(compressed)));object.values.set(0x1009,compressed);object.propertyTypes ||= new Map();object.propertyTypes.set(0x1009,258);}
+ else if(html?.length){
+  const cp=object.values.get(0x3fde)??previous?.mapiProperties?.[0x3fde]?.value??65001;
+  let source;try{
+   if(cp===28591)source=html.toString('latin1');
+   else {const enc={1252:'windows-1252',1200:'utf-16le',65001:'utf-8',20127:'utf-8'}[cp];
+    if(!enc||cp===20127&&html.some(byte=>byte>127))fail(0x8004011e);source=new TextDecoder(enc,{fatal:true,ignoreBOM:true}).decode(html);}
+   Object.assign(e,require('./pim-body').html(e,source));
+  }catch(error){if(error.mapiCode)throw error;fail(0x80070057);}
+  object.values.set(0x1013,Buffer.from(source));object.propertyTypes ||= new Map();object.propertyTypes.set(0x1013,258);
+  object.values.set(0x3fde,65001);object.propertyTypes.set(0x3fde,3);object.values.delete(0x1009);object.propertyTypes.delete(0x1009);
+ }
+ else if(plain!==undefined){Object.assign(e,require('./pim-body').plain(e,plain));object.values.delete(0x1013);object.propertyTypes?.delete(0x1013);object.values.delete(0x1009);object.propertyTypes?.delete(0x1009);}
  try{codec.validate(e);}catch{fail(0x80070057);}
  await scope.transaction('mapi-calendar:'+crypto.randomUUID(),current=>{
   const item=current.get('messages',object.id);

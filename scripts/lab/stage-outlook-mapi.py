@@ -28,7 +28,7 @@ def main():
         assert p.parent.as_posix() == 'server/coremx', 'Unexpected module tree'
         data[p.name] = subprocess.check_output(['git','-C',str(ROOT),'show',f'{baseline}:{name}'])
     current = subprocess.check_output(['git','-C',str(ROOT),'ls-tree','-r','--name-only',revision,'server/coremx'],text=True).splitlines()
-    overrides = {'calendar.js','store.js','http.js','webmail.js','outbox.js','mime.js','search.js','activesync.js','message-flags.js','mail.js'}
+    overrides = {'calendar-codec.js','pim-body.js','calendar.js','store.js','http.js','webmail.js','outbox.js','mime.js','search.js','activesync.js','message-flags.js','mail.js'}
     # Every override comes from one committed revision. Dirty/untracked mobile
     # or performance work must never enter an otherwise verified Outlook stage.
     for name in current:

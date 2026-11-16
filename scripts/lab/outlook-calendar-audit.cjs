@@ -2,7 +2,7 @@
 // Independent read-only correlation of the bounded synthetic appointment campaign.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const {Writer}=require('../../server/coremx/mapi-binary'),{fid}=require('../../server/coremx/mapi-identifiers');
-module.exports=async(root,credential,primary,mail)=>{
+module.exports=async(root,credential,primary,mail,mode)=>{
  const hash=value=>crypto.createHash('sha256').update(String(value)).digest('hex');
  const shared=await mail(primary,'calendarList',{from:'2026-11-16T00:00:00Z',to:'2026-11-20T00:00:00Z'}),overview=await mail(primary,'overview');
  const folder=overview.folders.find(f=>f.type===8);assert.ok(folder);assert.ok(shared.items.length<=10);
@@ -11,6 +11,25 @@ module.exports=async(root,credential,primary,mail)=>{
   await rop(2,0,new Writer().u8(1).u64(fid(box,folder.id)).u8(0));const table=await rop(5,1,new Writer().u8(2).u8(0)),count=table.u32();table.end();assert.ok(count<=10);
   await rop(0x12,2,new Writer().u8(0).u16(1).u32(0x674a0014));const rows=await rop(0x15,2,new Writer().u8(0).u8(1).u16(10));rows.u8();assert.equal(rows.u16(),count);
   const mids=[];for(let i=0;i<count;i++){const flag=rows.u8();assert.ok([0,1].includes(flag));if(flag)assert.equal(rows.u8(),0);mids.push(rows.u64());}rows.end();
+  if(mode==='quarantine-calendar-note') {
+   assert.ok([0,1].includes(count));assert.equal(shared.items.length,0);let recovered=count===0;
+   if(recovered){const trash=overview.folders.find(f=>f.type===4);assert.ok(trash);await rop(2,0,new Writer().u8(4).u64(fid(box,trash.id)).u8(0));const table=await rop(5,4,new Writer().u8(5).u8(0));assert.ok(table.u32()<=100);table.end();await rop(0x12,5,new Writer().u8(0).u16(1).u32(0x674a0014));const rows=await rop(0x15,5,new Writer().u8(0).u8(1).u16(100));rows.u8();const count=rows.u16();for(let i=0;i<count;i++){const f=rows.u8();assert.ok([0,1].includes(f));if(f)assert.equal(rows.u8(),0);const mid=rows.u64();if(hash(mid)==='d5d556a9533ec1b7fcbd5842cdb56b12926b4fae03f047ccda92e06508131e47')mids.push(mid);}rows.end();}
+   assert.equal(mids.length,1);const mid=mids[0];assert.equal(hash(mid),'d5d556a9533ec1b7fcbd5842cdb56b12926b4fae03f047ccda92e06508131e47');
+   const source=await fs.readFile(path.join(root,'calendar-native-proof-20261116.msg'));
+   assert.equal(crypto.createHash('sha256').update(source).digest('hex'),'f13ed5813f32498bff9adb98837962453e8355d5587d0d19fb522d9002d1af2b');
+   const exact=async folder=>{
+    await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(mid));
+    const values=[];for(const tag of [0x001a001f,0x0037001f,0x1000001f]){const r=await rop(7,3,new Writer().u16(65535).u16(1).u16(1).u32(tag));assert.equal(r.u8(),1);assert.equal(r.u8(),0);values.push(r.string(true));r.end();}await rop(1,3);
+    assert.deepEqual(values,['IPM.Note','CoreMX Outlook appointment acceptance 20261116','CoreMX native appointment proof: café — Zoë 🌍.']);return values;
+   };
+   const trash=overview.folders.find(f=>f.type===4);assert.ok(trash);const before=await exact(recovered?trash:folder);
+   const filename=path.join(root,'calendar-note-quarantine-proof-20261116.json');await assert.rejects(fs.access(filename));
+   if(!recovered){await rop(2,0,new Writer().u8(4).u64(fid(box,trash.id)).u8(0));const move=await rop(0x33,1,new Writer().u8(4).u16(1).u64(mid).u8(0).u8(0));assert.equal(move.u8(),0); /* Table notifications can follow the move response. */}
+   const after=await exact(trash);assert.deepEqual(after,before);
+   await rop(5,1,new Writer().u8(5).u8(0));const result=await rop(0x15,5,new Writer().u8(0).u8(1).u16(10));result.u8();assert.equal(result.u16(),0);result.end();
+   const report={at:new Date().toISOString(),synthetic:true,mapiMessageIdSha256:hash(mid),fromFolderType:8,toFolderType:4,subject:before[1],notesSha256:hash(before[2]),sameIdentityAndContent:true,recoveredAfterNotificationFraming:recovered,sourceMsgSha256:crypto.createHash('sha256').update(source).digest('hex')};
+   await fs.writeFile(filename,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});console.log(JSON.stringify({calendarAudit:path.basename(filename),quarantined:true,apiCount:0,mapiCount:0}));return report;
+  }
   if(count!==shared.items.length) {
    const failures=[];
    for(const mid of mids){await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(mid));const fields={};
