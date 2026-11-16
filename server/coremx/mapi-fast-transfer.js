@@ -59,7 +59,7 @@ async function source(mail,auth,object,op,property) {
     if((op.flags&~allowedFlags) || ((op.flags&1)&&object.type==='attachment'))fail(0x80070057);
     const scope=mail.store.forMailbox(auth.mailbox.id),kind=object.softDeleted?'mapiDeletedMessages':object.associated?'mapiAssociatedMessages':'messages';
     const before=object.type==='message'?scope.get(kind,object.id):null;
-    if(object.type==='message'&&object.revision!==undefined&&!before)fail(0x8004010f);
+    if(object.type==='message'&&object.revision!==undefined&&!before&&!object.embedded)fail(0x8004010f);
     if(object.type==='message'&&!before&&!object.values)fail(0x8004010f);
     if(object.type==='message'&&object.dirty&&before&&object.revision!==before.revision)fail(0x80040109);
     const builder=new Builder(scope,options),cache={},selected=new Set(op.tags.map(tag=>tag>>>16));

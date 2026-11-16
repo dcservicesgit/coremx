@@ -29,7 +29,7 @@ async function data(mail, auth, object, tag, property) {
           : ansi(contents);
 }
 async function writable(mail, auth, object, objects, tag) {
-    if(object.associated) {
+    if(object.associated||object.embedded) {
         require('./mapi-associated').streamWritable(mail.store.forMailbox(auth.mailbox.id),object,tag);
     } else if (object.type === 'attachment') {
         if (tag !== 0x37010102) fail(0x80040102);
@@ -59,7 +59,7 @@ function set(object, tag, bytes) {
     for (const existing of object.streamValues.keys())
         if (existing >>> 16 === tag >>> 16) object.streamValues.delete(existing);
     object.values.delete(tag >>> 16);
-    if(object.associated) {
+    if(object.associated||object.embedded) {
         object.propertyTypes.set(tag>>>16,tag&0xffff);
         object.deletedProperties=new Set(object.deletedProperties);object.deletedProperties.delete(tag>>>16);
     }
@@ -77,6 +77,7 @@ function failed(stream,objects) {
     if(stream?.type!=='stream'||!stream.writable)return;
     const owner=objects.get(stream.parent);if(owner?.logon!==stream.logon)return;
     owner.failedStreamTags=new Set(owner.failedStreamTags);owner.failedStreamTags.add(stream.tag);owner.dirty=true;
+    require('./mapi-embedded').failed(objects,owner);
     if(owner.type==='attachment') {
         const parent=objects.get(owner.parent);
         if(parent?.logon===owner.logon){parent.failedAttachments=new Set(parent.failedAttachments);parent.failedAttachments.add(owner.number);parent.dirty=true;}

@@ -3803,3 +3803,69 @@ test('native daily and weekly calendar recurrences persist in the shared model, 
  await fresh.rop(10,1,setProperties([[tags[2],false]]));await fresh.save();item=c.f.scope.get('messages',item.id);assert.equal(item.calendar.rrule,undefined);assert.deepEqual(item.calendar.exceptions,[]);
  assert.equal(recurrence.encode(item.calendar),undefined);assert.equal(codec.toEas(item.calendar).some(n=>n.name==='Calendar:Recurrence'),false);assert.equal(c.f.scope.list('outbox').length,0);
 });
+
+test('known unsupported embedded-message requests return a framed ROP error and retain the enclosing message',async t=>{
+ const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x0037001f,'Embedded request guard'],[0x1000001f,'Keep exact acknowledged notes']]));await c.save();
+ const before=c.f.scope.list('messages')[0],sequence=c.f.store.sequence;
+ await c.rop(0x23,1,new Writer().u8(2));
+ await c.rop(0x46,2,new Writer().u8(3).u16(1252).u8(2),0x80040102);
+ assert.equal(c.handles[3],0xffffffff);assert.equal(c.f.store.sequence,sequence);assert.deepEqual(c.f.scope.get('messages',before.id),before);
+ await c.rop(0x46,1,new Writer().u8(3).u16(1252).u8(2),0x4b9);
+ await c.rop(0x46,2,new Writer().u8(3).u16(7777).u8(2),0x3ef);
+ await c.rop(0x46,2,new Writer().u8(3).u16(1252).u8(4),0x80070057);
+ await c.rop(1,2);assert.deepEqual(c.f.scope.get('messages',before.id),before);
+});
+
+async function embeddedCalendarFixture(t) {
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),recurrence=require('../server/coremx/mapi-calendar-recurrence');
+ const folder=c.f.scope.list('folders',f=>f.type===8)[0],lids=[0x820d,0x820e,0x8228,0x8206,0x8223,0x8216],types=[64,64,64,11,11,258];
+ const ids=await require('../server/coremx/mapi-names').ids(c.f.scope,lids.map(lid=>({nameKind:0,guid:cal.APPOINTMENT,lid})),true),tags=ids.map((id,i)=>id*65536+types[i]);
+ const event={uid:'embedded-series',subject:'Embedded series',body:'Inherited notes café — 🌍',sequence:0,timeZone:'UTC',start:'2026-11-18T10:00:00.000Z',end:'2026-11-18T11:00:00.000Z',rrule:'FREQ=WEEKLY;BYDAY=WE;COUNT=3;WKST=SU',exceptions:[],organizer:{email:c.f.box.email},attendees:[]};
+ const ft=s=>(BigInt(Date.parse(s))+11644473600000n)*10000n;
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Appointment'],[0x0037001f,event.subject],[0x1000001f,event.body],[tags[0],ft(event.start)],[tags[1],ft(event.end)],[tags[4],true],[tags[5],recurrence.encode(event)]]));await c.save();
+ const item=c.f.scope.list('messages')[0],number=(await c.rop(0x23,1,new Writer().u8(2))).r.u32();
+ const opened=(await c.rop(0x46,2,new Writer().u8(3).u16(1252).u8(2))).r;assert.equal(opened.u8(),0);const mid=opened.u64();assert.notEqual(mid,fid(c.f.box,item.id));readMessageInfo(opened);
+ const instance='2026-11-25T10:00:00.000Z',body='Exception notes café — Zoë 🌍.';
+ assert.equal((await c.rop(10,3,setProperties([[0x001a001f,require('../server/coremx/mapi-embedded').CLASS],[tags[0],ft(instance)],[tags[1],ft('2026-11-25T11:00:00.000Z')],[tags[2],ft(instance)],[tags[3],true],[0x1000001f,body]]))).r.u16(),0);
+ const read=async(client,input,tag)=>{const r=(await client.rop(7,input,new Writer().u16(65535).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0);const v=require('../server/coremx/mapi-compose').value(r,tag&0xffff);r.end();return v;};
+ const saveChild=(input=3,flags=2,expected=0)=>c.rop(12,2,new Writer().u8(input).u8(flags),expected);
+ return {c,item,event,tags,number,instance,body,ft,read,saveChild,recurrence};
+}
+test('embedded calendar exceptions commit only with their attachment and enclosing master, then reopen read-only across restart',async t=>{
+ const {c,item,event,tags,number,instance,body,read,saveChild,recurrence}=await embeddedCalendarFixture(t),sequence=c.f.store.sequence;
+ await saveChild();const key=await binaryProperty(c,3,0x65e20102);assert.equal(c.f.store.sequence,sequence);assert.deepEqual(c.f.scope.get('messages',item.id),item);assert.equal(c.f.scope.list('messages').length,1);
+ await c.rop(10,2,setProperties([[0x37050003,5],[0x7ffe000b,true],[0x7ffd0003,2]]));await c.rop(0x25,1,new Writer().u8(2).u8(2));
+ assert.equal(c.f.store.sequence,sequence);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.deepEqual(c.f.scope.get('messages',item.id),item);
+ const deleted=recurrence.encode({...event,exceptions:[{instance,deleted:true}]});await c.rop(10,1,setProperties([[tags[5],deleted]]));await c.save();
+ let current=c.f.scope.get('messages',item.id);assert.equal(current.calendarAttachments.length,1);assert.equal(current.hasAttachments,true);assert.equal(c.f.scope.list('messages').length,1);assert.equal(c.f.scope.list('outbox').length,0);
+ assert.deepEqual(c.f.mail.calendar.list(c.f.auth,'2026-11-01T00:00:00Z','2027-01-01T00:00:00Z').map(e=>e.start),['2026-11-18T10:00:00.000Z','2026-12-02T10:00:00.000Z']);
+ await c.f.restart();const fresh=await mailboxSession(t,c.f);current=c.f.scope.get('messages',item.id);await fresh.rop(3,0,openMessageFields(fresh,current));
+ await fresh.rop(0x22,1,new Writer().u8(2).u8(0).u32(number));const reopened=(await fresh.rop(0x46,2,new Writer().u8(3).u16(1252).u8(0))).r;reopened.u8();reopened.u64();readMessageInfo(reopened);
+ assert.equal(await read(fresh,3,0x001a001f),require('../server/coremx/mapi-embedded').CLASS);assert.equal(await read(fresh,3,0x1000001f),body);assert.deepEqual(await binaryProperty(fresh,3,0x65e20102),key);
+ await fresh.rop(10,3,setProperties([[0x1000001f,'Readonly must reject']]),0x80070005);await fresh.rop(12,2,new Writer().u8(3).u8(2),0x80070005);await fresh.rop(0x23,3,new Writer().u8(4),0x80040102);await fresh.rop(0x32,3,new Writer().u8(0),0x80040102);
+ assert.equal(c.f.scope.list('messages').length,1);assert.equal(c.f.scope.get('messages',item.id).calendar.body,event.body);
+});
+test('embedded exception conflicts and invalid instances block the parent while releasing uncommitted children leaves no mailbox record',async t=>{
+ const {c,item,tags,ft,read,saveChild}=await embeddedCalendarFixture(t),sequence=c.f.store.sequence;
+ await saveChild();await c.rop(0x46,2,new Writer().u8(4).u16(1252).u8(1));
+ await c.rop(10,3,setProperties([[0x1000001f,'First independent transaction']]));await saveChild();
+ await c.rop(10,4,setProperties([[0x1000001f,'Stale independent transaction']]));await saveChild(4,2,0x80040109);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);
+ assert.equal(await read(c,3,0x1000001f),'First independent transaction');await saveChild();
+ await c.rop(10,3,setProperties([[tags[2],ft('2026-12-30T10:00:00Z')]]));await saveChild(3,2,0x80070057);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);
+ assert.equal(c.f.store.sequence,sequence);assert.deepEqual(c.f.scope.get('messages',item.id),item);
+ await c.rop(1,1);await c.rop(7,3,new Writer().u16(1024).u16(1).u16(1).u32(0x001a001f),0x8004010f);
+ await c.f.restart();assert.deepEqual(c.f.scope.get('messages',item.id),item);assert.equal(c.f.scope.list('messages').length,1);assert.equal(c.f.scope.list('outbox').length,0);
+});
+
+test('calendar CopyTo can stage an embedded exception and unchanged exception notes inherit the current enclosing series',async t=>{
+ const {c,item,event,tags,instance,ft,saveChild,recurrence,read}=await embeddedCalendarFixture(t);
+ await c.rop(0x39,1,new Writer().u8(3).u8(0).u8(1).u8(0).u16(0));
+ await c.rop(10,3,setProperties([[0x001a001f,require('../server/coremx/mapi-embedded').CLASS],[tags[0],ft(instance)],[tags[1],ft('2026-11-25T11:00:00Z')],[tags[2],ft(instance)],[tags[3],false]]));await saveChild();
+ assert.equal(await read(c,3,0x1000001f),event.body);
+ await c.rop(10,2,setProperties([[0x37050003,5],[0x7ffe000b,true],[0x7ffd0003,2]]));await c.rop(0x25,1,new Writer().u8(2).u8(2));
+ await c.rop(10,1,setProperties([[tags[5],recurrence.encode({...event,exceptions:[{instance,deleted:true}]})]]));await c.save();
+ const current=c.f.scope.get('messages',item.id);await c.f.mail.calendar.save(c.f.auth,{id:item.id,revision:current.revision,body:'Current shared master notes café — 🌍'});
+ assert.equal(await read(c,3,0x1000001f),event.body,'An already-open child retains its inherited parent snapshot');
+ const fresh=await mailboxSession(t,c.f);await fresh.rop(3,0,openMessageFields(fresh,c.f.scope.get('messages',item.id)));await fresh.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));await fresh.rop(0x46,2,new Writer().u8(3).u16(1252).u8(0));
+ assert.equal(await read(fresh,3,0x1000001f),'Current shared master notes café — 🌍');assert.equal(c.f.scope.list('messages').length,1);assert.equal(c.f.scope.list('outbox').length,0);
+});

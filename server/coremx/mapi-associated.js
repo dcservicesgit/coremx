@@ -17,7 +17,7 @@ function open(record,writable) {
         propertyTypes:new Map(Object.entries(record.properties).map(([id,value])=>[Number(id),value.type])),
         deletedProperties:new Set(record.deletedProperties||[]),dirty:false};
 }
-function writable(object) {if(!object.associated || !object.writable)fail(0x80070005);}
+function writable(object) {if(!(object.associated||object.embedded) || !object.writable)fail(0x80070005);}
 function set(scope,object,properties) {
     writable(object);const problems=[];
     for(const [index,p] of properties.entries()) {

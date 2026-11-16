@@ -41,7 +41,8 @@ def main():
         subprocess.run(['ssh', '-fN', '-M', *ssh[1:], '-o', 'ExitOnForwardFailure=yes',
                         '-D127.0.0.1:10991', 'coremx-lab'], cwd=ROOT, check=True)
         try:
-            subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+            subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True,
+                           env={**os.environ, 'COREMX_OUTLOOK_CAMPAIGN_LABEL': args.label})
         finally:
             subprocess.run(ssh + ['-O', 'exit', 'coremx-lab'], cwd=ROOT,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

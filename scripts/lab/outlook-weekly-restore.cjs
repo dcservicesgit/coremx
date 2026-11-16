@@ -6,7 +6,8 @@ module.exports=async(root,credential,primary,mail)=>{
  const hash=v=>crypto.createHash('sha256').update(String(v)).digest('hex');
  const fixture=JSON.parse(await fs.readFile(path.join(root,'outlook-weekly-fixture-20261116.json'),'utf8'));
  assert.equal(fixture.owner,'coremx-outlook-20261115');assert.equal(fixture.synthetic,true);
- const expected=fixture.item,filename=path.join(root,'weekly-series-restoration-proof-20261116.json');await assert.rejects(fs.access(filename));
+ const label=process.env.COREMX_OUTLOOK_CAMPAIGN_LABEL;assert.match(label,/^[a-zA-Z0-9_-]+$/);
+ const expected=fixture.item,filename=path.join(root,'weekly-series-restoration-proof-'+label+'.json');await assert.rejects(fs.access(filename));
  const overview=await mail(primary,'overview'),calendar=overview.folders.find(f=>f.type===8),trash=overview.folders.find(f=>f.type===4);assert.ok(calendar&&trash);
  const before=await mail(primary,'calendarList',{from:'2026-11-16T00:00:00Z',to:'2027-01-01T00:00:00Z'});
  const active=before.items.filter(row=>row.subject===expected.subject);assert.ok([0,3].includes(active.length));

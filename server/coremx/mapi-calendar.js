@@ -114,7 +114,7 @@ function remove(scope,object,tag) {
  for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);object.dirty=true;return true;
 }
 async function save(scope,object,force) {
- if(object.calendarRejected?.size||object.attachments?.size)fail();
+ if(object.calendarRejected?.size)fail();
  const previous=scope.get('messages',object.id);
  if(previous&&!record(scope,previous)||!previous&&!calendarFolder(scope,object.folder))fail();
  const box=scope.get('mailboxes',scope.mailbox),prior=previous?.calendar;
@@ -184,6 +184,7 @@ async function save(scope,object,force) {
  if(recurring===true&&!e.rrule)fail(0x80070057);
  try{codec.validate(e);}catch{fail(0x80070057);}
  if(e.rrule)recurrence.encode(e);
+ const calendarAttachments=require('./mapi-embedded').retained(scope,object,e,previous);
  await scope.transaction('mapi-calendar:'+crypto.randomUUID(),current=>{
   const item=current.get('messages',object.id);
   if(item&&!record(current,item)||!item&&previous||!force&&item?.revision!==object.revision)fail(0x80040109);
@@ -191,7 +192,7 @@ async function save(scope,object,force) {
   metadata.retainSearchKey(scope,object);const properties=metadata.serialize(object);metadata.check(current,object.id,properties);
   return [{collection:'messages',id:object.id,value:{...item,mailbox:scope.mailbox,folder:item?.folder||object.folder,mapiClass:'IPM.Appointment',
    mapiCreatedAt:require('./mapi-change-tracking').createdAt(item)||object.createdAt,mapiProperties:properties,calendar:e,
-   applicationData:codec.toEas(e),calendarOrganizerRecipients:recipients,calendarRtfBodySha256:compressed?hash(e.body):plain!==undefined?undefined:item?.calendarRtfBodySha256,
+   applicationData:codec.toEas(e),calendarOrganizerRecipients:recipients,calendarAttachments,hasAttachments:calendarAttachments.length>0,calendarRtfBodySha256:compressed?hash(e.body):plain!==undefined?undefined:item?.calendarRtfBodySha256,
    subject:e.subject,date:e.start,read:true,size:0}}];
  });
  object.revision=scope.get('messages',object.id).revision;object.calendarChanged=new Set();object.changedMetadata=new Set();object.streamValues?.clear();object.dirty=false;

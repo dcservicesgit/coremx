@@ -131,6 +131,8 @@ async function apply(mail,auth,object,continuing=false) {
             if(p.tag===0x37010102&&spool.is(p.value))require('./mapi-streams').set(target,p.tag,p.value);
             else if(!require('./mapi-attachments').set(target,p))fail();return;
         }
+        if(target.embedded&&id===0x0e07)return;
+        if(target.embedded) {if(require('./mapi-embedded').set(scope,target,[p]).length)fail();return;}
         if(target.associated) {if(require('./mapi-associated').set(scope,target,[p]).length)fail();return;}
         const contact=require('./mapi-pim').set(scope,target,p);
         if(id===0x001a)target.classRejected=contact===false||contact===undefined&&(![30,31].includes(type)||p.value!=='IPM.Note');
@@ -147,7 +149,9 @@ async function apply(mail,auth,object,continuing=false) {
         else if(!metadata.set(scope,target,p,id===0x300b))fail();
     };
     const itemClass=events.find(event=>(event.tag>>>16)===0x001a);
-    if(itemClass&&!object.associated) {
+    if(itemClass&&object.embedded) {
+        if(require('./mapi-embedded').set(scope,object,[itemClass]).length)fail();
+    }else if(itemClass&&!object.associated) {
         const accepted=require('./mapi-pim').set(scope,object,itemClass);
         object.classRejected=accepted===false||accepted===undefined&&(![30,31].includes(itemClass.tag&0xffff)||itemClass.value!=='IPM.Note');
     }
@@ -186,6 +190,6 @@ async function apply(mail,auth,object,continuing=false) {
 function failed(context,objects) {
     if(context?.type!=='ftupload')return;
     const parent=objects.get(context.parent);
-    if(parent?.logon===context.logon&&parent.upload?.id===context.uploadId)parent.upload={...parent.upload,failed:true};
+    if(parent?.logon===context.logon&&parent.upload?.id===context.uploadId){parent.upload={...parent.upload,failed:true};require('./mapi-embedded').failed(objects,parent);}
 }
 module.exports={configure,put,apply,failed};

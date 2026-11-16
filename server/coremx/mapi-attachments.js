@@ -18,6 +18,7 @@ async function load(mail, auth, message) {
     if (item && message.revision !== undefined && message.revision !== item.revision) fail(0x80040109);
     const parsed = item?.blob ? await mail.parse(await mail.store.getBlob(item.blob)) : {};
     const entries = new Map();
+    for(const file of require('./mapi-embedded').load(item))entries.set(file.number,file);
     for (const [index, file] of (parsed.attachments || []).entries()) {
         const number = item.mapiAttachmentNumbers?.[index] ?? index;
         if (!Number.isInteger(number) || number < 0 || number >= 0xffffffff || entries.has(number)) fail();
@@ -91,6 +92,7 @@ async function property(mail, object, tag, cache, box) {
             : undefined;
     if ([0x3007, 0x3008].includes(id))
         return type === 64 ? (BigInt(Date.parse(object.createdAt)) + 11644473600000n) * 10000n : undefined;
+    if(object.calendarException&&[0x7ffb,0x7ffc,0x7ff9].includes(id))return type===64?object.values.get(id):undefined;
     if (type !== 3) return undefined;
     if (id === 0x0ffe) return 7;
     if (id === 0x0ff7) return object.writable ? 1 : 0;
@@ -112,10 +114,11 @@ function set(object, property) {
         type = property.tag & 0xffff,
         value = property.value;
     if(id===0x370a)return type===258&&Buffer.isBuffer(value)&&value.equals(MIME_TAG);
+    if(object.calendarException&&[0x7ffb,0x7ffc,0x7ff9].includes(id)&&type===64&&typeof value==='bigint') {object.values.set(id,value);object.dirty=true;return true;}
     if (
         (strings.has(id) && [30, 31].includes(type) && value.length <= 255 && !/[\r\n\0]/.test(value)) ||
         (id === 0x3701 && type === 258) ||
-        (id === 0x3705 && type === 3 && value === 1) ||
+        (id === 0x3705 && type === 3 && (value === 1||value===5&&object.calendarException)) ||
         (booleans.has(id) && type===11 && typeof value==='boolean') ||
         ([0x7ffa,0x7ffd].includes(id) && type===3) ||
         (id === 0x370b && type === 3) ||

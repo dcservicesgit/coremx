@@ -162,6 +162,8 @@ function decode(bytes) {
                 op.flags = r.u8();
                 op.message = r.u64();
                 break;
+            case 0x46:
+                op.output=r.u8();op.codepage=r.u16();op.flags=r.u8();break;
             case 0x06:
                 op.output = r.u8();
                 op.codepage = r.u16();
@@ -323,6 +325,10 @@ function decode(bytes) {
     return { handles, ops,ropBytes:r.bytes };
 }
 async function property(mail, box, object, tag, cache = {}) {
+    if(object.embedded) {
+        const result=require('./mapi-embedded').property(mail.store.forMailbox(box.id),box,object,tag);
+        return result?result.value:object.values.get(0x001a)===require('./mapi-embedded').CLASS?property(mail,box,object.inherited,tag,cache):undefined;
+    }
     if(object.type==='category')return categories.property(box,object,tag);
     if(tag===0x0ff50003&&object.tableRow)return 1;
     if(object.mvInstance) {
@@ -1001,6 +1007,16 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         body.bytes(await messageInfo(objects.get(handles[op.output]),available));
                         break;
                     }
+                    case 0x46:
+                        if(object.type!=='attachment')fail(0x4b9);
+                        if(![1252,0xfff].includes(op.codepage))fail(0x3ef);
+                        if(![0,1,2].includes(op.flags))fail(0x80070057);
+                        {
+                            if(op.flags)await attachment.writable(mail,auth,object,objects);
+                            const child=require('./mapi-embedded').open(scope,object,objects,handles[op.input],op.flags);
+                            put(op,child);body.u8(0).u64(fid(box,child.id)).bytes(await messageInfo(child,available-9));
+                        }
+                        break;
                     case 0x10:
                         if(object.type!=='message'||op.reserved)fail(0x80070057);
                         body.bytes(await messageInfo(object,available));break;
@@ -1027,6 +1043,12 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x0a: {
+                        if(object.embedded) {
+                            const problems=require('./mapi-embedded').set(scope,object,op.properties);
+                            op.propertyProblems=problems.length;op.propertyProblemTags=problems.map(p=>p.tag.toString(16));body.u16(problems.length);
+                            for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);
+                            break;
+                        }
                         if(object.type==='message'&&object.associated) {
                             const problems=associated.set(scope,object,op.properties);
                             op.propertyProblems=problems.length;body.u16(problems.length);
@@ -1098,6 +1120,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     }
                     case 0x0b:
                     case 0x7a: {
+                        if(object.embedded) {
+                            const problems=associated.remove(object,op.tags);body.u16(problems.length);
+                            for(const p of problems)body.u16(p.index).u32(p.tag).u32(p.code);
+                            break;
+                        }
                         if(object.type==='message'&&!object.associated) {
                             await composition.prepare(mail,auth,object,true);
                             const problems=[];
@@ -1132,19 +1159,21 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                     case 0x0c: {
                         const mode=op.flags&7;
                         if (object.type !== 'message' || (mode&3)===3) fail();
+                        if(object.embedded&&handles[op.response]!==object.parent)fail(NOT_FOUND);
                         await transferUpload.apply(mail,auth,object);
                         if(mail.configuration?.mapiDiagnostics===true&&require('./mapi-calendar').active(scope,object))op.calendarSaveState={
                             rejected:object.calendarRejected?.size||0,attachments:object.attachments?.size||0,recipients:object.recipients?.size||0,
                             ownerOnly:[...object.recipients?.values()||[]].every(row=>row.email===box.email&&row.type===1)};
-                        if(object.associated)await associated.save(scope,object,(current,id)=>folders(current).some(f=>f.id===id),!!(mode&4));
+                        if(object.embedded)await require('./mapi-embedded').save(mail,auth,object,objects,!!(mode&4));
+                        else if(object.associated)await associated.save(scope,object,(current,id)=>folders(current).some(f=>f.id===id),!!(mode&4));
                         else await composition.save(mail, auth, object,!!(mode&4));
-                        if(!object.associated)object.recordSnapshot=scope.get('messages',object.id);
+                        if(!object.associated&&!object.embedded)object.recordSnapshot=scope.get('messages',object.id);
                         if (!(mode&4) && (mode&3)===1) object.writable = false;
                         body.u8(op.input).u64(fid(box, object.id));
                         break;
                     }
                     case 0x32:
-                        if (object.type !== 'message' || object.associated || op.flags) fail();
+                        if (object.type !== 'message' || object.associated || object.embedded || op.flags) fail();
                         await transferUpload.apply(mail,auth,object);
                         await composition.submit(mail, auth, object);
                         break;
@@ -1344,7 +1373,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             !!op.flags &&
                             object.writable &&
                             !object.submitted &&
-                            (!scope.get('messages', object.id) || scope.get('messages', object.id)?.draft);
+                            (!scope.get('messages', object.id) || scope.get('messages', object.id)?.draft || pim.record(scope,scope.get('messages',object.id)));
                         put(op, {
                             ...file,
                             values: new Map(file.values),
@@ -1357,7 +1386,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         break;
                     }
                     case 0x23: {
-                        if (object.type !== 'message' || object.associated) fail();
+                        if (object.type !== 'message' || object.associated || object.embedded) fail();
                         await composition.prepare(mail, auth, object);
                         const files = await attachment.load(mail, auth, object);
                         if (
@@ -1382,6 +1411,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 [0x370b, 0xffffffff]
                             ]),
                             writable: true,
+                            calendarException:!!messageRecord.get(scope,object)?.calendar?.rrule,
                             created: true,
                             dirty: true
                         });
@@ -1420,7 +1450,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             source: object.source,
                             size: object.size,
                             values: new Map(object.values),
-                            streamValues: new Map(object.streamValues)
+                            streamValues: new Map(object.streamValues),
+                            embeddedRecord:object.embeddedRecord,calendarException:object.calendarException
                         });
                         parent.dirty = true;
                         object.dirty = false;
@@ -1531,6 +1562,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             if(op.id===0x0a) {
                 const itemClass=op.properties.find(p=>(p.tag>>>16)===0x001a),target=objects.get(handles[op.input]);
                 if(itemClass&&target?.type==='message'&&!target.associated)target.classRejected=true;
+            }
+            if(op.id===0x0c) {
+                require('./mapi-embedded').failed(objects,objects.get(handles[op.input]));
             }
             if([0x54,0x9d].includes(op.id)&&op.transferData.length)transferUpload.failed(objects.get(handles[op.input]),objects);
             if(op.id===0x2d&&op.data.length)streams.failed(objects.get(handles[op.input]),objects);
