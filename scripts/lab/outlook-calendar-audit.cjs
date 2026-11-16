@@ -42,7 +42,7 @@ module.exports=async(root,credential,primary,mail,mode)=>{
   }
   assert.equal(count,apiItems.length);const items=[];
   for(const api of apiItems) {
-   assert.ok(api.subject.startsWith('CoreMX Outlook appointment acceptance ')||api.subject==='CoreMX Outlook weekly recurrence acceptance 20261116','Synthetic appointment only');
+   assert.ok(api.subject.startsWith('CoreMX Outlook appointment acceptance ')||api.subject==='CoreMX Outlook weekly recurrence acceptance 20261116'||api.subject==='CoreMX Outlook daily recurrence acceptance 20261116','Synthetic appointment only');
    if(hash(api.id)==='399f7d070d3ffbad4b2ce954caf76395295a2d1d1b9860318848ba15d466fdb6') {
     const name=path.join(root,'outlook-calendar-identity-20261116.json'),identity={owner:'coremx-outlook-20261115',synthetic:true,id:api.id};
     try{assert.deepEqual(JSON.parse(await fs.readFile(name,'utf8')),identity);}catch(error){if(error.code!=='ENOENT')throw error;await fs.writeFile(name,JSON.stringify(identity)+'\n',{mode:0o600,flag:'wx'});}

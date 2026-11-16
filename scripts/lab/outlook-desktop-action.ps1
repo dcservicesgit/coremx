@@ -94,7 +94,7 @@ try {
             if ([CoreMXWindow]::GetForegroundWindow() -ne [IntPtr]$windows[0].Current.NativeWindowHandle) { [CoreMXWindow]::SetForegroundWindow([IntPtr]$windows[0].Current.NativeWindowHandle) | Out-Null }
         }
         [Windows.Forms.SendKeys]::SendWait($action.Keys)
-    } elseif ($action.Type -in @('invoke','set','read')) {
+    } elseif ($action.Type -in @('invoke','set','read','type')) {
         $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition))
         $window=@($windows | Where-Object { $_.Current.Name -match $action.Window })
         if ($window.Count -ne 1) { throw "Expected one target window; found $($window.Count)" }
@@ -117,16 +117,21 @@ try {
                 $pattern=$target[0].GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
                 $result.Value=$pattern.DocumentRange.GetText(-1)
             }
-        } elseif ($action.Type -eq 'set') {
-            try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
-            catch { $pattern=$null }
+        } elseif ($action.Type -in @('set','type')) {
+            $pattern=$null
+            if ($action.Type -eq 'set') {
+                try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
+                catch { $pattern=$null }
+            }
             if ($pattern) { $pattern.SetValue($action.Value) }
             else {
                 $bounds=$target[0].Current.BoundingRectangle
+                if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'No visible keyboard target bounds' }
                 [CoreMXWindow]::Click([int]($bounds.X+$bounds.Width/2),[int]($bounds.Y+$bounds.Height/2))
                 [Windows.Forms.SendKeys]::SendWait('^a')
                 $escaped=[regex]::Replace([string]$action.Value,'[+^%~(){}\[\]]',{ param($m) '{'+$m.Value+'}' })
                 [Windows.Forms.SendKeys]::SendWait($escaped)
+                if ($action.Type -eq 'type') { [Windows.Forms.SendKeys]::SendWait('{TAB}') }
             }
         } else {
             try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern) }
