@@ -456,17 +456,18 @@ class Mapi {
         if(stat[1]!==0)return error(0x80040405);if(stat[6]!==1252)return error(0x8004011e);
         const all=await this.mail.search.directory();
         if(new Set(all.map(mid)).size!==all.length)throw new Error('Directory identifier collision');
-        const results=[],rows=[];let size=32+4*nameCount+4*columns.length;
+        const results=[],rows=[],resolvedEntries=[];let size=32+4*nameCount+4*columns.length;
         for(const value of values) {
             const matches=require('./mapi-directory-search').candidates(all,value);
             results.push(matches.length===1?2:matches.length?1:0);
             if(matches.length===1) {
-                const row=directory.row(matches[0],columns,{ephemeral:true,serverId:session.mailbox});size+=row.length;
-                if(size>128*1024)return error(0x80040403);rows.push(row);
+                const row=directory.row(matches[0],columns,{ephemeral:false,serverId:session.mailbox});size+=row.length;
+                if(size>128*1024)return error(0x80040403);rows.push(row);resolvedEntries.push(matches[0]);
             }
         }
         const w=new Writer().u32(0).u32(0).u32(stat[6]).u8(255).u32(results.length);for(const result of results)w.u32(result);
         w.u8(255).u32(columns.length);for(const tag of columns)w.u32(tag);w.u32(rows.length);for(const row of rows)w.bytes(row);
+        this.diagnostic('directory-resolve-result',{unresolved:results.filter(value=>value===0).length,ambiguous:results.filter(value=>value===1).length,resolved:results.filter(value=>value===2).length,rowCount:rows.length,columnTags:columns.map(tag=>tag.toString(16)),missingTags:columns.filter(tag=>resolvedEntries.some(entry=>!directory.property(entry,tag))).map(tag=>tag.toString(16)),permanentEntryIds:true});
         return w.u32(0).finish();
     }
     async directorySeek(r,session) {

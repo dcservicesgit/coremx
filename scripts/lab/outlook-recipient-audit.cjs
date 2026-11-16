@@ -8,7 +8,7 @@ const { simpleParser } = require('mailparser');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory'].includes(mode));
+    assert.ok(['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -73,7 +73,8 @@ module.exports = async (page, evidence, mode = 'audit') => {
         { key: 'reply-all-source', subject: 'CoreMX Outlook reply all source 20261115', text: 'CoreMX reply all source proof: café — Zoë 🌍.', sender: 'cc', to: ['to'], cc: ['bcc'], bcc: [], attachments: 0 },
         { key: 'reply-all', subject: 'RE: CoreMX Outlook reply all source 20261115', text: 'CoreMX reply all source proof: café — Zoë 🌍.', comment: 'CoreMX native reply all proof.', sender: 'to', to: ['cc'], cc: ['bcc'], bcc: [], attachments: 0 },
         { key: 'live-count', subject: 'CoreMX Outlook live count acceptance 20261115', text: 'CoreMX live count proof: café — Zoë 🌍.', sender: 'cc', to: ['to'], cc: [], bcc: [], attachments: 0 },
-        { key: 'directory-recipient', subject: 'CoreMX Outlook directory recipient acceptance 20261116', text: 'CoreMX native GAL recipient proof: café — Zoë 🌍.', sender: 'to', to: ['cc'], cc: [], bcc: [], attachments: 0 }
+        { key: 'directory-recipient', subject: 'CoreMX Outlook directory recipient acceptance 20261116', text: 'CoreMX native GAL recipient proof: café — Zoë 🌍.', sender: 'to', to: ['cc'], cc: [], bcc: [], attachments: 0 },
+        { key: 'name-resolution', subject: 'CoreMX Outlook name resolution acceptance 20261116', text: 'CoreMX native name resolution proof: café — Zoë 🌍.', sender: 'to', to: ['bcc'], cc: [], bcc: [], attachments: 0 }
     ];
     if (['seed-reply-all', 'seed-count'].includes(mode)) {
         const source = definitions.find(item => item.key === (mode === 'seed-count' ? 'live-count' : 'reply-all-source')), sender = fixture.boxes.find(box => box.role === source.sender);
@@ -92,7 +93,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
         const bytes = Buffer.from(raw.base64, 'base64');assert.equal(bytes.length, raw.total);
         sourceMessageId = (await simpleParser(bytes)).messageId;
     }
-    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count', 'approve-directory': 'directory-recipient' }[mode];
+    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count', 'approve-directory': 'directory-recipient', 'approve-resolution': 'name-resolution' }[mode];
     const addresses = value => (value?.value || []).map(row => row.address.toLowerCase()).sort();
     const matchesBody = (body, definition) => definition.comment
         ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
