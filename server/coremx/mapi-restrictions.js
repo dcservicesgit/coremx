@@ -12,11 +12,7 @@ function read(r,{directory=false}={}) {
     let nodes=0;
     function present() {const flag=r.u8();if(flag!==0&&flag!==255)fail(0x80070057);return flag===255;}
     function value(type) {
-        if(directory&&[30,31,258].includes(type)) {
-            if(!present())return undefined;
-            if(type===258){const size=r.u32();if(size>128*1024)fail(0x80070057);return Buffer.from(r.take(size));}
-        }
-        return readValue(r,type);
+        return directory?require('./mapi-directory-values').read(r,type):readValue(r,type);
     }
     function node(depth=0) {
         if (depth>16 || ++nodes>256) fail(0x80070057);

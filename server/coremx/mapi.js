@@ -313,6 +313,8 @@ class Mapi {
                 body=await this.directoryUpdateStat(r);
             } else if(type==='GetTemplateInfo'&&endpoint==='directory') {
                 body=await this.directoryTemplateInfo(r);
+            } else if(type==='SeekEntries'&&endpoint==='directory') {
+                body=await this.directorySeek(r,session);
             } else {
                 this.diagnostic('unsupported-request', { endpoint, requestType: REQUEST_TYPES.has(type) ? type : 'unknown' });
                 return this.reply(headers, null, 5);
@@ -466,6 +468,27 @@ class Mapi {
         const w=new Writer().u32(0).u32(0).u32(stat[6]).u8(255).u32(results.length);for(const result of results)w.u32(result);
         w.u8(255).u32(columns.length);for(const tag of columns)w.u32(tag);w.u32(rows.length);for(const row of rows)w.bytes(row);
         return w.u32(0).finish();
+    }
+    async directorySeek(r,session) {
+        r.u32();const stat=state(r),values=require('./mapi-directory-values'),hasTarget=values.present(r),tag=hasTarget?r.u32():0,target=hasTarget?values.read(r,tag&0xffff):undefined;
+        const explicit=values.present(r),count=explicit?r.u32():0;if(count>1000)throw new Error('Directory table limit');
+        const ids=Array.from({length:count},()=>r.u32()),columnCount=values.present(r)?r.u32():null;if(columnCount>100)throw new Error('Directory column limit');
+        const columns=columnCount===null?null:Array.from({length:columnCount},()=>r.u32());auxiliary(r);
+        const response=(code,result=stat,selected=null)=>{
+            this.diagnostic('directory-seek',{code,sort:stat[0],codepage:stat[6],container:stat[1],targetTag:tag.toString(16),explicit,requestedIds:count,columnCount,rowCount:selected?.length??null,position:code?null:result[4]});
+            const w=new Writer().u32(0).u32(code).u8(255);for(const n of result)w.u32(n);
+            w.u8(selected===null?0:255);if(selected!==null){w.u32(columns.length);for(const column of columns)w.u32(column);w.u32(selected.length);for(const entry of selected)w.bytes(directory.row(entry,columns,{ephemeral:true,serverId:session.mailbox}));}
+            return w.u32(0).finish();
+        };
+        if(stat[6]!==1252)return response(0x8004011e);
+        if(stat[1]!==0)return response(0x80040405);
+        if(stat[0]!==0||![0x3001001e,0x3001001f].includes(tag)||typeof target!=='string')return response(0x80004005);
+        const position=require('./mapi-directory-position'),all=position.ordered(await this.mail.search.directory()),byId=new Map(all.map(entry=>[mid(entry),entry])),items=explicit?ids.map(id=>byId.get(id)):all;
+        const compare=require('./mapi-table').compare;
+        if(explicit&&(items.some(entry=>!entry)||new Set(ids).size!==ids.length||items.some((entry,index)=>index&&compare(items[index-1].name,entry.name)>0)))return response(0x80040405);
+        const index=items.findIndex(entry=>compare(entry.name,target)>=0);if(index<0)return response(0x8004010f);
+        const result=position.at(stat,items,index),selected=columns===null?null:items.slice(index,explicit?undefined:index+100),body=response(0,result,selected);
+        return body.length>128*1024?response(0x80040403):body;
     }
     async directoryUpdateStat(r) {
         r.u32(); // Reserved; ignored by the server.

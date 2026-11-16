@@ -1349,6 +1349,34 @@ test('Outlook directory templates reject unsupported locales, codepages, scripts
     assert.equal((await c.call('GetTemplateInfo',new Writer().u32(1).finish(),{target:'/mapi/nspi/'})).headers['x-responsecode'],'12');
     const directory=require('../server/coremx/mapi-directory'),entry={id:c.f.box.id,email:c.f.box.email,name:'Zoë — café'};assert.deepEqual(directory.property(entry,0x39020102).value,directory.property(entry,0x0fff0102).value);assert.equal(directory.property(entry,0x3f080003).value,0);assert.equal(directory.property(entry,0x39ff001f).value,entry.name);
 });
+function seekRequest(target,{stat=[0,0,0,0,0,0,1252,2057,1033],ids=null,columns=[0x39fe001f],tag=0x3001001f}={}) {
+    const w=new Writer().u32(0).u8(255);for(const n of stat)w.u32(n>>>0);w.u8(target===null?0:255);if(target!==null){w.u32(tag);if((tag&0xffff)===3)w.u32(target);else w.u8(255).string(target,(tag&0xffff)===31);}
+    w.u8(ids===null?0:255);if(ids!==null){w.u32(ids.length);for(const id of ids)w.u32(id);}w.u8(columns===null?0:255);if(columns!==null){w.u32(columns.length);for(const column of columns)w.u32(column);}return w.u32(0).finish();
+}
+function seekResponse(bytes) {
+    const r=new Reader(bytes);assert.equal(r.u32(),0);const error=r.u32();assert.equal(r.u8(),255);const stat=Array.from({length:9},()=>r.u32());let rows=null;
+    if(r.u8()){assert.equal(r.u32(),1);assert.equal(r.u32(),0x39fe001f);rows=Array.from({length:r.u32()},()=>{assert.equal(r.u8(),1);assert.equal(r.u8(),0);assert.equal(r.u8(),255);return r.string(true);});}
+    assert.equal(r.u32(),0);r.end();return {error,stat,rows};
+}
+test('Outlook NSPI SeekEntries returns sorted lower-bound rows while leaving the cursor on the qualifying record',async t=>{
+    const c=await client(t),a=await c.f.mail.createMailbox({email:'aaron@example.test',owner:'aaron'}),b=await c.f.mail.createMailbox({email:'bob@example.test',owner:'bob'}),z=await c.f.mail.createMailbox({email:'zoe@example.test',owner:'zoe'});await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const mid=require('../server/coremx/mapi-directory').mid,stat=[0,0,2,77,800,999,1252,2057,1033],wire=seekRequest('BOB',{stat}),response=await c.call('SeekEntries',wire,{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const result=seekResponse(response.body);assert.equal(result.error,0);assert.deepEqual(result.stat,[0,0,mid(b),77,2,4,1252,2057,1033]);assert.deepEqual(result.rows,[b.email,z.email]);
+    const replay=await c.handler({...response.request,body:Readable.from([wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),response.raw);
+    const between=seekResponse((await c.call('SeekEntries',seekRequest('baz'),{target:'/mapi/nspi/'})).body);assert.equal(between.stat[2],mid(b));assert.deepEqual(between.rows,[b.email,z.email]);
+    const first=seekResponse((await c.call('SeekEntries',seekRequest('',{columns:null,tag:0x3001001e}),{target:'/mapi/nspi/'})).body);assert.equal(first.stat[2],mid(a));assert.equal(first.rows,null);
+});
+test('Outlook NSPI SeekEntries respects explicit table membership and accurate positions without advancing past returned rows',async t=>{
+    const c=await client(t),a=await c.f.mail.createMailbox({email:'aaron@example.test',owner:'aaron'}),b=await c.f.mail.createMailbox({email:'bob@example.test',owner:'bob'}),z=await c.f.mail.createMailbox({email:'zoe@example.test',owner:'zoe'});await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const mid=require('../server/coremx/mapi-directory').mid,ids=[a,b,z].map(mid),result=seekResponse((await c.call('SeekEntries',seekRequest('alice',{ids}),{target:'/mapi/nspi/'})).body);assert.equal(result.error,0);assert.equal(result.stat[2],mid(b));assert.equal(result.stat[4],1);assert.equal(result.stat[5],3);assert.deepEqual(result.rows,[b.email,z.email]);
+});
+test('Outlook NSPI SeekEntries errors retain STAT and never leak hidden or invalid explicit-table entries',async t=>{
+    const c=await client(t),hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});await c.f.store.transaction('hide-seek',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,hiddenFromAddressBook:true}}]);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const mid=require('../server/coremx/mapi-directory').mid,base=[0,0,2,1,2,5,1252,2057,1033];
+    for(const [target,options,code] of [['zzzz',{},0x8004010f],['a',{ids:[]},0x8004010f],['a',{ids:[mid(hidden)]},0x80040405],['a',{ids:[mid(c.f.box),mid(c.f.box)]},0x80040405],['a',{stat:base.map((n,i)=>i===6?1200:n)},0x8004011e],['a',{stat:base.map((n,i)=>i===1?99:n)},0x80040405],['a',{stat:base.map((n,i)=>i===0?999:n)},0x80004005],[42,{tag:0x30000003},0x80004005],[null,{},0x80004005]]) {
+        const stat=options.stat||base,response=await c.call('SeekEntries',seekRequest(target,{...options,stat}),{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const result=seekResponse(response.body);assert.equal(result.error,code);assert.deepEqual(result.stat,stat);assert.equal(result.rows,null);
+    }
+    assert.equal((await c.call('SeekEntries',new Writer().u32(0).u8(0).u8(255).u32(0x3001001f).u8(2).finish(),{target:'/mapi/nspi/'})).headers['x-responsecode'],'12');
+});
 function updateStatRequest(stat,delta=true) {
     const w=new Writer().u32(12345).u8(stat?255:0);if(stat)for(const n of stat)w.u32(n>>>0);return w.u8(delta?255:0).u32(0).finish();
 }
