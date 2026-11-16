@@ -55,7 +55,11 @@ function eventData(box,kind,before,after,type,tags=[]) {
         if (message) w.u64(fid(box,before.recordId));
         else w.u64(folderParent(before) ? fid(box,folderParent(before)) : 0n);
     }
-    if ([4,0x10].includes(type)) {w.u16(tags.length);for(const tag of tags)w.u32(tag);}
+    // MS-OXCNOTIF 2.2.1.4.1.2 recommends TagCount=0 for ObjectModified.
+    // Let modern clients invalidate the complete cached object; retain our
+    // internal field diff for deciding which table views can use row updates.
+    if(type===0x10)w.u16(0);
+    else if(type===4){w.u16(tags.length);for(const tag of tags)w.u32(tag);}
     if (type===2) w.u32((item.read ? 1 : 0)|(item.hasAttachments ? 16 : 0)).u8(1).string('IPM.Note',true);
     return w.finish();
 }

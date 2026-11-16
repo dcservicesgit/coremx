@@ -2826,14 +2826,15 @@ test('webmail clear hides the native follow-up banner, dates and reminder while 
     const labels=require('../server/coremx/mapi-message-labels'),saved=c.f.scope.get('messages',message.id);for(const special of [{meeting:true},{calendar:{}},{applicationData:[]},{messageClass:'IPM.Task'}])assert.equal(labels.read(c.f.scope,{...saved,...special},definitions[0].id*65536+31),undefined,'Ordinary flag projection does not rewrite meeting/PIM fields');
 });
 
-test('native selected-message notifications identify shared flag and category properties changed by another client',async t=>{
+test('native selected-message notifications use modern whole-object invalidation for shared metadata edits',async t=>{
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth);
     const ids=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}]));ids.r.u16();const category=ids.r.u16();
     await c.rop(0x29,0,new Writer().u8(1).u16(16).u8(0).u64(fid(c.f.box,message.folder)).u64(fid(c.f.box,message.id)));
     await web.mutate({ids:[message.id],action:'label',value:['Native refresh café']});await web.mutate({ids:[message.id],action:'star',value:true});
-    const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations,changed=new Set();let count=0;
-    while(r.offset<r.bytes.length){assert.equal(r.u8(),0x2a);assert.equal(r.u32(),c.handles[1]);assert.equal(r.u8(),0);assert.equal(r.u16(),0x8010);assert.equal(r.u64(),fid(c.f.box,message.folder));assert.equal(r.u64(),fid(c.f.box,message.id));const n=r.u16();assert.ok(n>0&&n<=64);for(let i=0;i<n;i++)changed.add(r.u32());count++;}
-    assert.equal(count,2);assert.ok(changed.has(0x10900003));assert.ok(changed.has(category*65536+0x101f));assert.ok(changed.has(0x30080040));
+    const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;let count=0;
+    while(r.offset<r.bytes.length){assert.equal(r.u8(),0x2a);assert.equal(r.u32(),c.handles[1]);assert.equal(r.u8(),0);assert.equal(r.u16(),0x8010);assert.equal(r.u64(),fid(c.f.box,message.folder));assert.equal(r.u64(),fid(c.f.box,message.id));assert.equal(r.u16(),0,'MS-OXCNOTIF 2.2.1.4.1.2 recommends no property list for ObjectModified');count++;}
+    assert.equal(count,2);const get=require('../server/coremx/mapi-rops').property,object={type:'message',id:message.id};
+    assert.equal(await get(c.f.mail,c.f.box,object,0x10900003),2);assert.deepEqual(await get(c.f.mail,c.f.box,object,category*65536+0x101f),['Native refresh café']);
 });
 
 test('previously saved native flags remain visible to webmail and ActiveSync before a new edit',async t=>{
@@ -3445,15 +3446,16 @@ test('Outlook contact reopen advertises its persisted named properties and coher
     assert.equal(await get(c.f.mail,c.f.box,object,0x0e1f000b),true);assert.equal(await get(c.f.mail,c.f.box,object,0x10160003),2);
 });
 
-test('native contact notifications identify canonical fields changed by shared and mobile clients',async t=>{
+test('native contact notifications invalidate the object while retaining canonical field tracking for views',async t=>{
     const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],w=require('../server/coremx/wbxml');
     await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[0x3a16001f,'Original']]));await c.save();
     let item=c.f.scope.list('messages')[0];await c.rop(0x29,0,new Writer().u8(2).u16(16).u8(0).u64(fid(c.f.box,item.folder)).u64(fid(c.f.box,item.id)));
     await new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).contacts({action:'save',id:item.id,revision:item.revision,firstName:'Zoë',company:'Shared edit'});
-    const tags=async()=>{const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;assert.equal(r.u8(),0x2a);r.u32();r.u8();assert.equal(r.u16(),0x8010);r.u64();r.u64();const result=new Set();for(let i=r.u16();i;i--)result.add(r.u32());r.end();return result;};
-    let changed=await tags();assert.ok(changed.has(0x3a16001f));assert.ok(changed.has(0x65e20102));assert.ok(!changed.has(0x10090102));
+    const invalidated=async()=>{const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;assert.equal(r.u8(),0x2a);r.u32();r.u8();assert.equal(r.u16(),0x8010);r.u64();r.u64();assert.equal(r.u16(),0);r.end();};
+    await invalidated();const contacts=require('../server/coremx/mapi-contacts');let current=c.f.scope.get('messages',item.id),changed=new Set(contacts.changedTags(c.f.scope,item,current));
+    assert.ok(changed.has(0x3a16001f));assert.ok(!changed.has(0x10090102));item=current;
     await c.f.scope.transaction('mobile-contact-note-notification',s=>{const current=s.get('messages',item.id);return [{collection:'messages',id:item.id,value:{...current,applicationData:[...current.applicationData,w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Mobile notes — 🌍'))]}}];});
-    changed=await tags();for(const tag of [0x1000001f,0x10090102,0x0e1f000b,0x10160003])assert.ok(changed.has(tag));
+    await invalidated();changed=new Set(contacts.changedTags(c.f.scope,item,c.f.scope.get('messages',item.id)));for(const tag of [0x1000001f,0x10090102,0x0e1f000b,0x10160003])assert.ok(changed.has(tag));
 });
 
 test('shared contact edits publish a native TableRowModified using the actual columns and sorted predecessor',async t=>{
