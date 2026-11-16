@@ -22,7 +22,7 @@ const namedFields=new Map([[0x8005,'FileAs'],[0x8083,'Email1Address'],[0x8093,'E
 const fail=(code=0x80040102)=>{throw Object.assign(new Error('MAPI contact unavailable'),{mapiCode:code});};
 function contactFolder(scope,id) {
     const folder=scope.get('folders',id);
-    return !!folder&&(folder.containerClass?folder.containerClass==='IPF.Contact':folder.type===9);
+    return !!folder&&(folder.containerClass?folder.containerClass==='IPF.Contact':[9,14].includes(folder.type));
 }
 function record(scope,item) {
     return !!item&&!item.blob&&(item.mapiClass==='IPM.Contact'||(!item.mapiClass&&

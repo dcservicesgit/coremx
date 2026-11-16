@@ -37,5 +37,6 @@ module.exports=async(root,credential,primary,mail)=>{
         const report={at:new Date().toISOString(),synthetic:true,apiCount:shared.items.length,mapiCount:count,items};
         const name='outlook-contacts-audit-'+Date.now()+'.json';await fs.writeFile(path.join(root,name),JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
         console.log(JSON.stringify({contactsAudit:name,apiCount:report.apiCount,mapiCount:count}));
+        return report;
     } finally {await client.close();}
 };

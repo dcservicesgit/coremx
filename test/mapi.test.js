@@ -3417,3 +3417,19 @@ test('Outlook People rows read contact sensitivity without attempting a transpor
     const rows=(await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(100))).r;assert.equal(rows.u8(),2);assert.equal(rows.u16(),1);assert.equal(rows.u8(),1);
     assert.equal(rows.u8(),0);assert.equal(rows.string(true),'IPM.Contact');assert.equal(rows.u8(),0);assert.equal(rows.u32(),2);assert.equal(rows.u8(),0);assert.equal(rows.string(true),'Zoë');rows.end();
 });
+
+test('webmail contact edits preserve native notes and filing fields and exclude contacts moved to Deleted Items',async t=>{
+    const c=await mailboxSession(t),w=require('../server/coremx/wbxml'),folder=c.f.scope.list('folders',f=>f.type===9)[0],trash=c.f.scope.list('folders',f=>f.type===4)[0],web=new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth);
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    const [fileId]=await require('../server/coremx/mapi-names').ids(c.f.scope,[{nameKind:0,guid:require('../server/coremx/mapi-contacts').ADDRESS,lid:0x8005}],true);
+    await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[fileId*65536+31,'Keep native filing'],[0x10090102,require('../server/coremx/mapi-rtf').fromText('Keep native notes — 🌍')]]));await c.save();
+    let item=c.f.scope.list('messages')[0];
+    await web.contacts({action:'save',id:item.id,revision:item.revision,firstName:'Zoë',company:'Shared café edit',email:'zoe@example.test'});
+    item=c.f.scope.get('messages',item.id);const data=w.node('AirSync:ApplicationData',item.applicationData);
+    assert.equal(w.value(data,'Contacts:FileAs'),'Keep native filing');assert.equal(w.value(w.child(data,'AirSyncBase:Body'),'AirSyncBase:Data'),'Keep native notes — 🌍');
+    assert.equal(require('../server/coremx/mapi-rtf').toText(await binaryProperty(c,1,0x10090102)),'Keep native notes — 🌍');
+    await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(2,0,new Writer().u8(3).u64(fid(c.f.box,trash.id)).u8(0));
+    assert.equal((await c.rop(0x33,2,moveCopyFields(3,[fid(c.f.box,item.id)],false))).r.u8(),0);assert.equal((await web.contacts({})).items.length,0);
+    await assert.rejects(web.contacts({action:'save',id:item.id,revision:c.f.scope.get('messages',item.id).revision,firstName:'Do not resurrect'}),/Contact changed/);
+    assert.equal(c.f.scope.get('messages',item.id).folder,trash.id);assert.equal(c.f.scope.list('outbox').length,0);
+});

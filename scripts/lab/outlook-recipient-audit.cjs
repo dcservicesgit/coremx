@@ -9,7 +9,7 @@ const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
+    assert.ok(['web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -28,6 +28,24 @@ module.exports = async (page, evidence, mode = 'audit') => {
     const primary = state.ownedMailboxes.find(box => box.id === credential.mailbox);
     assert.equal(primary?.email, credential.email);
     if(mode==='audit-contacts')return require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
+    if(mode==='web-edit-contact-company') {
+        const planned=JSON.parse(await fs.readFile(path.join(root,'outlook-contact-fixture-20261116.json'),'utf8'));
+        assert.equal(planned.owner,'coremx-outlook-20261115');assert.equal(planned.synthetic,true);
+        const before=await require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
+        assert.equal(before.apiCount,1);assert.equal(before.mapiCount,1);const item=before.items[0];
+        for(const [key,value] of Object.entries(planned.identity))assert.equal(item[key],value);
+        assert.equal(item.firstName,'Zoë');assert.equal(item.lastName,'CoreMXContact20261116');
+        assert.equal(item.company,'CoreMX café Lab / native edit');assert.equal(item.email,planned.email);assert.equal(item.phone,planned.phone);
+        assert.equal(item.notes.replace(/\n$/,''),planned.notes);
+        const current=(await mail(primary,'contacts')).items;assert.equal(current.length,1);
+        const contact=current[0];assert.equal(crypto.createHash('sha256').update(contact.id).digest('hex'),planned.identity.idSha256);
+        assert.equal(contact.revision,item.revision);
+        await mail(primary,'contacts',{...contact,action:'save',company:'CoreMX café Lab / shared edit'});
+        const after=await require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
+        assert.equal(after.apiCount,1);assert.equal(after.mapiCount,1);
+        assert.equal(after.items[0].idSha256,item.idSha256);assert.equal(after.items[0].notesSha256,item.notesSha256);
+        assert.equal(after.items[0].company,'CoreMX café Lab / shared edit');return;
+    }
     const filename = path.join(root, 'outlook-recipient-mailboxes.json');
     let fixture;
     try { fixture = JSON.parse(await fs.readFile(filename, 'utf8')); }

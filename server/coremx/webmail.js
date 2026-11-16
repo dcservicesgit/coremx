@@ -417,10 +417,14 @@ class Webmail {
         return { id };
     }
     async contacts(data) {
+        const isContactFolder=(store,id)=>{
+            const folder=store.get('folders',id);
+            return !!folder&&(folder.containerClass?folder.containerClass==='IPF.Contact':itemClass(folder)==='Contacts');
+        };
         if (!data.action)
             return {
                 items: this.scope
-                    .list('messages', (m) => m.applicationData?.some((c) => c.name.startsWith('Contacts:')))
+                    .list('messages', (m) => isContactFolder(this.scope,m.folder)&&m.applicationData?.some((c) => c.name.startsWith('Contacts:')))
                     .map((m) => {
                         const r = n('AirSync:ApplicationData', m.applicationData);
                         return {
@@ -449,11 +453,16 @@ class Webmail {
             const old = store.get('messages', id);
             if (
                 data.id &&
-                (!old?.applicationData?.some((c) => c.name.startsWith('Contacts:')) ||
+                (!old?.applicationData?.some((c) => c.name.startsWith('Contacts:')) || !isContactFolder(store,old.folder) ||
                     old.revision !== data.revision)
             )
                 throw new Error('Contact changed');
             const folder = store.list('folders', (f) => f.type === 9)[0];
+            // This form manages five fields. Preserve notes, filing, secondary
+            // emails and every other validated field owned by richer clients.
+            const managed=new Set(applicationData.map(field=>field.name));
+            const merged=[...(old?.applicationData||[]).filter(field=>!managed.has(field.name)),...applicationData];
+            require('./classes').validate('Contacts',merged);
             return [
                 {
                     collection: 'messages',
@@ -464,8 +473,8 @@ class Webmail {
                             : {
                                   ...old,
                                   mailbox: this.auth.mailbox.id,
-                                  folder: folder.id,
-                                  applicationData,
+                                  folder: old?.folder||folder.id,
+                                  applicationData:merged,
                                   date: new Date().toISOString(),
                                   size: 0
                               }
