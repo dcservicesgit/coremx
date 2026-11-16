@@ -9,12 +9,8 @@ async function select(scope,folder,allFolders,get) {
         let changed=true;
         while(changed) {changed=false;for(const child of allFolders)if(selected.has(child.parent)&&!selected.has(child.id)){selected.add(child.id);changed=true;}}
     }
-    const expression=restrictions.parse(Buffer.from(criteria.restriction,'base64')),items=[];
-    for(const item of scope.list('messages',m=>selected.has(m.folder))) {
-        const cache={};
-        if(await restrictions.matches(expression,tag=>get(item,tag,cache)))items.push(item);
-    }
-    return items;
+    const expression=restrictions.parse(Buffer.from(criteria.restriction,'base64'));
+    return restrictions.select(expression,scope.list('messages',m=>selected.has(m.folder)),get);
 }
 async function set(scope,folderId,op,folders,resolve) {
     // Legacy Outlook also passes background/foreground scheduling hints (0x20/0x10).

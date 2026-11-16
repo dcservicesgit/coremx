@@ -570,12 +570,9 @@ async function tableModel(scope, object, objects, mail, box) {
     } else items = scope
               .list('messages', (m) => m.folder === object.folder && m.blob)
               .map((m) => ({ type: 'message', id: m.id }));
-    const selected=[],expanded=await tables.expand(items,tables.instanceTag(object.columns,object.orders),(item,tag)=>property(mail,box,item,tag));
-    for(const source of expanded) {
-        const item={...source,tableRow:true};
-        const cache={};
-        if(await restrictions.matches(object.restriction,tag=>property(mail,box,item,tag,cache)))selected.push(item);
-    }
+    const expanded=await tables.expand(items,tables.instanceTag(object.columns,object.orders),(item,tag)=>property(mail,box,item,tag));
+    const selected=await restrictions.select(object.restriction,expanded.map(source=>({...source,tableRow:true})),
+        (item,tag,cache)=>property(mail,box,item,tag,cache));
     return categories.model(box,object,selected,(item,tag) => property(mail,box,item,tag));
 }
 async function tableRows(...args) {return (await tableModel(...args)).rows;}
@@ -1142,10 +1139,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         const custom=op.origin===3 ? bookmarks.resolve(box,object,view,op.bookmark) : null;
                         let position=custom ? custom.position : op.origin===0 ? 0 : op.origin===2 ? items.length : object.position;
                         if(op.flags&1)position--;
+                        const matching=new Set(await restrictions.select(op.restriction,items,(item,tag,cache)=>property(mail,box,item,tag,cache)));
                         let found;
                         for(;position>=0 && position<items.length;position+=op.flags&1 ? -1 : 1) {
-                            const cache={};
-                            if(await restrictions.matches(op.restriction,tag=>property(mail,box,items[position],tag,cache))) {found=items[position];break;}
+                            if(matching.has(items[position])) {found=items[position];break;}
                         }
                         if(!found)fail(NOT_FOUND);
                         object.position=position;

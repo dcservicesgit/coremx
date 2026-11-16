@@ -42,7 +42,8 @@ function read(r,{directory=false}={}) {
             for(let i=0;i<count;i++){const tag=r.u32();if(tag&0x1000)fail(0x80070057);result.comments.push({tag,value:value(tag&0xffff)});}
             const present=r.u8();if(present>1)fail(0x80070057);
             result.child=present ? node(depth+1) : null;
-        } else throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:0x80040102,mapiRestrictionType:result.type});
+        } else if(result.type===11) {result.count=r.u32();result.child=node(depth+1);}
+        else throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:0x80040102,mapiRestrictionType:result.type});
         return result;
     }
     return node();
@@ -62,6 +63,8 @@ function content(a,b,fuzzy) {
 }
 async function matches(node,get) {
     if(!node)return true;
+    // Count is a collection operation. It must never silently become a row test.
+    if(node.type===11)fail();
     if(node.type===0){for(const child of node.children)if(!await matches(child,get))return false;return true;}
     if(node.type===1){for(const child of node.children)if(await matches(child,get))return true;return false;}
     if(node.type===2)return !await matches(node.child,get);
@@ -80,6 +83,37 @@ async function matches(node,get) {
     }
     fail();
 }
+async function select(node,items,get) {
+    // Prepare each Count against its complete child set, independently of Boolean
+    // sibling order. Counters do not reset at page/cursor boundaries. Keep only
+    // matching indices, never parsed MIME/property caches for an entire mailbox.
+    async function compile(n) {
+        if(!n)return async()=>true;
+        if(n.type===11) {
+            const child=await compile(n.child),indices=new Set();
+            for(let i=0;i<items.length&&indices.size<n.count;i++)
+                if(await child(items[i],i,{}))indices.add(i);
+            return async(item,index)=>indices.has(index);
+        }
+        if(n.type===0||n.type===1) {
+            const children=[];for(const child of n.children)children.push(await compile(child));
+            return async(item,index,cache)=>{
+                for(const child of children) {
+                    const result=await child(item,index,cache);
+                    if(n.type===0&&!result)return false;
+                    if(n.type===1&&result)return true;
+                }
+                return n.type===0;
+            };
+        }
+        if(n.type===2){const child=await compile(n.child);return async(item,index,cache)=>!await child(item,index,cache);}
+        if(n.type===10)return compile(n.child);
+        return (item,index,cache)=>matches(n,tag=>get(item,tag,cache));
+    }
+    const predicate=await compile(node),selected=[];
+    for(let i=0;i<items.length;i++)if(await predicate(items[i],i,{}))selected.push(items[i]);
+    return selected;
+}
 function serialize(node,unicode,encodeValue) {
     if(!node)return Buffer.alloc(0);
     const w=new Writer(),tag=value=>[30,31].includes(value&0xffff) ? ((value&0xffff0000)|(unicode?31:30))>>>0 : value;
@@ -94,8 +128,9 @@ function serialize(node,unicode,encodeValue) {
         else if(n.type===7)w.u8(n.relop).u32(tag(n.tag)).u32(n.size);
         else if(n.type===8)w.u32(tag(n.tag));
         else if(n.type===10){w.u8(n.comments.length);for(const p of n.comments)typed(p.tag,p.value);w.u8(n.child?1:0);if(n.child)write(n.child);}
+        else if(n.type===11){w.u32(n.count);write(n.child);}
         else fail();
     }
     write(node);return w.finish();
 }
-module.exports={parse,read,matches,serialize};
+module.exports={parse,read,matches,select,serialize};

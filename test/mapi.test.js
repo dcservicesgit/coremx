@@ -523,6 +523,48 @@ function searchFields(bytes,ids,flags=0x20002) {
     const w=new Writer().u16(bytes.length).bytes(bytes).u16(ids.length);
     for(const id of ids)w.u64(id);return w.u32(flags);
 }
+test('Outlook count search restrictions bound the whole matching set across paging and restart', async t => {
+    const c=await mailboxSession(t),restriction=require('../server/coremx/mapi-restrictions');
+    await c.f.deliver('Miss');await c.f.deliver('Match');await c.f.deliver('Match');await c.f.deliver('Match');
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const made=await c.rop(0x1c,1,createFolderFields('Count search',1,2,2)),id=made.r.u64();
+    const count=n=>new Writer().u8(11).u32(n).bytes(equalsString(0x0037001f,'Match')).finish();
+    await c.rop(0x30,2,searchFields(count(2),[fid(c.f.box,inbox.id)]));
+    const criteria=await c.rop(0x31,2,new Writer().u8(1).u8(1).u8(1));
+    assert.deepEqual(criteria.r.take(criteria.r.u16()),count(2));
+    const table=await c.rop(5,2,new Writer().u8(3).u8(0));assert.equal(table.r.u32(),2);
+    await c.rop(0x12,3,new Writer().u8(0).u16(1).u32(0x0037001f));
+    for(let i=0;i<2;i++) {
+        const row=await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(1));row.r.u8();assert.equal(row.r.u16(),1);
+        assert.equal(row.r.u8(),1);assert.equal(row.r.u8(),0);assert.equal(row.r.string(true),'Match');
+    }
+    const end=await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(1));end.r.u8();assert.equal(end.r.u16(),0);
+    await c.f.store.checkpoint();await c.f.restart();
+    const again=await mailboxSession(t,c.f);await again.rop(2,0,new Writer().u8(1).u64(id).u8(0));
+    assert.equal((await again.rop(5,1,new Writer().u8(2).u8(0))).r.u32(),2);
+    await again.rop(0x30,1,searchFields(count(0),[fid(c.f.box,inbox.id)]));
+    assert.equal((await again.rop(0x17,2)).r.u32(),0);
+    const empty=await again.rop(0x17,2);empty.r.u32();assert.equal(empty.r.u32(),0);
+    await again.rop(0x30,1,searchFields(count(0xffffffff),[fid(c.f.box,inbox.id)]));
+    const all=await again.rop(0x17,2);all.r.u32();assert.equal(all.r.u32(),3);
+    assert.equal(c.f.scope.list('messages').length,4);
+    assert.throws(()=>restriction.parse(count(1).subarray(0,4)));
+});
+
+test('Outlook nested count restrictions limit their own child sets without Boolean short-circuit dependence',async()=>{
+    const r=require('../server/coremx/mapi-restrictions'),items=[{name:'one',group:'a'},{name:'two',group:'b'},{name:'three',group:'a'}];
+    const truth={type:8,tag:0x0037001f},count={type:11,count:2,child:truth};
+    const inA={type:4,relop:4,tag:0x3001001f,value:'a'},get=(item,tag)=>tag===0x0037001f?item.name:item.group;
+    const names=async node=>(await r.select(node,items,get)).map(item=>item.name);
+    assert.deepEqual(await names({type:0,children:[inA,count]}),['one']);
+    assert.deepEqual(await names({type:0,children:[count,inA]}),['one']);
+    assert.deepEqual(await names({type:1,children:[inA,count]}),['one','two','three']);
+    assert.deepEqual(await names({type:2,child:count}),['three']);
+    assert.deepEqual(await names({type:11,count:1,child:{type:10,child:count}}),['one']);
+    await assert.rejects(r.matches(count,()=>true),e=>e.mapiCode===0x80040102);
+});
+
 test('Outlook dynamic search folders return real matching mail, persist criteria and notify open views on new matches', async t => {
     const c=await mailboxSession(t);
     await c.f.deliver('Keep');await c.f.deliver('Discard');

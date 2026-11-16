@@ -10,6 +10,8 @@ function candidates(items,value) {
 }
 function compile(node,items) {
     if(!node)return async()=>true;
+    // NSPI count-limited searches require their own cursor/result-set semantics.
+    if(node.type===11)throw Object.assign(new Error('Unsupported directory count restriction'),{mapiCode:0x80040102});
     if([0,1].includes(node.type)) {
         const children=node.children.map(child=>compile(child,items));
         return async entry=>{for(const child of children){const result=await child(entry);if(node.type===0&&!result)return false;if(node.type===1&&result)return true;}return node.type===0;};
