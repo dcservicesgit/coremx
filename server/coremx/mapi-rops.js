@@ -307,7 +307,7 @@ function decode(bytes) {
                     mapiCode: NOT_SUPPORTED
                 });
         }
-        for (const index of [op.input, op.output, op.response].filter((i) => i !== undefined))
+        for (const index of (op.id===1?[]:[op.input, op.output, op.response]).filter((i) => i !== undefined))
             if (index >= handles.length) throw new Error('Invalid MAPI handle index');
         } catch(error) {error.mapiRop=op.id;error.mapiOffset=r.offset;throw error;}
         ops.push(op);
@@ -645,6 +645,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             searchFolder:op.searchFolderId&&mail.configuration?.mapiDiagnostics===true
                 ?crypto.createHash('sha256').update(box.id+':'+op.searchFolderId).digest('hex').slice(0,12):null,
             resultRowCount:op.resultRowCount??null,
+            releaseIgnored:op.releaseIgnored??null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
             folderType: op.folderType ?? null,
@@ -675,6 +676,19 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         try {
             if(reserved && state.size(objects)>state.LIMIT-4096)fail(0x8007000e);
             let body = new Writer();
+            if(op.id===1) {
+                // MS-OXCROPS 3.2.5.3: Release has no response, even on error.
+                const target=objects.get(handles[op.input]);
+                op.releaseIgnored=!target||target.logon!==op.logon;
+                if(target?.logon===op.logon) {
+                    if(target.type==='logon') {
+                        const removed=new Set();
+                        for(const [handle,owned]of objects)if(owned.logon===op.logon){objects.delete(handle);removed.add(handle);}
+                        for(let index=0;index<handles.length;index++)if(removed.has(handles[index]))handles[index]=0xffffffff;
+                    } else {state.release(objects,handles[op.input]);handles[op.input]=0xffffffff;}
+                } else if(!target&&op.input<handles.length)handles[op.input]=0xffffffff;
+                trace(0);continue;
+            }
             if (op.id === 0xfe) {
                 if (!(op.flags & 1) || op.openFlags & 3 || op.dn.toLowerCase() !== dn(box).toLowerCase())
                     fail(0x80070005);
@@ -787,11 +801,6 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         for (const name of names) body.bytes(named.encode(name));
                         break;
                     }
-                    case 0x01:
-                        state.release(objects, handles[op.input]);
-                        handles[op.input] = 0xffffffff;
-                        trace(0);
-                        continue;
                     case 0x7b:
                         if (object.type !== 'logon') fail();
                         body.u32(scope.list('folders',f=>f.searchFolder&&f.searchCriteria).length ? 0x01000000 : 0);
@@ -1406,6 +1415,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             objects = before;
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
+            if(op.id===1){op.releaseIgnored=true;trace(0);continue;}
             if([0x54,0x9d].includes(op.id)&&op.transferData.length)transferUpload.failed(objects.get(handles[op.input]),objects);
             if(op.id===0x2d&&op.data.length)streams.failed(objects.get(handles[op.input]),objects);
             if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;

@@ -276,6 +276,29 @@ test('Outlook notification scopes and released handles cannot expose other folde
     ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
 });
 
+test('Outlook Release never returns a response for stale, repeated, wrong-logon or invalid indices and preserves following operations',async t=>{
+    const c=await mailboxSession(t),sequence=c.f.store.sequence;
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    const ops=new Writer().u8(1).u8(1).u8(0) // Wrong logon cannot release the real logon.
+        .u8(1).u8(0).u8(1).u8(1).u8(0).u8(1).u8(1).u8(0).u8(255)
+        .u8(0x7b).u8(0).u8(0).finish();
+    const result=ropResponse((await c.call('Execute',executeBody(ops,c.handles))).body),r=result.operations;
+    assert.equal(r.u8(),0x7b);assert.equal(r.u8(),0);assert.equal(r.u32(),0);assert.equal(r.u32(),0);r.end();
+    assert.equal(result.handles.length,c.handles.length);assert.equal(result.handles[0],c.handles[0]);assert.equal(result.handles[1],0xffffffff);
+    assert.equal(c.f.store.sequence,sequence);
+    await c.rop(0x7b,0);
+});
+
+test('Outlook releasing a logon silently retires its handles and subscriptions',async t=>{
+    const c=await mailboxSession(t);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
+    await c.rop(0x29,0,new Writer().u8(2).u16(2).u8(1));
+    await c.rop(1,0);
+    await c.rop(7,1,new Writer().u16(128).u16(1).u16(1).u32(0x3001001f),0x8004010f);
+    await c.f.deliver('After logon release');
+    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+});
+
 test('Outlook cancelled and revoked waits release resources and stale context PING cannot conceal a restart', async t => {
     const c=await mailboxSession(t);
     const abort=new AbortController();
