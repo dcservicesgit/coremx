@@ -69,8 +69,13 @@ function read(scope,object,tag) {
         return {value:stored?.type===258&&item.contactRtfBodySha256===bodyHash(body)?codec.decode(stored):
             bodyType==='1'?rtf.fromText(bodyData):undefined};
     }
-    if(id===0x0e1f)return {value:type===11?false:undefined};
-    if(id===0x1016)return {value:type===3?(bodyType==='2'?3:1):undefined};
+    const pendingBody=[0x1000,0x1009,0x1013].some(id=>object.contactChanged?.has(id))||
+        [...object.streamValues?.keys()||[]].some(tag=>[0x1000,0x1009,0x1013].includes(tag>>>16));
+    if(id===0x0e1f)return {value:type===11?bodyType==='1'&&!pendingBody:undefined};
+    if(id===0x1016) {
+        const item=require('./mapi-message-record').get(scope,object),nativeRtf=item?.mapiProperties?.[0x1009]?.type===258&&item.contactRtfBodySha256===bodyHash(body);
+        return {value:type===3?(bodyType==='2'?3:nativeRtf?2:1):undefined};
+    }
     if(id===0x1000&&!text||id===0x1013&&type!==258)return {value:undefined};
     const streamed=require('./mapi-streams').value(object,tag);
     if(streamed!==undefined)return {value:streamed};

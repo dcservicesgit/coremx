@@ -29,9 +29,13 @@ module.exports=async(root,credential,primary,mail)=>{
             const api=matches[0];assert.equal(values[1]||'',api.firstName||'');assert.equal(values[2]||'',api.lastName||'');
             assert.equal(values[3]||'',api.company||'');assert.equal(values[4]||'',api.phone||'');
             assert.equal(values[6]||'',api.email||'');
+            const binary=async tag=>{const r=await rop(7,3,new Writer().u16(65535).u16(1).u16(1).u32(tag));assert.equal(r.u8(),1);assert.equal(r.u8(),0);const bytes=Buffer.from(r.take(r.u16()));r.end();return bytes;};
+            const changeKey=await binary(0x65e20102),rtf=await binary(0x10090102),rtfNotes=require('../../server/coremx/mapi-rtf').toText(rtf);
+            assert.equal(rtfNotes,values[5]||'','Current canonical notes and RTF agree');
             items.push({idSha256:hash(api.id),mapiMessageIdSha256:hash(mid),revision:api.revision,
                 firstName:api.firstName,lastName:api.lastName,company:api.company,email:api.email,phone:api.phone,
-                messageClass:values[0],notesSha256:hash(values[5]||''),notes:values[5]||'',viewFlags:values[7],hidden:values[8]});
+                messageClass:values[0],notesSha256:hash(values[5]||''),notes:values[5]||'',viewFlags:values[7],hidden:values[8],
+                changeKeySha256:crypto.createHash('sha256').update(changeKey).digest('hex'),rtfSha256:crypto.createHash('sha256').update(rtf).digest('hex'),rtfNotesSha256:hash(rtfNotes)});
             await rop(1,3);
         }
         const report={at:new Date().toISOString(),synthetic:true,apiCount:shared.items.length,mapiCount:count,items};

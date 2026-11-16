@@ -3433,3 +3433,14 @@ test('webmail contact edits preserve native notes and filing fields and exclude 
     await assert.rejects(web.contacts({action:'save',id:item.id,revision:c.f.scope.get('messages',item.id).revision,firstName:'Do not resurrect'}),/Contact changed/);
     assert.equal(c.f.scope.get('messages',item.id).folder,trash.id);assert.equal(c.f.scope.list('outbox').length,0);
 });
+
+test('Outlook contact reopen advertises its persisted named properties and coherent native RTF',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],get=require('../server/coremx/mapi-rops').property;
+    const [email]=await require('../server/coremx/mapi-names').ids(c.f.scope,[{nameKind:0,guid:require('../server/coremx/mapi-contacts').ADDRESS,lid:0x8083}],true);
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[email*65536+31,'zoe@example.test'],[0x10090102,require('../server/coremx/mapi-rtf').fromText('Native notes — 🌍')]]));await c.save();
+    const item=c.f.scope.list('messages')[0],object={type:'message',id:item.id};
+    assert.equal(await get(c.f.mail,c.f.box,object,0x0e1f000b),true);assert.equal(await get(c.f.mail,c.f.box,object,0x10160003),2);
+    await c.f.restart();const next=await mailboxSession(t,c.f);const opened=(await next.rop(3,0,openMessageFields(next,c.f.scope.get('messages',item.id)))).r;
+    assert.equal(opened.u8(),1,'Persisted canonical named email is advertised on OpenMessage');
+    assert.equal(await get(c.f.mail,c.f.box,object,0x0e1f000b),true);assert.equal(await get(c.f.mail,c.f.box,object,0x10160003),2);
+});

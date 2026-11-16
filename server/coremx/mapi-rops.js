@@ -618,7 +618,10 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         const cache=readCache(object),recipients=await messageAddresses.recipients(mail,box,object,cache);
         const prefix=await property(mail,box,object,0x003d001f,cache),subject=await property(mail,box,object,0x0e1d001f,cache)
             ?? await property(mail,box,object,0x0037001f,cache) ?? '';
-        const body=new Writer().u8([...(object.values?.keys()||[])].some(id=>id>=0x8000) ? 1 : 0);
+        const candidates=object.associated?[...(object.propertyTypes||[])].map(([id,type])=>id*65536+type):messageProperties.tags(scope,object);
+        let hasNamed=false;
+        for(const tag of candidates)if(tag>>>16>=0x8000&&await property(mail,box,object,tag,cache)!==undefined){hasNamed=true;break;}
+        const body=new Writer().u8(hasNamed?1:0);
         if(prefix)body.u8(4).string(prefix,true);else body.u8(1);
         body.u8(4).string(subject,true).u16(recipients.length).u16(0);
         return body.bytes(messageAddresses.page(recipients,0,available-6-body.finish().length)).finish();
