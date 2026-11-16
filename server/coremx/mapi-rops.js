@@ -348,6 +348,12 @@ async function property(mail, box, object, tag, cache = {}) {
     if (clientValue !== undefined) return clientValue;
     const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
         : object.type === 'message' ? messageRecord.get(scope,object) : box;
+    if(id===0x3007&&['message','folder'].includes(object.type)) {
+        const at=require('./mapi-change-tracking').createdAt(identityItem)||object.createdAt||(object.type==='folder'?box.recordedAt:undefined);
+        return (tag&0xffff)===64&&at?(BigInt(Date.parse(at))+11644473600000n)*10000n:undefined;
+    }
+    if(id===0x3008&&object.type==='message'&&!identityItem&&object.createdAt)
+        return (tag&0xffff)===64?(BigInt(Date.parse(object.createdAt))+11644473600000n)*10000n:undefined;
     if(object.type!=='logon'&&require('./mapi-change-tracking').PROVIDER.has(id))
         return identityItem?require('./mapi-change-tracking').property(box,{...identityItem,kind:object.type==='folder'?'folders':'messages'},tag):undefined;
     if (identityItem) {
@@ -982,6 +988,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             type: 'message',
                             id: crypto.randomUUID(),
                             folder: folder.id,
+                            createdAt:new Date().toISOString(),
                             writable: true,
                             values: new Map([[0x001a, 'IPM.Note']]),
                             recipients: new Map(),

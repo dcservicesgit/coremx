@@ -133,6 +133,7 @@ function setProperties(entries) {
             for(const item of value)properties.string(item,true);
         }
         else if ((tag&0xffff)===0x1003) {properties.u32(value.length);for(const item of value)properties.u32(item);}
+        else if ([20,64].includes(tag&0xffff)) properties.u64(value);
         else properties.u32(value);
     }
     const bytes = properties.finish();
@@ -3574,4 +3575,34 @@ test('Outlook Contacts reject excessive or wrong-type categories and never reviv
     assert.deepEqual(await rops.property(c.f.mail,c.f.box,{type:'message',id:item.id},tag),['Canonical']);
     await c.f.scope.transaction('mobile-clears-categories',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),applicationData:item.applicationData}}]);
     assert.deepEqual(await rops.property(c.f.mail,c.f.box,{type:'message',id:item.id},tag),[]);
+});
+
+
+test('Outlook message creation times exist before save and remain durable across mail and Contact edits',async t=>{
+    let c=await mailboxSession(t);const filetime=date=>(BigInt(Date.parse(date))+11644473600000n)*10000n;
+    const get=async(input,tag)=>{const r=(await c.rop(7,input,new Writer().u16(4096).u16(1).u16(1).u32(tag))).r;assert.equal(r.u8(),1);assert.equal(r.u8(),0,'Required creation timestamp');const time=r.u64();r.end();return time;};
+    for(const type of [3,9]) {
+        const folder=c.f.scope.list('folders',f=>f.type===type)[0];await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+        const created=await get(1,0x30070040);assert.equal(await get(1,0x30080040),created);
+        await c.rop(10,1,setProperties(type===9?[[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë']]:[[0x0037001f,'Creation timestamp proof']]));await c.save();
+        const item=c.f.scope.list('messages',m=>m.folder===folder.id)[0],original=c.f.scope.get('messages',item.id);assert.equal(filetime(original.mapiCreatedAt),created);assert.equal(await get(1,0x30070040),created);
+        assert.equal((await c.rop(10,1,setProperties([[0x30070040,1n]]))).r.u16(),1);
+        await c.rop(0x4d,1,ftFields(0x4d));assert.equal(ftEvents(await ftAll(c)).find(p=>p.tag===0x30070040).value,created);
+        await c.f.scope.transaction('external-creation-proof-'+type,current=>[{collection:'messages',id:item.id,value:{...current.get('messages',item.id),date:'2000-01-01T00:00:00.000Z',subject:'External edit'}}]);
+        assert.equal(filetime(c.f.scope.get('messages',item.id).mapiCreatedAt),created);
+        await c.rop(3,0,openMessageFields(c,c.f.scope.get('messages',item.id)));assert.equal(await get(1,0x30070040),created);
+        await c.f.store.checkpoint();await c.f.restart();assert.equal(filetime(c.f.scope.get('messages',item.id).mapiCreatedAt),created);c=await mailboxSession(t,c.f);
+    }
+    const inbox=c.f.scope.list('folders',f=>f.type===2)[0];await associatedMessage(c,inbox);const before=Date.now(),beforeSave=await get(2,0x30070040);
+    assert.equal(await get(2,0x30080040),beforeSave);assert.equal((await c.rop(0x0a,2,setProperties([[0x30070040,1n]]))).r.u16(),1);
+    await c.rop(12,0,new Writer().u8(2).u8(2));const associated=c.f.scope.list('mapiAssociatedMessages')[0];assert.ok(Date.parse(associated.mapiCreatedAt)<=before);assert.equal(filetime(associated.mapiCreatedAt),beforeSave);assert.equal(await get(2,0x30070040),beforeSave);
+});
+
+test('MAPI creation timestamps retain legacy boundaries without generating false content changes',()=>{
+    const tracking=require('../server/coremx/mapi-change-tracking'),base={kind:'messages',mailbox:'box',recordId:'item',subject:'Keep',recordedAt:'2026-01-01T00:00:00.000Z',revision:1,mapiChangeId:1000,mapiReadChangeId:1000,mapiModifiedAt:'2026-01-01T00:00:00.000Z'};
+    const record={sequence:2,at:'2026-02-01T00:00:00.000Z'};
+    const migrated=tracking.project({...base,read:true},base,record,0,'mailbox_box');assert.equal(migrated.mapiCreatedAt,base.recordedAt);assert.equal(migrated.mapiChangeId,base.mapiChangeId);assert.equal(migrated.mapiModifiedAt,base.mapiModifiedAt);
+    const changed=tracking.project({...migrated,subject:'Changed',mapiCreatedAt:'2099-01-01T00:00:00.000Z'},migrated,{sequence:3,at:'2026-03-01T00:00:00.000Z'},0,'mailbox_box');assert.equal(changed.mapiCreatedAt,base.recordedAt);assert.equal(changed.mapiChangeId,3000);
+    const readLater={...base,recordedAt:'2026-01-02T00:00:00.000Z'};
+    assert.equal(tracking.createdAt(readLater),base.mapiModifiedAt);assert.equal(tracking.project(readLater,readLater,record,0,'mailbox_box').mapiCreatedAt,base.mapiModifiedAt);
 });

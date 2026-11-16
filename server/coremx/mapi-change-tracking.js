@@ -6,19 +6,23 @@ const KINDS=new Set(['messages','folders','mapiAssociatedMessages']),MAX=0xfffff
 const PROVIDER=new Set([0x65e0,0x65e1,0x65e2,0x65e3,0x67a4]);
 const tracked=(value,collection)=>value&&KINDS.has(value.kind)&&typeof value.mailbox==='string'&&collection==='mailbox_'+value.mailbox;
 const validCounter=value=>Number.isSafeInteger(value)&&value>0&&value<=MAX;
+const createdAt=item=>item?.mapiCreatedAt||item?.mapiModifiedAt||item?.recordedAt;
 function check(record) {
     if(record.changes.some(c=>tracked(c.value,c.collection))&&record.sequence*1000+record.changes.length-1>MAX)
         throw Object.assign(new Error('Mailbox change counter exhausted'),{mapiCode:0x8007000e});
 }
 function content(value) {
     const copy={...value};
-    for(const key of ['id','kind','recordId','mailbox','revision','recordedAt','read','mapiChangeId','mapiReadChangeId','mapiModifiedAt'])delete copy[key];
+    for(const key of ['id','kind','recordId','mailbox','revision','recordedAt','read','mapiChangeId','mapiReadChangeId','mapiModifiedAt','mapiCreatedAt'])delete copy[key];
     return JSON.stringify(copy);
 }
 function project(value,before,record,index,collection) {
     if(!tracked(value,collection))return value;
     const version=record.sequence*1000+index,same=before&&content(value)===content(before);
     return {...value,
+        // Preserve the first known boundary for legacy checkpoint records.
+        // New MAPI objects supply their actual CreateMessage processing time.
+        mapiCreatedAt:createdAt(before)||value.mapiCreatedAt||record.at,
         mapiChangeId:same&&validCounter(before.mapiChangeId)?before.mapiChangeId:version,
         mapiReadChangeId:!before||before.read!==value.read?version:before.mapiReadChangeId||version,
         mapiModifiedAt:same?before.mapiModifiedAt||before.recordedAt:record.at};
@@ -59,4 +63,4 @@ async function ensure(scope,limit=500) {
     }
     return ![...KINDS].some(kind=>scope.list(kind,m=>!validCounter(m.mapiChangeId)).length);
 }
-module.exports={check,project,namespace,property,ensure,PROVIDER};
+module.exports={check,project,namespace,property,ensure,PROVIDER,createdAt};

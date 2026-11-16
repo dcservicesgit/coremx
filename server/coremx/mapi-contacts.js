@@ -187,7 +187,8 @@ async function save(scope,object,force) {
         metadata.retainSearchKey(scope,object);
         const properties=metadata.serialize(object);metadata.check(current,object.id,properties);
         return [{collection:'messages',id:object.id,value:{...item,mailbox:scope.mailbox,folder:item?.folder||object.folder,
-            mapiClass:'IPM.Contact',applicationData,mapiProperties:properties,subject:display(root({applicationData})),
+            mapiClass:'IPM.Contact',mapiCreatedAt:require('./mapi-change-tracking').createdAt(item)||object.createdAt,
+            applicationData,mapiProperties:properties,subject:display(root({applicationData})),
             contactSensitivity:changed.has(0x0036)?object.values.get(0x0036):item?.contactSensitivity,
             contactImportance:changed.has(0x0017)?object.values.get(0x0017):item?.contactImportance,
             contactRtfBodySha256:changed.has(0x1009)?bodyHash(data.get('AirSyncBase:Body')):item?.contactRtfBodySha256,

@@ -5,10 +5,10 @@ const named=require('./mapi-names');
 const ids=require('./mapi-identifiers');
 const {guid}=require('./mapi-binary');
 const MAX_OBJECT=128*1024,MAX_MAILBOX=4*1024*1024;
-const READ_ONLY=new Set([0x6748,0x6749,0x674a,0x674d,0x674e,0x0fff,0x0e09,0x0ffb,0x0ff9,0x0ff6,0x0ffe,0x0ff4,0x0ff7,0x3008,0x0e08,0x0e07,0x65e0,0x65e1,0x65e2,0x65e3,0x67a4]);
+const READ_ONLY=new Set([0x6748,0x6749,0x674a,0x674d,0x674e,0x0fff,0x0e09,0x0ffb,0x0ff9,0x0ff6,0x0ffe,0x0ff4,0x0ff7,0x3007,0x3008,0x0e08,0x0e07,0x65e0,0x65e1,0x65e2,0x65e3,0x67a4]);
 const fail=code=>{throw Object.assign(new Error('MAPI associated message unavailable'),{mapiCode:code});};
 function create(folder) {
-    return {type:'message',id:crypto.randomUUID(),folder,associated:true,writable:true,values:new Map([[0x001a,'IPM.Note']]),
+    return {type:'message',id:crypto.randomUUID(),folder,createdAt:new Date().toISOString(),associated:true,writable:true,values:new Map([[0x001a,'IPM.Note']]),
         propertyTypes:new Map([[0x001a,31]]),deletedProperties:new Set(),dirty:true};
 }
 function open(record,writable) {
@@ -53,6 +53,10 @@ function remove(object,tags) {
 function property(scope,box,object,tag,cache={}) {
     const record=cache.associatedRecord ||= scope.get(object.softDeleted?'mapiDeletedMessages':'mapiAssociatedMessages',object.id);
     const id=tag>>>16,type=tag&0xffff;
+    if(id===0x3007||id===0x3008&&!record) {
+        const at=require('./mapi-change-tracking').createdAt(record)||object.createdAt;
+        return type===64&&at?(BigInt(Date.parse(at))+11644473600000n)*10000n:undefined;
+    }
     if(require('./mapi-change-tracking').PROVIDER.has(id))return record?require('./mapi-change-tracking').property(box,record,tag):undefined;
     const folder=object.folder||record?.folder;
     if(id===0x0e09)return type===251?ids.serverId(box,folder):type===258?ids.folderEntryId(box,folder):undefined;
@@ -100,7 +104,8 @@ async function save(scope,object,valid,force=false) {
         const others=current.list('mapiAssociatedMessages',m=>m.id!==object.id);
         if(others.length>=512 || others.reduce((total,m)=>total+Buffer.byteLength(JSON.stringify(m.properties)),size)>MAX_MAILBOX)fail(0x8007000e);
         const subject=properties[0x0037] ? codec.decode(properties[0x0037]) : properties[0x0e1d] ? codec.decode(properties[0x0e1d]) : '';
-        return [{collection:'mapiAssociatedMessages',id:object.id,value:{folder:object.folder,associated:true,subject,properties,deletedProperties:[...object.deletedProperties]}}];
+        return [{collection:'mapiAssociatedMessages',id:object.id,value:{folder:object.folder,associated:true,subject,properties,
+            mapiCreatedAt:require('./mapi-change-tracking').createdAt(prior)||object.createdAt,deletedProperties:[...object.deletedProperties]}}];
     });
     object.revision=scope.get('mapiAssociatedMessages',object.id).revision;object.dirty=false;
 }

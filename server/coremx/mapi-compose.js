@@ -300,6 +300,7 @@ async function save(mail, auth, object,force=false) {
                 value: {
                     ...current,
                     folder: folderId,
+                    mapiCreatedAt:require('./mapi-change-tracking').createdAt(current)||object.createdAt,
                     draft: previous?.draft ?? (object.values.has(0x0e07)?!!(object.values.get(0x0e07)&8):true),
                     read: object.values.has(0x0e07) ? !!(object.values.get(0x0e07)&1) : current?.read ?? true,
                     blob,
