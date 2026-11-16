@@ -21,6 +21,7 @@ def main():
     assert (STAGE / '.owner').read_text().strip() == 'coremx-outlook-20261115', 'Wrong stage owner'
     manifest = json.loads((STAGE / 'inputs.json').read_text())
     revision = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+    assert manifest.get('sourceCommit', revision) == revision, 'Preserve the frozen stage revision; restage before verifying a newer commit'
     manifest['sourceCommit'] = revision
     manifest['moduleSources'] = {}
     for name, expected in manifest['sha256'].items():

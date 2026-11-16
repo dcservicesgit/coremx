@@ -675,6 +675,13 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     for (const [opIndex,op] of ops.entries()) {
         const available=capacity-used-(opIndex+1<ops.length ? 3 : 0),reserved=reservation(op);
         if(reserved && reserved>available){retry(op,reserved+(opIndex+1<ops.length ? 3 : 0));break;}
+        const hashId=value=>crypto.createHash('sha256').update(String(value)).digest('hex').slice(0,12);
+        const describe=handle=>{
+            const object=objects.get(handle);
+            return {handle:handle??null,type:object?.type??null,logon:object?.logon??null,
+                record:object?.type==='message'?hashId(object.id):null,revision:object?.revision??null};
+        };
+        const inputInstance=mail.configuration?.mapiDiagnostics===true?describe(handles[op.input]):undefined;
         const trace = code => diagnostic('rop-result', {
             rop: op.id.toString(16), code, flags: op.flags ?? null,
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
@@ -685,6 +692,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             restrictionShape:mail.configuration?.mapiDiagnostics===true&&op.restriction?restrictionShape(op.restriction):null,
             propertyProblemTags:op.propertyProblemTags??null,
             contactReadState:op.contactReadState??null,
+            inputInstance,
+            outputInstance:mail.configuration?.mapiDiagnostics===true&&op.output!==undefined?describe(handles[op.output]):undefined,
+            targetMessage:mail.configuration?.mapiDiagnostics===true&&op.message?hashId(op.message):undefined,
             releaseIgnored:op.releaseIgnored??null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
@@ -1034,7 +1044,11 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 continue;
                             }
                             const contact=contacts.set(scope,object,p);
-                            if(contact!==undefined) {if(!contact)problems.push({index,tag:p.tag});continue;}
+                            if(contact!==undefined) {
+                                if(id===0x001a)object.classRejected=!contact;
+                                if(!contact)problems.push({index,tag:p.tag});continue;
+                            }
+                            if(id===0x001a)object.classRejected=![30,31].includes(type)||p.value!=='IPM.Note';
                             if(object.receivedOnly) {
                                 if(!messageProperties.set(scope,object,p))problems.push({index,tag:p.tag});
                                 continue;
@@ -1509,7 +1523,13 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     const events = continued ? {bytes:[],remaining:notifications.prune(session,objects)}
         : notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0));
     if(events.bytes.length&&diagnostic)diagnostic('notification-delivery',{count:events.bytes.length,remaining:events.remaining.length,
-        flags:events.bytes.filter(bytes=>bytes[0]===0x2a).map(bytes=>bytes.readUInt16LE(6))});
+        flags:events.bytes.filter(bytes=>bytes[0]===0x2a).map(bytes=>bytes.readUInt16LE(6)),
+        targets:mail.configuration?.mapiDiagnostics===true?events.bytes.filter(bytes=>bytes[0]===0x2a).map(bytes=>{
+            const flags=bytes.readUInt16LE(6);
+            return {handle:bytes.readUInt32LE(1),logon:bytes[5],type:flags&0xfff,
+                message:(flags&0x8000)&&!(flags&0x100)&&bytes.length>=24
+                    ?crypto.createHash('sha256').update(bytes.readBigUInt64LE(16).toString()).digest('hex').slice(0,12):null};
+        }):undefined});
     const data = Buffer.concat([...out,...events.bytes]),
         result = new Writer().u16(data.length + 2).bytes(data);
     for (const handle of handles) result.u32(handle);

@@ -20,21 +20,26 @@ def main():
     modules = DEST / 'coremx'
     modules.mkdir(exist_ok=True)
     baseline = subprocess.check_output(['git','-C',str(ROOT),'rev-parse',BASELINE],text=True).strip()
+    revision = subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip()
     paths = subprocess.check_output(['git','-C',str(ROOT),'ls-tree','-r','--name-only',baseline,'server/coremx'],text=True).splitlines()
     data = {}
     for name in paths:
         p = Path(name)
         assert p.parent.as_posix() == 'server/coremx', 'Unexpected module tree'
         data[p.name] = subprocess.check_output(['git','-C',str(ROOT),'show',f'{baseline}:{name}'])
-    for p in (ROOT/'server/coremx').glob('mapi*.js'): data[p.name] = p.read_bytes()
-    for name in ['store.js','http.js','webmail.js','outbox.js','mime.js','search.js','activesync.js','message-flags.js']: data[name] = (ROOT/'server/coremx'/name).read_bytes()
-    # mail.js also contains concurrent mobile work. Deploy only its committed bytes.
-    data['mail.js'] = subprocess.check_output(['git','-C',str(ROOT),'show','HEAD:server/coremx/mail.js'])
+    current = subprocess.check_output(['git','-C',str(ROOT),'ls-tree','-r','--name-only',revision,'server/coremx'],text=True).splitlines()
+    overrides = {'store.js','http.js','webmail.js','outbox.js','mime.js','search.js','activesync.js','message-flags.js','mail.js'}
+    # Every override comes from one committed revision. Dirty/untracked mobile
+    # or performance work must never enter an otherwise verified Outlook stage.
+    for name in current:
+        p = Path(name)
+        if p.parent.as_posix() == 'server/coremx' and (p.name.startswith('mapi') or p.name in overrides):
+            data[p.name] = subprocess.check_output(['git','-C',str(ROOT),'show',f'{revision}:{name}'])
     for old in modules.iterdir():
         assert old.is_file(), 'Unexpected stage content'
         if old.name not in data: old.unlink()
     for name,value in data.items(): (modules/name).write_bytes(value)
-    report = {'baseline':baseline,'overrides':'mapi*.js, store.js, http.js, webmail.js, outbox.js, mime.js, search.js, activesync.js, message-flags.js; committed mail.js',
+    report = {'baseline':baseline,'sourceCommit':revision,'overrides':'committed mapi*.js, store.js, http.js, webmail.js, outbox.js, mime.js, search.js, activesync.js, message-flags.js, mail.js',
         'sha256':{name:hashlib.sha256(value).hexdigest() for name,value in sorted(data.items())}}
     (DEST/'inputs.json').write_text(json.dumps(report,indent=2)+'\n')
     print('Frozen Outlook modules with baseline',baseline[:7],'; concurrent mobile modules excluded')

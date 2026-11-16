@@ -167,6 +167,9 @@ async function updateRecipients(mail, auth, object, rows) {
     object.dirty = true;
 }
 async function save(mail, auth, object,force=false) {
+    // A rejected item class must not fall back to the default transport class.
+    // Other accepted properties remain staged until a supported class is set.
+    if(object.classRejected)unsupported();
     if(object.failedStreamTags?.size||object.failedAttachments?.size)
         throw Object.assign(new Error('Message has an incomplete stream'),{mapiCode:0x80040109});
     if(object.revision!==undefined&&!mail.store.forMailbox(auth.mailbox.id).get('messages',object.id))
@@ -342,6 +345,7 @@ async function save(mail, auth, object,force=false) {
     delete object.contentCopy;
 }
 async function submit(mail, auth, object) {
+    if(object.classRejected)unsupported();
     if (!object.writable || object.submitted) unsupported();
     if(object.failedStreamTags?.size||object.failedAttachments?.size)
         throw Object.assign(new Error('Message has an incomplete stream'),{mapiCode:0x80040109});

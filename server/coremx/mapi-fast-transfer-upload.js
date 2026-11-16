@@ -133,6 +133,7 @@ async function apply(mail,auth,object,continuing=false) {
         }
         if(target.associated) {if(require('./mapi-associated').set(scope,target,[p]).length)fail();return;}
         const contact=require('./mapi-contacts').set(scope,target,p);
+        if(id===0x001a)target.classRejected=contact===false||contact===undefined&&(![30,31].includes(type)||p.value!=='IPM.Note');
         if(contact!==undefined){if(!contact)fail();return;}
         if(([0x0037,0x003d,0x0e1d,0x1000].includes(id)&&[30,31].includes(type)) ||
             (id===0x001a&&[30,31].includes(type)&&p.value==='IPM.Note')||(id===0x1013&&type===258)||

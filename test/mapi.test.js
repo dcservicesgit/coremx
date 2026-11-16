@@ -1121,7 +1121,7 @@ test('Outlook named-property writes require a durable acknowledgement and rechec
 
 test('Opt-in MAPI diagnostics contain operation metadata without credentials, DNs or property-name strings', async t => {
     const c = await mailboxSession(t);
-    const lines = [], original = console.error;
+    const lines = [], original = console.error;let message,openedHandle;
     console.error = (...args) => lines.push(args.join(' '));
     try {
         c.f.mail.configuration = { mapiDiagnostics:true };
@@ -1135,13 +1135,22 @@ test('Opt-in MAPI diagnostics contain operation metadata without credentials, DN
         await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.rop(0x21,1,new Writer().u8(3).u8(0));
         await c.rop(0x12,3,new Writer().u8(0).u16(2).u32(0x3707001f).u32(0x1234001f));
         await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(10));
+        await c.save();message=c.f.scope.list('messages')[0];
+        await c.rop(3,0,openMessageFields(c,message,5));openedHandle=c.handles[5];await c.rop(1,5);
+        await c.rop(0x29,0,new Writer().u8(4).u16(0x10).u8(0).u64(fid(c.f.box,message.folder)).u64(fid(c.f.box,message.id)));
+        await c.f.scope.transaction('private-diagnostic-change',scope=>[{collection:'messages',id:message.id,value:{...scope.get('messages',message.id),subject:'Private diagnostic subject'}}]);
+        await c.rop(0x7b,0);
     } finally { console.error = original; }
     const text = lines.join('\n');
     assert.match(text,/"rop":"56"/);
     assert.match(text,/"nameCount":1/);
     assert.match(text,/"transferPropertyTag":"10090102"/);
     assert.match(text,/"event":"attachment-row-properties"/);assert.match(text,/"missingTags":\["1234001f"\]/);
-    for (const forbidden of [c.authorization,dn(c.f.box),'Private field name','PrivateSecretMethod','Private unsupported transfer body','Private attachment filename.bin']) assert.equal(text.includes(forbidden),false);
+    const events=lines.filter(line=>line.startsWith('[coremx-mapi] ')).map(line=>JSON.parse(line.slice('[coremx-mapi] '.length)));
+    assert.ok(events.some(event=>event.rop==='3'&&event.outputInstance?.handle===openedHandle&&event.outputInstance.type==='message'));
+    assert.ok(events.some(event=>event.rop==='1'&&event.inputInstance?.handle===openedHandle&&event.inputInstance.type==='message'));
+    assert.ok(events.some(event=>event.event==='notification-delivery'&&event.targets?.some(target=>/^[a-f0-9]{12}$/.test(target.message))));
+    for (const forbidden of [c.authorization,dn(c.f.box),message.id,fid(c.f.box,message.id).toString(),'Private field name','PrivateSecretMethod','Private unsupported transfer body','Private attachment filename.bin','Private diagnostic subject']) assert.equal(text.includes(forbidden),false);
 });
 
 test('Outlook folder client metadata commits durably, reads back exactly and cannot replace service-owned properties', async t => {
@@ -2906,6 +2915,8 @@ test('Outlook ordinary message metadata survives save, restart, typed reads and 
     const metadata=[[named*65536+0x101f,['Work','Résumé']],[0x0070001f,'Original topic'],[0x00710102,Buffer.from('0102030405','hex')],[0x1042001f,'<parent@example.test>'],[0x1039001f,'<root@example.test> <parent@example.test>'],[0x10800003,261],[0x3016000b,true]];
     const set=await c.rop(10,1,setProperties([[0x0037001f,'RE: Original topic'],[0x1000001f,'Exact body'],[0x0e070003,9],...metadata]));assert.equal(set.r.u16(),0);
     const protectedSet=await c.rop(10,1,setProperties([[0x0ffe0003,99],[0x001a001f,'IPM.Contact'],[0xffff0003,1],[0x10090102,Buffer.from('Unsupported RTF')]]));assert.equal(protectedSet.r.u16(),4);
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);
+    assert.equal((await c.rop(10,1,setProperties([[0x001a001f,'IPM.Note']]))).r.u16(),0);
     await c.save();let item=c.f.scope.list('messages')[0];const parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.inReplyTo,'<parent@example.test>');assert.deepEqual(parsed.references,['<root@example.test>','<parent@example.test>']);assert.equal(parsed.headers.get('thread-topic'),'Original topic');assert.equal(parsed.headers.get('thread-index'),'AQIDBAU=');
     assert.equal(item.mapiProperties[named].type,0x101f);assert.equal(item.read,true);
     await c.f.store.checkpoint();await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,item.folder)).u8(1).u64(fid(c.f.box,item.id)));
@@ -3611,4 +3622,21 @@ test('MAPI creation timestamps retain legacy boundaries without generating false
     const changed=tracking.project({...migrated,subject:'Changed',mapiCreatedAt:'2099-01-01T00:00:00.000Z'},migrated,{sequence:3,at:'2026-03-01T00:00:00.000Z'},0,'mailbox_box');assert.equal(changed.mapiCreatedAt,base.recordedAt);assert.equal(changed.mapiChangeId,3000);
     const readLater={...base,recordedAt:'2026-01-02T00:00:00.000Z'};
     assert.equal(tracking.createdAt(readLater),base.mapiModifiedAt);assert.equal(tracking.project(readLater,readLater,record,0,'mailbox_box').mapiCreatedAt,base.mapiModifiedAt);
+});
+
+
+test('unsupported Outlook item classes cannot acknowledge their staged data as ordinary transport mail',async t=>{
+    const c=await mailboxSession(t);
+    await c.draft();const set=(await c.rop(10,1,setProperties([[0x0037001f,'Unsupported item must stay private'],[0x1000001f,'Exact staged body'],[0x001a001f,'IPM.UnsupportedFixture']]))).r;assert.equal(set.u16(),1);
+    await c.rop(0x32,1,new Writer().u8(0),0x80040102);assert.equal(c.f.scope.list('messages').length,0);
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040102);
+    assert.equal(c.f.scope.list('messages').length,0);assert.equal(c.f.scope.list('outbox').length,0);
+    // An explicit supported class can recover the same staged object.
+    assert.equal((await c.rop(10,1,setProperties([[0x001a001f,'IPM.Note']]))).r.u16(),0);await c.save();
+    const item=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.subject,'Unsupported item must stay private');assert.equal(parsed.text.trim(),'Exact staged body');
+    const contactFolder=c.f.scope.list('folders',f=>f.type===9)[0];
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,contactFolder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Original']]));await c.save();
+    const contact=c.f.scope.list('messages',m=>m.folder===contactFolder.id)[0];assert.equal((await c.rop(10,1,setProperties([[0x001a001f,'IPM.UnsupportedFixture'],[0x3a06001f,'Staged']]))).r.u16(),1);
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.deepEqual(c.f.scope.get('messages',contact.id),contact);
+    await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact']]));await c.save();assert.equal(c.f.scope.get('messages',contact.id).subject,'Staged');
 });
