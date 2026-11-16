@@ -2564,6 +2564,25 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
 
+test('native flags and named categories share durable state with webmail and ActiveSync without rewriting received MIME',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth),w=require('../server/coremx/wbxml');
+    const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}]));registered.r.u16();const id=registered.r.u16(),tag=id*65536+0x101f;
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    assert.equal((await c.rop(10,1,setProperties([[0x10900003,3],[tag,Array(21).fill('Too many')]]))).r.u16(),2);assert.equal((await c.rop(10,1,setProperties([[0x10900003,2],[tag,['Work','Résumé']]]))).r.u16(),0);assert.equal((await web.read({id:message.id,peek:true})).starred,false);await c.save();
+    let read=await web.read({id:message.id,peek:true});assert.equal(read.starred,true);assert.deepEqual(read.labels,['Work','Résumé']);let item=c.f.scope.get('messages',message.id);assert.equal(item.blob,message.blob);assert.equal(w.value(item.flag,'Email:Status'),'2');assert.deepEqual(w.children(item.categories,'Email:Category').map(n=>w.value(n)),['Work','Résumé']);
+    await web.mutate({ids:[message.id],action:'star',value:false});await web.mutate({ids:[message.id],action:'label',value:['Other','Zoë']});
+    const getter=require('../server/coremx/mapi-rops').property,object={type:'message',id:message.id};assert.equal(await getter(c.f.mail,c.f.box,object,0x10900003),undefined);assert.deepEqual(await getter(c.f.mail,c.f.box,object,tag),['Other','Zoë']);
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+    assert.equal((await c.rop(10,1,setProperties([[0x10900003,1]]))).r.u16(),0);await c.save();item=c.f.scope.get('messages',message.id);assert.equal(w.value(item.flag,'Email:Status'),'1');assert.equal((await web.read({id:message.id,peek:true})).starred,false);
+    const removed=await c.rop(0x0b,1,new Writer().u16(2).u32(0x10900003).u32(tag));assert.equal(removed.r.u16(),0);await c.save();
+    await c.f.restart();item=c.f.scope.get('messages',message.id);assert.equal(item.blob,message.blob);assert.equal(await getter(c.f.mail,c.f.box,object,0x10900003),undefined);assert.deepEqual(await getter(c.f.mail,c.f.box,object,tag),[]);
+    const folder=c.f.scope.list('folders',f=>f.id===item.folder)[0],first=await c.f.sync(folder),synced=await c.f.sync(folder,w.value(first,'AirSync:SyncKey')),key=w.value(synced,'AirSync:SyncKey');
+    await c.f.sync(folder,key,[w.node('AirSync:Commands',w.node('AirSync:Change',w.node('AirSync:ServerId',item.id),w.node('AirSync:ApplicationData',w.node('Email:Flag',w.node('Email:Status','2')),w.node('Email:Categories',w.node('Email:Category','EAS Zoë')))))]);
+    const webAfter=new Webmail(c.f.mail,c.f.auth);assert.equal((await webAfter.read({id:item.id,peek:true})).starred,true);assert.deepEqual((await webAfter.read({id:item.id,peek:true})).labels,['EAS Zoë']);assert.equal(await getter(c.f.mail,c.f.box,object,0x10900003),2);assert.deepEqual(await getter(c.f.mail,c.f.box,object,tag),['EAS Zoë']);
+    const copied=await mailboxSession(t,c.f);await copied.rop(3,0,openMessageFields(copied,c.f.scope.get('messages',item.id)));await copied.rop(0x4d,1,ftFields(0x4d));const wire=await ftAll(copied);await copied.draft();await copied.rop(0x53,1,new Writer().u8(2).u8(2).u8(0));await uploadPut(copied,wire);await copied.save();const copy=c.f.scope.list('messages',m=>m.id!==item.id)[0];assert.equal((await webAfter.read({id:copy.id,peek:true})).starred,true);assert.deepEqual((await webAfter.read({id:copy.id,peek:true})).labels,['EAS Zoë']);
+
+});
+
 test('native Outlook follow-up Floating64 metadata survives wire reads, restart and split FastTransfer without altering received MIME',async t=>{
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),definition={nameKind:0,guid:'0320060000000000c000000000000046',lid:0x8102};
     const registered=await c.rop(0x56,0,nameRequest([definition]));registered.r.u16();const id=registered.r.u16(),tag=id*65536+5;

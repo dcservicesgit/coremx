@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { compose, attachments, safeHtml, base64 } = require('./mime');
-const { node: n, value } = require('./wbxml');
+const { node: n, value, children } = require('./wbxml');
 const { itemClass } = require('./sync-options');
 const uid = () => crypto.randomUUID();
 const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -14,13 +14,13 @@ const summary = (m) => ({
     to: m.to || '',
     date: m.date,
     read: !!m.read,
-    starred: !!m.starred || value(m.flag, 'Email:Status') === '2',
+    starred: m.flag!==undefined ? value(m.flag, 'Email:Status') === '2' : !!m.starred,
     preview: m.preview || '',
     hasAttachments: !!m.hasAttachments,
     conversation: m.conversation || m.id,
     draft: !!m.draft,
     queued: !!m.queued,
-    labels: m.labels || [],
+    labels: m.categories!==undefined ? children(m.categories,'Email:Category').map(c=>value(c)) : m.labels || [],
     meeting: !!m.meeting
 });
 class Webmail {

@@ -2,6 +2,7 @@
 const codec=require('./mapi-object-properties'),named=require('./mapi-names'),crypto=require('node:crypto');
 const MAX_OBJECT=128*1024,MAX_MAILBOX=16*1024*1024;
 const ABSENT=Symbol('deleted message metadata');
+const labels=require('./mapi-message-labels');
 const MAPPED=new Set([0x001a,0x0017,0x0036,0x0037,0x003d,0x0e1d,0x1000,0x1013,0x0e07]);
 const PROTECTED=new Set([0x0fff,0x0ffb,0x0ff6,0x0ff9,0x0ffe,0x0ff4,0x0ff7,0x0e08,0x0e09,0x0e1b,0x3007,0x3008,0x1009,0x0e1f,
     0x0e04,0x0e03,0x0e02,0x300b]);
@@ -20,6 +21,10 @@ function prepare(object,item) {
 function read(scope,object,tag) {
     const id=tag>>>16,type=tag&0xffff;
     if(id===0x300b)return type===258?searchKey(scope,object):undefined;
+    if(!object.changedMetadata?.has(id)) {
+        const shared=labels.read(scope,require('./mapi-message-record').get(scope,object),tag);
+        if(shared)return shared.value===undefined?ABSENT:shared.value;
+    }
     if(object.removedMetadata?.has(id))return ABSENT;
     if(MAPPED.has(id)||PROTECTED.has(id))return undefined;
     const stored=object.propertyTypes?.has(id)?{type:object.propertyTypes.get(id),value:object.values.get(id)}:require('./mapi-message-record').get(scope,object)?.mapiProperties?.[id];
@@ -44,6 +49,7 @@ function retainSearchKey(scope,object) {
 }
 function set(scope,object,property,transfer=false) {
     const id=property.tag>>>16;
+    if(!labels.valid(scope,property.tag,property.value))return false;
     if(object.receivedOnly&&(require('./mapi-message-content').MIME_IDS.has(id)||id===0x1016))return false;
     const searchKeyTransfer=transfer&&id===0x300b&&(property.tag&0xffff)===258&&Buffer.isBuffer(property.value)&&property.value.length>0&&property.value.length<=256;
     if(id===0x1016&&((property.tag&0xffff)!==3||![1,3].includes(property.value)))return false;
@@ -60,6 +66,7 @@ function set(scope,object,property,transfer=false) {
     const properties=serialize(object),trial={...properties,[id]:encoded};
     checkObject(trial);
     object.propertyTypes ||= new Map();object.propertyTypes.set(id,property.tag&0xffff);object.values.set(id,property.value);
+    object.changedMetadata=new Set(object.changedMetadata);object.changedMetadata.add(id);
     object.removedMetadata=new Set(object.removedMetadata);object.removedMetadata.delete(id);object.dirty=true;return true;
 }
 function remove(object,tags) {
@@ -69,6 +76,7 @@ function remove(object,tags) {
         if(MAPPED.has(id)||PROTECTED.has(id)||(id>=0x6600&&id<=0x67ff)||
             (object.receivedOnly&&(require('./mapi-message-content').MIME_IDS.has(id)||id===0x1016))) {problems.push({index,tag,code:0x80040102});continue;}
         object.propertyTypes?.delete(id);object.values.delete(id);
+        object.changedMetadata=new Set(object.changedMetadata);object.changedMetadata.add(id);
         object.removedMetadata=new Set(object.removedMetadata);object.removedMetadata.add(id);object.dirty=true;
     }
     return problems;
@@ -88,6 +96,7 @@ function check(scope,id,properties,additional=0) {
 }
 function tags(scope,object) {
     const result=new Map(Object.entries(require('./mapi-message-record').get(scope,object)?.mapiProperties||{}).map(([id,p])=>[Number(id),p.type]));
+    for(const tag of labels.tags(scope,require('./mapi-message-record').get(scope,object)))result.set(tag>>>16,tag&0xffff);
     for(const [id,type] of object.propertyTypes||[])result.set(id,type);
     for(const id of object.removedMetadata||[])result.delete(id);
     return [...result].map(([id,type])=>id*65536+type);

@@ -181,9 +181,9 @@ async function save(mail, auth, object,force=false) {
                 throw Object.assign(new Error('Message changed'),{mapiCode:0x80040109});
             messageProperties.retainSearchKey(scope,object);
             const metadata=messageProperties.serialize(object);messageProperties.check(store,object.id,metadata);
-            return [{collection:'messages',id:object.id,value:{...current,mapiProperties:metadata}}];
+            return [{collection:'messages',id:object.id,value:{...current,mapiProperties:metadata,...require('./mapi-message-labels').changes(store,object)}}];
         });
-        object.revision=scope.get('messages',object.id).revision;object.dirty=false;return;
+        object.revision=scope.get('messages',object.id).revision;object.changedMetadata=new Set();object.dirty=false;return;
     }
     if ((!force && previous?.revision !== object.revision) || (previous && (!previous.draft || previous.queued)))
         throw Object.assign(new Error('Draft changed'), { mapiCode: 0x80040109 });
@@ -310,6 +310,7 @@ async function save(mail, auth, object,force=false) {
                     preview: String(result.text || '').slice(0, 240),
                     hasAttachments: result.attachments.length > 0,
                     mapiProperties:metadata,
+                    ...require('./mapi-message-labels').changes(store,object),
                     ...(attachmentMetadata
                         ? {
                               attachmentIds: attachmentMetadata.map((file) => file.identity),
@@ -328,6 +329,7 @@ async function save(mail, auth, object,force=false) {
         ];
     });
     object.revision = scope.get('messages', object.id).revision;
+    object.changedMetadata=new Set();
     object.receivedOnly=!scope.get('messages',object.id).draft;
     object.dirty = false;
     object.values.delete(0x0e07);

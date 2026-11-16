@@ -91,7 +91,7 @@ class SearchService {
                     !!item.blob &&
                     (!folder || item.folder === folder) &&
                     (!unread || !item.read) &&
-                    (!starred || item.starred || value(item.flag, 'Email:Status') === '2')
+                    (!starred || (item.flag!==undefined ? value(item.flag, 'Email:Status') === '2' : item.starred))
             )
             .sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.id.localeCompare(b.id));
         const results = [];

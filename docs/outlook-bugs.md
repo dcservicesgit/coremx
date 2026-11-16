@@ -111,6 +111,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-074 | P0 | in progress | Native Follow Up / Today reports “The operation failed.” The real SetProperties request is rejected while decoding PtypFloating64 (`0x0005`); subsequent fallback metadata/body operations cannot complete the flag. | Actual native flag/set/complete/clear persists, agrees with webmail and survives restart without changing the original received MIME. Baseline: `flags-native-today-click.png`, `flags-native-today-failure-diagnostics.log`. |
 
+| OL-075 | P0 | in progress | Native flag metadata saves and Outlook displays it, but independent webmail readback still reports unstarred. Flags and named categories need bidirectional mapping to the shared mail state, including completion/clear and ActiveSync categories. | Native set/complete/clear and category changes agree across clients, persist across restart and retain the exact received MIME. Evidence: `flags-floating64-native-settled.png`, `outlook-recipient-audit-1794803381347.json`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |
@@ -316,3 +318,6 @@ On verified stage `a9269d8`, native keyboard entry of the internal account, Tab,
 
 
 Verified stage `9956df5` (76 modules, strict readiness, **302 full tests**) accepts OL-072/073 for native online lookup and delivery. A new owned mailbox is created after all previous Outlook lookups. Ordinary keyboard account entry and Check Names produce two actual ResolveNames calls, each with one match, a permanent identity and all 14 requested properties present. Independent API readback confirms one intended recipient before Send. Native close/reopen retains the address and Unicode body; native Send and scoped approval yield exactly one Sent copy and one intended Inbox copy with correct headers/body, zero held or queued messages and no duplicate. The original empty-To observation is retained as an automation limitation, without claiming sole causality for either property fix. Offline OAB and the wider cached/PIM/shared/recovery gates remain open. Evidence: `outlook-native-uncached-resolution-proof.json`, `uncached-resolution-native-diagnostics.log`, `uncached-resolution-native-reopened-settled.png` and `outlook-recipient-audit-1794802887280.json`.
+
+
+Verified stage `4b1d3de` (76 modules, strict readiness, **303 full tests**) removes the native Floating64 decode failure. Actual Follow Up / Today now saves and displays its red flag and date banner. The operation also sends full received-message content/recipient writes; these protected rewrites reject while supported client metadata saves. Independent cross-client and completion/clear/restart acceptance remain pending under OL-074; this UI observation alone does not close it. Evidence: `flags-floating64-native-settled.png`, `flags-floating64-native-diagnostics.log` and `flags-floating64-deploy.log`.
