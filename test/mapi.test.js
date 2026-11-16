@@ -1382,6 +1382,7 @@ test('Outlook NSPI QueryRows consumes negative movement when returning rows and 
     const request=stat=>{const w=new Writer().u32(2).u8(255);for(const n of stat)w.u32(n>>>0);return w.u32(0).u32(20).u8(255).u32(1).u32(0x39fe001f).u32(0).finish();};
     const stat=[0,0,2,-4,4,4,1252,2057,1033],first=seekResponse((await c.call('QueryRows',request(stat),{target:'/mapi/nspi/'})).body);assert.equal(first.error,0);assert.equal(first.rows.length,4);assert.equal(first.stat[2],2);assert.equal(first.stat[3],0);assert.equal(first.stat[4],4);assert.equal(first.stat[5],4);
     const next=seekResponse((await c.call('QueryRows',request(first.stat),{target:'/mapi/nspi/'})).body);assert.equal(next.error,0);assert.deepEqual(next.rows,[]);assert.equal(next.stat[3],0);assert.equal(next.stat[2],2);
+    const overshoot=seekResponse((await c.call('QueryRows',request([0,0,2,-28,4,4,1252,2057,1033]),{target:'/mapi/nspi/'})).body);assert.equal(overshoot.rows.length,4);assert.equal(overshoot.stat[3]|0,-24);assert.equal(overshoot.stat[4],0);assert.equal(overshoot.stat[5],4);
 });
 function updateStatRequest(stat,delta=true) {
     const w=new Writer().u32(12345).u8(stat?255:0);if(stat)for(const n of stat)w.u32(n>>>0);return w.u8(delta?255:0).u32(0).finish();
@@ -2443,6 +2444,17 @@ test('Outlook NoType recipient rows accept ASCII SMTP and EX labels while other 
     }
     const bad=new Writer().u16(0x8208).string('FAX').string('not-an-email',true).u16(0).u8(0).finish(),input=new Reader(new Writer().u16(1).u32(0).u8(1).u16(bad.length).bytes(bad).finish());
     assert.throws(()=>require('../server/coremx/mapi-compose').recipients(input,[]),error=>error.mapiRecipientPhase==='address-kind');
+});
+test('Outlook GAL recipients accept the X500 prefix indicator outside bulk transfers and retain the full visible DN',async t=>{
+    const c=await mailboxSession(t);await c.draft();
+    for(const prefix of [255,1,0]) {
+        const row=new Writer().u16(0x0631).u8(prefix).u8(0).string(dn(c.f.box)).string('Zoë — café',true).string('Zoë',true).string('Zoë — café',true).u16(0).u8(0).finish();
+        await c.rop(0x0e,1,new Writer().u16(0).u16(1).u32(0).u8(1).u16(row.length).bytes(row));
+        const recipients=readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true);assert.equal(recipients.length,1);assert.equal(recipients[0].email,c.f.box.email);assert.equal(recipients[0].name,'Zoë — café');
+    }
+    const fragment=new Writer().u16(0x0631).u8(12).u8(0).string('Recipients/cn=missing').string('Missing',true).string('Missing',true).string('Missing',true).u16(0).u8(0).finish();
+    await c.rop(0x0e,1,new Writer().u16(0).u16(1).u32(0).u8(1).u16(fragment.length).bytes(fragment),0x80040102);
+    assert.equal(readRecipientRows((await c.rop(0x0f,1,new Writer().u32(0).u16(0))).r,true)[0].email,c.f.box.email);
 });
 
 

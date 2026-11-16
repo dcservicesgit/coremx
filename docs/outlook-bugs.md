@@ -99,6 +99,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-069 | P0 | implemented / client verification pending | SeekEntries succeeds, but the native Name Only list repeats the four visible entries. QueryRows returns rows after applying a negative Delta without adding the returned row count to the output Delta, so subsequent reads move backward again. Follow the specified QueryRows/UpdateStat movement rule and retain explicit-table state. | Native Name Only shows each real directory entry once; repeated implicit end reads cannot return the same entries, negative movement is consumed correctly and explicit table STAT stays unchanged. Evidence: `address-seek-native-prefix.png`, `directory-seek-native-diagnostics.log`, `directory-query-delta-before.log`. |
 
+| OL-070 | P0 | implemented / client verification pending | Selecting the exact GAL entry in native To works, but Send/Save fails before submission while decoding ModifyRecipients (`0x0e`), flags `0x0631`, phase prefix. The decoder rejects a nonzero AddressPrefixUsed byte even though prefix compression only applies to bulk-transfer buffers; ordinary ROP rows contain the complete ASCII X500 DN. Consume the field and resolve the actual complete DN without guessing compressed fragments. | Fresh native GAL-selected recipient saves/sends once to the intended owned SMTP mailbox, with correct Unicode body, one Sent/one approved delivery and no duplicates; full-DN/invalid-fragment regressions pass. Evidence: `directory-recipient-native-send.png`, `directory-recipient-native-send-diagnostics.log`, `outlook-recipient-audit-1794796052322.json`, `directory-recipient-prefix-before.log`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |

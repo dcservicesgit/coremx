@@ -79,7 +79,9 @@ function recipients(r, columns) {
         if (![0, 1, 3].includes(addressType) || flags & 0x7880) reject('flags');
         let email, legacyDN,name,customKind;
         if (addressType === 1) {
-            if (row.u8()) reject('prefix');
+            // Prefix compression applies to bulk transfer buffers. Ordinary
+            // RecipientRow ROPs still contain the complete ASCII X500 DN.
+            row.u8();
             row.u8();
             legacyDN = row.string();
         }

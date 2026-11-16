@@ -15,7 +15,7 @@ def main():
     parser.add_argument('--label', required=True)
     parser.add_argument('--approve', choices=['plain', 'html', 'attachment', 'cold-attachment', 'direct-attachment', 'forward-attachment', 'rich-attachment', 'large-retry-attachment'])
     parser.add_argument('--recover-html-queue', action='store_true')
-    parser.add_argument('--recipients', choices=['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count'])
+    parser.add_argument('--recipients', choices=['prepare', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory'])
     args = parser.parse_args()
     assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients)]) <= 1, 'Run separate fixture mutation modes'
     assert args.label.replace('-', '').replace('_', '').isalnum(), 'Simple evidence label required'

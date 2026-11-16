@@ -526,8 +526,13 @@ class Mapi {
         }
         const start=located.position;
         const selected = items.slice(start, start + Math.min(requested, 100));
-        const result=ids.length?stat:position.at(stat,items,start+selected.length);
-        if(!ids.length)result[3]=((stat[3]|0)+selected.length)>>>0;
+        let result=stat;
+        if(!ids.length) {
+            const movement=[...stat],delta=(stat[3]|0)+selected.length;
+            if(delta>0x7fffffff){const w=new Writer().u32(0).u32(0x80070057).u8(255);for(const n of stat)w.u32(n);return w.u8(0).u32(0).finish();}
+            movement[3]=delta>>>0;
+            result=position.at(movement,items,position.locate(movement,items).position);
+        }
         this.diagnostic('directory-rows',{flags,explicit:!!ids.length,requested,rowCount:selected.length,inputDelta:stat[3]|0,inputPosition:stat[4],inputTotal:stat[5],resultDelta:result[3]|0,position:result[4],total:result[5]});
         const w = new Writer().u32(0).u32(0).u8(255);
         for (const value of result) w.u32(value);
