@@ -87,6 +87,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 | OL-063 | P0 | accepted | Saved 3 MiB draft reopens correctly, but native Send reports the message has changed. Its own SetMessageReadFlag advances revision even when already read, leaving the editable handle stale. Read updates are now atomic no-ops when unchanged and refresh only same-session handles matching the transaction’s prior revision; concurrent content changes remain conflicts. | Existing acknowledged draft reopens and sends once with exact bytes; no-op read does not change its revision, own read toggles do not stale sibling handles, and concurrent body/metadata writes remain protected. Evidence: `large-upload-r3-native-send.png`, `large-upload-r3-native-send-diagnostics.log` and `outlook-read-flag-revision-before.log`. |
 
 
+| OL-064 | P0 | implemented / client verification pending | Native GAL browsing calls unimplemented NSPI UpdateStat after successful QueryRows, producing an Exchange connection error and directory rebind. Implement sorted absolute/fractional positioning, signed clamped movement and unchanged error state; implicit/explicit QueryRows must agree on order and preserve missing row positions. | Real Outlook opens/browses the GAL without a connection error, resolves the intended visible mailbox and excludes hidden entries. Evidence: `outlook-native-address-book-open.png`, `address-book-native-access-metadata.log`, `address-book-native-diagnostics.log` and `outlook-directory-update-stat-tests.log`. Offline address-book support remains OL-008. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |

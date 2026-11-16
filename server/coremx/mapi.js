@@ -309,6 +309,8 @@ class Mapi {
                 body=await this.directoryResolve(r,session);
             } else if (type === 'QueryRows' && endpoint === 'directory') {
                 body = await this.directoryRows(r, session);
+            } else if(type==='UpdateStat'&&endpoint==='directory') {
+                body=await this.directoryUpdateStat(r);
             } else {
                 this.diagnostic('unsupported-request', { endpoint, requestType: REQUEST_TYPES.has(type) ? type : 'unknown' });
                 return this.reply(headers, null, 5);
@@ -447,11 +449,21 @@ class Mapi {
         w.u8(255).u32(columns.length);for(const tag of columns)w.u32(tag);w.u32(rows.length);for(const row of rows)w.bytes(row);
         return w.u32(0).finish();
     }
+    async directoryUpdateStat(r) {
+        r.u32(); // Reserved; ignored by the server.
+        const stat=state(r),requested=!!r.u8();auxiliary(r);
+        const position=require('./mapi-directory-position'),items=position.ordered(await this.mail.search.directory());
+        const located=position.locate(stat,items,true),result=located.code?stat:position.at(stat,items,located.position);
+        const w=new Writer().u32(0).u32(located.code).u8(255);for(const value of result)w.u32(value);
+        w.u8(!located.code&&requested?255:0);if(!located.code&&requested)w.u32(located.moved>>>0);
+        this.diagnostic('directory-update-stat',{code:located.code,sort:stat[0],codepage:stat[6],container:stat[1],requestedDelta:requested,rowCount:items.length,position:located.position??null,moved:located.moved??null});
+        return w.u32(0).finish();
+    }
     async directoryRows(r, session) {
         const flags = r.u32();
         const stat = state(r),
             count = r.u32();
-        if (count > 1000 || (!count&&stat[1] !== 0) || stat[6] !== 1252)
+        if (count > 1000)
             throw new Error('Unsupported directory request');
         const ids = Array.from({ length: count }, () => r.u32()),
             requested = r.u32();
@@ -463,18 +475,19 @@ class Mapi {
               })()
             : [0x3001001f, 0x39fe001f];
         auxiliary(r);
-        const all = await this.mail.search.directory();
-        if (new Set(all.map(mid)).size !== all.length) throw new Error('Directory identifier collision');
+        const position=require('./mapi-directory-position'),all=position.ordered(await this.mail.search.directory());
         const items = ids.length
-            ? ids.map((id) => all.find((entry) => mid(entry) === id)).filter(Boolean)
+            ? ids.map((id) => all.find((entry) => mid(entry) === id))
             : all;
-        const start = ids.length ? 0 : Math.min(stat[4], items.length);
+        const located=ids.length?{code:stat[6]===1252?0:0x8004011e,position:0}:position.locate(stat,items);
+        if(located.code) {
+            const w=new Writer().u32(0).u32(located.code).u8(255);for(const value of stat)w.u32(value);return w.u8(0).u32(0).finish();
+        }
+        const start=located.position;
         const selected = items.slice(start, start + Math.min(requested, 100));
-        stat[4] = start + selected.length;
-        stat[5] = items.length;
-        stat[2] = stat[4] >= items.length ? 2 : mid(items[stat[4]]);
+        const result=ids.length?stat:position.at(stat,items,start+selected.length);
         const w = new Writer().u32(0).u32(0).u8(255);
-        for (const value of stat) w.u32(value);
+        for (const value of result) w.u32(value);
         w.u8(255).u32(columns.length);
         for (const tag of columns) w.u32(tag);
         w.u32(selected.length);

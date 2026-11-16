@@ -1316,6 +1316,41 @@ test('MAPI NSPI Bind and QueryRows return the visible organization directory', a
     r.end();
 });
 
+function updateStatRequest(stat,delta=true) {
+    const w=new Writer().u32(12345).u8(stat?255:0);if(stat)for(const n of stat)w.u32(n>>>0);return w.u8(delta?255:0).u32(0).finish();
+}
+function updateStatResponse(bytes) {
+    const r=new Reader(bytes);assert.equal(r.u32(),0);const error=r.u32(),stat=r.u8()?Array.from({length:9},()=>r.u32()):null,delta=r.u8()?(r.u32()|0):null;assert.equal(r.u32(),0);r.end();return {error,stat,delta};
+}
+test('Outlook NSPI UpdateStat positions sorted visible GAL entries, clamps signed movement and replays exactly',async t=>{
+    const c=await client(t),a=await c.f.mail.createMailbox({email:'aaron@example.test',owner:'aaron'}),z=await c.f.mail.createMailbox({email:'zoe@example.test',owner:'zoe'}),hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});
+    await c.f.store.transaction('hide-update-stat',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,hiddenFromAddressBook:true}}]);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const mid=require('../server/coremx/mapi-directory').mid,stat=[0,0,0,1,999,999,1252,2057,1033],wire=updateStatRequest(stat),response=await c.call('UpdateStat',wire,{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');
+    const result=updateStatResponse(response.body);assert.equal(result.error,0);assert.deepEqual(result.stat,[0,0,mid(c.f.box),1,1,3,1252,2057,1033]);assert.equal(result.delta,1);
+    const replay=await c.handler({...response.request,body:Readable.from([wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),response.raw);
+    const end=updateStatResponse((await c.call('UpdateStat',updateStatRequest([0,0,mid(z),99,2,3,1252,1033,1033]),{target:'/mapi/nspi/'})).body);assert.equal(end.stat[2],2);assert.equal(end.stat[4],3);assert.equal(end.delta,1);
+    const back=updateStatResponse((await c.call('UpdateStat',updateStatRequest([0,0,2,-2,3,3,1252,1033,1033]),{target:'/mapi/nspi/'})).body);assert.equal(back.stat[2],mid(c.f.box));assert.equal(back.delta,-2);
+    const begin=updateStatResponse((await c.call('UpdateStat',updateStatRequest([0,0,mid(a),-99,0,3,1252,1033,1033],false),{target:'/mapi/nspi/'})).body);assert.equal(begin.stat[2],mid(a));assert.equal(begin.stat[4],0);assert.equal(begin.delta,null);
+});
+test('Outlook NSPI fractional positioning scales with table changes and invalid operations preserve the original STAT',async t=>{
+    const c=await client(t);for(const name of ['aaron','bob','carol'])await c.f.mail.createMailbox({email:name+'@example.test',owner:name});await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const fractional=updateStatResponse((await c.call('UpdateStat',updateStatRequest([0,0,1,0,1,2,1252,1041,1033]),{target:'/mapi/nspi/'})).body);assert.equal(fractional.error,0);assert.equal(fractional.stat[4],2);assert.equal(fractional.stat[5],4);assert.equal(fractional.delta,0);
+    const mid=require('../server/coremx/mapi-directory').mid;assert.equal(fractional.stat[2],mid(c.f.mail.mailbox('bob@example.test')));
+    for(const [index,value,code] of [[1,99,0x80040405],[2,0x12345678,0x8004010f],[6,1200,0x8004011e],[0,999,0x80040102]]) {
+        const input=[0,0,0,0,0,0,1252,1033,1033];input[index]=value;const response=await c.call('UpdateStat',updateStatRequest(input),{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const result=updateStatResponse(response.body);assert.equal(result.error,code);assert.deepEqual(result.stat,input);assert.equal(result.delta,null);
+    }
+    const malformed=await c.call('UpdateStat',new Writer().u32(0).u8(255).u32(0).finish(),{target:'/mapi/nspi/'});assert.equal(malformed.headers['x-responsecode'],'12');
+    assert.equal(updateStatResponse((await c.call('UpdateStat',updateStatRequest(null),{target:'/mapi/nspi/'})).body).error,0);
+});
+test('Outlook NSPI QueryRows shares absolute GAL ordering and preserves explicit missing/hidden row positions',async t=>{
+    const c=await client(t),a=await c.f.mail.createMailbox({email:'aaron@example.test',owner:'aaron'}),hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});await c.f.store.transaction('hide-explicit-row',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,enabled:false}}]);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const mid=require('../server/coremx/mapi-directory').mid,input=[0,0,mid(c.f.box),0,0,99,1252,1033,1033];
+    const request=(stat,ids=[],requested=100)=>{const w=new Writer().u32(0).u8(255);for(const n of stat)w.u32(n>>>0);w.u32(ids.length);for(const id of ids)w.u32(id);return w.u32(requested).u8(255).u32(1).u32(0x39fe001f).u32(0).finish();};
+    const parse=bytes=>{const r=new Reader(bytes);assert.equal(r.u32(),0);const error=r.u32();assert.equal(r.u8(),255);const stat=Array.from({length:9},()=>r.u32());assert.equal(r.u8(),255);assert.equal(r.u32(),1);assert.equal(r.u32(),0x39fe001f);const rows=[];for(let i=0,n=r.u32();i<n;i++){assert.equal(r.u8(),1);const flag=r.u8();if(flag===10){assert.equal(r.u32(),0x8004010f);rows.push(null);}else{assert.equal(flag,0);assert.equal(r.u8(),255);rows.push(r.string(true));}}assert.equal(r.u32(),0);r.end();return {error,stat,rows};};
+    const implicit=parse((await c.call('QueryRows',request(input),{target:'/mapi/nspi/'})).body);assert.deepEqual(implicit.rows,[c.f.box.email]);assert.equal(implicit.stat[2],2);assert.equal(implicit.stat[4],2);assert.equal(implicit.stat[5],2);
+    const explicitInput=[0,12345,0,99,9,40,1252,1033,1033],explicit=parse((await c.call('QueryRows',request(explicitInput,[mid(c.f.box),mid(hidden),0x12345678,mid(a)]),{target:'/mapi/nspi/'})).body);assert.deepEqual(explicit.rows,[c.f.box.email,null,null,a.email]);assert.deepEqual(explicit.stat,explicitInput);
+});
+
 test('Outlook DNToMId resolves visible DNs in order, hides unavailable entries and replays exactly', async t => {
     const c = await client(t);
     const bob = await c.f.mail.createMailbox({ email: 'bob@example.test', owner: 'bob' });
