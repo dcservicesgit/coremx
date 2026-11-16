@@ -27,7 +27,7 @@ function enqueue(session,handle,object,data,key) {
     queue.push({handle,logon:object.logon,key,bytes:new Writer().u8(0x2a).u32(handle).u8(object.logon).bytes(data).finish()});
     session.wake?.();
 }
-function eventData(box,kind,before,after,type) {
+function eventData(box,kind,before,after,type,tags=[]) {
     const message = ['messages','mapiAssociatedMessages'].includes(kind), item = after || before;
     const folder = message ? item.folder : item.recordId;
     const w = new Writer().u16(type | (message ? 0x8000 : 0)).u64(fid(box,folder));
@@ -38,7 +38,7 @@ function eventData(box,kind,before,after,type) {
         if (message) w.u64(fid(box,before.recordId));
         else w.u64(folderParent(before) ? fid(box,folderParent(before)) : 0n);
     }
-    if ([4,0x10].includes(type)) w.u16(0); // The client re-reads the affected object.
+    if ([4,0x10].includes(type)) {w.u16(tags.length);for(const tag of tags)w.u32(tag);}
     if (type===2) w.u32((item.read ? 1 : 0)|(item.hasAttachments ? 16 : 0)).u8(1).string('IPM.Note',true);
     return w.finish();
 }
@@ -67,6 +67,7 @@ function change(mail,session,record,previous=[]) {
         const type = !before ? 4 : !after ? 8
             : (message ? before.folder!==after.folder : folderParent(before)!==folderParent(after)) ? 0x20 : 0x10;
         const scope=mail.store.forMailbox(box.id),countFolders=new Set();
+        const changedTags=kind==='messages'&&type===0x10?require('./mapi-message-labels').changedTags(scope,before,after):[];
         if(message) {
             // Hierarchy rows cache folder counts even when the folder record
             // itself did not change. Invalidate their containing hierarchy.
@@ -88,7 +89,7 @@ function change(mail,session,record,previous=[]) {
                     ((!object.message || fid(box,item.recordId)===object.message) &&
                      [folder,oldFolder].filter(Boolean).some(id => fid(box,id)===object.folder));
                 if (!matches) continue;
-                if (object.notificationTypes&type) enqueue(session,handle,object,eventData(box,kind,before,after,type));
+                if (object.notificationTypes&type) enqueue(session,handle,object,eventData(box,kind,before,after,type,changedTags));
                 if (message && !associated && !before && after && !after.draft && object.notificationTypes&2 &&
                     mail.store.forMailbox(box.id).get('folders',after.folder)?.type===2)
                     enqueue(session,handle,object,eventData(box,kind,before,after,2));

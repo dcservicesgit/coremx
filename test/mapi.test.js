@@ -2564,6 +2564,16 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
 
+test('native selected-message notifications identify shared flag and category properties changed by another client',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth);
+    const ids=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}]));ids.r.u16();const category=ids.r.u16();
+    await c.rop(0x29,0,new Writer().u8(1).u16(16).u8(0).u64(fid(c.f.box,message.folder)).u64(fid(c.f.box,message.id)));
+    await web.mutate({ids:[message.id],action:'label',value:['Native refresh café']});await web.mutate({ids:[message.id],action:'star',value:true});
+    const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations,changed=new Set();let count=0;
+    while(r.offset<r.bytes.length){assert.equal(r.u8(),0x2a);assert.equal(r.u32(),c.handles[1]);assert.equal(r.u8(),0);assert.equal(r.u16(),0x8010);assert.equal(r.u64(),fid(c.f.box,message.folder));assert.equal(r.u64(),fid(c.f.box,message.id));const n=r.u16();assert.ok(n>0&&n<=64);for(let i=0;i<n;i++)changed.add(r.u32());count++;}
+    assert.equal(count,2);assert.ok(changed.has(0x10900003));assert.ok(changed.has(category*65536+0x101f));assert.ok(changed.has(0x30080040));
+});
+
 test('previously saved native flags remain visible to webmail and ActiveSync before a new edit',async t=>{
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth),w=require('../server/coremx/wbxml');
     const when=133000000000000000n;

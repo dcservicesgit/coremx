@@ -8,7 +8,7 @@ const { simpleParser } = require('mailparser');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata'].includes(mode));
+    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -116,14 +116,14 @@ module.exports = async (page, evidence, mode = 'audit') => {
     const matchesBody = (body, definition) => definition.comment
         ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
         : normalize(body) === normalize(definition.text);
-    if(mode==='web-edit-metadata') {
+    if(['web-edit-metadata','web-clear-metadata'].includes(mode)) {
         const definition=definitions.find(d=>d.key==='live-count'),folders=(await mail(primary,'overview')).folders;
         const items=(await mail(primary,'list',{limit:100})).items.filter(i=>i.subject===definition.subject&&folders.find(f=>f.id===i.folder)?.type===2);
         assert.equal(items.length,1,'Only the unique owned received metadata fixture');
         const read=await mail(primary,'read',{id:items[0].id,peek:true});
         assert.equal(matchesBody(read.text,definition),true);assert.ok(read.from.includes(expected('cc')));assert.ok(read.to.includes(expected('to')));
-        await mail(primary,'mutate',{ids:[items[0].id],action:'label',value:['CoreMX web proof café — Zoë']});
-        await mail(primary,'mutate',{ids:[items[0].id],action:'star',value:true});
+        await mail(primary,'mutate',{ids:[items[0].id],action:'label',value:mode==='web-clear-metadata'?[]:['CoreMX web proof café — Zoë']});
+        await mail(primary,'mutate',{ids:[items[0].id],action:'star',value:mode!=='web-clear-metadata'});
     }
     let approved = 0;
     const boxes = [];

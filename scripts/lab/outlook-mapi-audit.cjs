@@ -32,15 +32,22 @@ module.exports=async(page,credential,item)=>{
         await call('Connect',new Writer().string(dn(box)).u32(0).u32(1252).u32(1033).u32(1033).u32(0).finish());connected=true;
         const essdn=Buffer.from(dn(box)+'\0');const login=await execute(new Writer().u8(0xfe).u8(0).u8(0).u8(1).u32(4).u32(0).u16(essdn.length).bytes(essdn).finish());assert.equal(login.u8(),0xfe);login.u8();assert.equal(login.u32(),0);
         await rop(3,0,new Writer().u8(1).u16(1252).u64(fid(box,item.folder)).u8(0).u64(fid(box,item.id)));
-        const definition=new Writer().u8(0).u16(1).u8(1).bytes(Buffer.from('2903020000000000c000000000000046','hex')),name=Buffer.from('Keywords\0','utf16le');definition.u8(name.length).bytes(name);
-        const ids=await rop(0x56,0,definition);assert.equal(ids.u16(),1);const keywordId=ids.u16();ids.end();
-        const tags=[0x10900003,0x0e2b0003,...(keywordId?[keywordId*65536+0x101f]:[])],request=new Writer().u16(32768).u16(1).u16(tags.length);for(const tag of tags)request.u32(tag);
-        const r=await rop(7,1,request),flagged=r.u8();assert.ok([0,1].includes(flagged));const values=[];
-        for(const tag of tags) {
-            const flag=flagged?r.u8():0;
-            if(flag===10){assert.equal(r.u32(),0x8004010f);values.push(null);}
-            else {assert.equal(flag,0);if((tag&0xffff)===3)values.push(r.u32());else {const count=r.u32();assert.ok(count<=20);values.push(Array.from({length:count},()=>r.string(true,256)));}}
+        const definitions=[{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords',field:'categories',type:0x101f},
+            ...[[0x8101,3,'taskStatus'],[0x8102,5,'percentComplete'],[0x811c,11,'taskComplete'],[0x810f,64,'taskDateCompleted']].map(([lid,type,field])=>({nameKind:0,guid:'0320060000000000c000000000000046',lid,type,field}))];
+        const definition=new Writer().u8(0).u16(definitions.length);
+        for(const d of definitions){definition.u8(d.nameKind).bytes(Buffer.from(d.guid,'hex'));if(d.nameKind===0)definition.u32(d.lid);else {const name=Buffer.from(d.name+'\0','utf16le');definition.u8(name.length).bytes(name);}}
+        const ids=await rop(0x56,0,definition);assert.equal(ids.u16(),definitions.length);for(const d of definitions)d.id=ids.u16();ids.end();
+        const fields=[{field:'flagStatus',tag:0x10900003},{field:'toDoFlags',tag:0x0e2b0003},{field:'flagCompleteTime',tag:0x10910040},...definitions.filter(d=>d.id).map(d=>({field:d.field,tag:d.id*65536+d.type}))],request=new Writer().u16(32768).u16(1).u16(fields.length);for(const {tag}of fields)request.u32(tag);
+        const r=await rop(7,1,request),flagged=r.u8();assert.ok([0,1].includes(flagged));const values={};
+        for(const {field,tag}of fields) {
+            const flag=flagged?r.u8():0,type=tag&0xffff;
+            if(flag===10){assert.equal(r.u32(),0x8004010f);values[field]=null;}
+            else {
+                assert.equal(flag,0);
+                if(type===3)values[field]=r.u32();else if(type===5)values[field]=r.take(8).readDoubleLE();else if(type===11)values[field]=!!r.u8();else if(type===64)values[field]=r.u64().toString();
+                else {assert.equal(type,0x101f);const count=r.u32();assert.ok(count<=20);values[field]=Array.from({length:count},()=>r.string(true,256));}
+            }
         }
-        r.end();return {flagStatus:values[0],toDoFlags:values[1],categoryTag:keywordId?(keywordId*65536+0x101f).toString(16):null,categories:keywordId?values[2]:null};
+        r.end();return {...values,categoryTag:definitions[0].id?(definitions[0].id*65536+0x101f).toString(16):null};
     } finally {try{if(connected)await call('Disconnect',new Writer().u32(0).finish());}finally{await fs.rm(directory,{recursive:true});}}
 };

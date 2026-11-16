@@ -71,4 +71,17 @@ function tags(scope,item) {
     const cache={};for(const field of linked(scope,cache)){const tag=field.id*65536+field.type;if(read(scope,item,tag,cache)?.value!==undefined)result.push(tag);}
     return result;
 }
-module.exports={valid,read,changes,tags};
+function changedTags(scope,before,after) {
+    if(!before||!after)return [];
+    const tags=[];
+    if(JSON.stringify(before.flag)!==JSON.stringify(after.flag)||before.starred!==after.starred) {
+        tags.push(0x10900003,0x0e2b0003,0x10910040);
+        for(const field of linked(scope,{}))tags.push(field.id*65536+field.type);
+    }
+    if(JSON.stringify(before.categories)!==JSON.stringify(after.categories)||JSON.stringify(before.labels)!==JSON.stringify(after.labels)) {
+        const id=categoryId(scope);if(id)tags.push(id*65536+0x101f);
+    }
+    if(tags.length)tags.push(0x30080040);
+    return [...new Set(tags)];
+}
+module.exports={valid,read,changes,tags,changedTags};

@@ -135,3 +135,6 @@ Native `PidTagFlagStatus` and PS_PUBLIC_STRINGS `Keywords` now map onto the shar
 
 
 Shared flag reads now project linked TaskStatus, PercentComplete, TaskComplete, completion dates and the local To-Do bit together. Reactivating/clearing via another client cannot retain a completed flag in Outlook. Legacy stored native flags remain readable through webmail, search and ActiveSync before another edit. Native acceptance remains OL-077; numeric-only notification enqueue/delivery/wait diagnostics support investigation of the separately observed OL-076 refresh issue.
+
+
+For committed shared flag/category changes, message ObjectModified notifications now carry a bounded list of the actual affected property tags, including linked completion fields and modification time. Other notification layouts retain their existing encoding. [MS-OXCNOTIF permits the Tags array](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcnotif/bf44a6b5-33f4-4a39-b204-04d1b2e4295d), although it recommends a zero count for generic ObjectModified events. This explicit list is an interoperability change under OL-076; native reading-pane refresh remains unaccepted until retested.
