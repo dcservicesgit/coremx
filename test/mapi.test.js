@@ -3377,3 +3377,19 @@ test('Outlook Contacts reject wrong-folder classes, invalid shared data and stal
     assert.equal(require('../server/coremx/wbxml').value(require('../server/coremx/wbxml').node('AirSync:ApplicationData',c.f.scope.get('messages',item.id).applicationData),'Contacts:FirstName'),'Current');
     assert.equal(c.f.scope.list('outbox').length,0);assert.equal(c.f.scope.list('messages').length,1);
 });
+
+test('Outlook Contacts retain native RTF and share its Unicode notes without replaying stale bodies',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],rtf=require('../server/coremx/mapi-rtf'),w=require('../server/coremx/wbxml');
+    const text='CoreMX native contact proof: café — Zoë 🌍.',compressed=rtf.fromText(text);
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+    const properties=(await c.rop(10,1,setProperties([[0x10090102,compressed],[0x3a06001f,'Zoë'],[0x001a001f,'IPM.Contact']]))).r;assert.equal(properties.u16(),0);properties.end();await c.save();
+    let item=c.f.scope.list('messages')[0];assert.equal(w.value(w.child(w.node('AirSync:ApplicationData',item.applicationData),'AirSyncBase:Body'),'AirSyncBase:Data'),text);
+    assert.deepEqual(await binaryProperty(c,1,0x10090102),compressed);
+    await c.rop(0x69,1,ftFields(0x69,[0x001a001f,0x1000001f,0x10090102],1));const events=ftEvents(await ftAll(c));
+    assert.equal(events.find(e=>e.tag===0x001a001f).value,'IPM.Contact');assert.equal(events.find(e=>e.tag===0x1000001f).value,text);assert.deepEqual(events.find(e=>e.tag===0x10090102).value,compressed);
+    await c.f.scope.transaction('shared-contact-notes',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),applicationData:[w.node('Contacts:FirstName','Zoë'),w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Changed on mobile — café'))]}}]);
+    assert.equal(rtf.toText(await binaryProperty(c,1,0x10090102)),'Changed on mobile — café');
+    await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',item.id);await next.rop(3,0,openMessageFields(next,item));
+    assert.equal(rtf.toText(await binaryProperty(next,1,0x10090102)),'Changed on mobile — café');
+    assert.equal(c.f.scope.list('outbox').length,0);assert.equal(item.blob,undefined);
+});

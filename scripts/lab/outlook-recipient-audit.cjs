@@ -9,7 +9,7 @@ const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
+    assert.ok(['audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -27,6 +27,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(state.admin, true);
     const primary = state.ownedMailboxes.find(box => box.id === credential.mailbox);
     assert.equal(primary?.email, credential.email);
+    if(mode==='audit-contacts')return require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
     const filename = path.join(root, 'outlook-recipient-mailboxes.json');
     let fixture;
     try { fixture = JSON.parse(await fs.readFile(filename, 'utf8')); }

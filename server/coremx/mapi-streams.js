@@ -35,7 +35,8 @@ async function writable(mail, auth, object, objects, tag) {
         if (tag !== 0x37010102) fail(0x80040102);
         await attachment.writable(mail, auth, object, objects);
     } else if (object.type === 'message') {
-        if (![0x1000001f, 0x1000001e, 0x10130102].includes(tag)) fail(0x80040102);
+        if (![0x1000001f, 0x1000001e, 0x10130102].includes(tag)&&
+            !(tag===0x10090102&&require('./mapi-contacts').active(mail.store.forMailbox(auth.mailbox.id),object))) fail(0x80040102);
         await composition.prepare(mail, auth, object);
     } else fail(0x80040102);
 }

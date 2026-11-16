@@ -28,6 +28,13 @@ const messageRecord=require('./mapi-message-record'),messageDelete=require('./ma
 const fastTransfer=require('./mapi-fast-transfer');
 const NOT_FOUND = 0x8004010f,
     NOT_SUPPORTED = 0x80040102;
+function restrictionShape(node) {
+    return {type:node.type,...node.tag?{tag:node.tag.toString(16)}:{},
+        ...node.relop!==undefined?{relop:node.relop}:{},...node.mask!==undefined?{mask:node.mask}:{},
+        ...node.fuzzy!==undefined?{fuzzy:node.fuzzy}:{},
+        ...(node.tag>>>16)===0x001a?{contactClass:node.value==='IPM.Contact',noteClass:node.value==='IPM.Note'}:{},
+        ...node.children?{children:node.children.map(restrictionShape)}:{},...node.child?{child:restrictionShape(node.child)}:{}};
+}
 const fail = (code = NOT_SUPPORTED) => {
     throw Object.assign(new Error('MAPI operation failed'), { mapiCode: code });
 };
@@ -648,6 +655,9 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             searchFolder:op.searchFolderId&&mail.configuration?.mapiDiagnostics===true
                 ?crypto.createHash('sha256').update(box.id+':'+op.searchFolderId).digest('hex').slice(0,12):null,
             resultRowCount:op.resultRowCount??null,
+            tableFolderType:objects.get(handles[op.input])?.type==='table'?scope.get('folders',objects.get(handles[op.input]).folder)?.type??null:null,
+            restrictionShape:mail.configuration?.mapiDiagnostics===true&&op.restriction?restrictionShape(op.restriction):null,
+            propertyProblemTags:op.propertyProblemTags??null,
             releaseIgnored:op.releaseIgnored??null,
             objectType: objects.get(handles[op.input])?.type || null,
             rangeSize: op.idCount ?? null,
@@ -1016,6 +1026,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                             } else if(!messageProperties.set(scope,object,p))problems.push({ index, tag: p.tag });
                         }
                         op.propertyProblems = problems.length;
+                        op.propertyProblemTags=problems.map(p=>p.tag.toString(16));
                         body.u16(problems.length);
                         for (const p of problems) body.u16(p.index).u32(p.tag).u32(NOT_SUPPORTED);
                         break;
@@ -1204,6 +1215,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                   .slice(Math.max(0, position - Math.min(op.count, 100)), position)
                                   .reverse();
                         const rows = [];
+                        op.resultRowCount=selected.length;
                         let used = 0;
                         for (const item of selected) {
                             const encoded = await row(mail, box, item, object.columns, 4096,{},object.attachmentTable&&rows.length<3?diagnostic:undefined);

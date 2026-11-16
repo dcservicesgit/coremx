@@ -4,6 +4,8 @@
 const crypto=require('node:crypto');
 const {node:n,value,child}=require('./wbxml');
 const metadata=require('./mapi-message-properties');
+const rtf=require('./mapi-rtf'),codec=require('./mapi-object-properties');
+const bodyHash=data=>crypto.createHash('sha256').update(JSON.stringify(data||null)).digest('hex');
 const ADDRESS='0420060000000000c000000000000046';
 const fields=new Map([
     [0x3a06,'FirstName'],[0x3a11,'LastName'],[0x3a44,'MiddleName'],[0x3a05,'Suffix'],[0x3a45,'Title'],
@@ -36,7 +38,7 @@ function description(scope,id) {
         const name=require('./mapi-names').names(scope,[id])[0];
         if(name?.nameKind===0&&name.guid===ADDRESS&&namedFields.has(name.lid))return {field:namedFields.get(name.lid)};
     }
-    if([0x001a,0x0037,0x0e1d,0x003d,0x3001,0x1000,0x1013,0x1016,0x0e1f].includes(id))return {};
+    if([0x001a,0x0037,0x0e1d,0x003d,0x3001,0x1000,0x1009,0x1013,0x1016,0x0e1f].includes(id))return {};
 }
 function root(item) {return n('AirSync:ApplicationData',item?.applicationData||[]);}
 function display(data) {
@@ -57,6 +59,13 @@ function read(scope,object,tag) {
     if(id===0x001a)return {value:text?'IPM.Contact':undefined};
     if([0x0037,0x0e1d,0x3001].includes(id))return {value:text?(object.contactChanged?.has(id)?object.values.get(id):display(data)):undefined};
     if(id===0x003d)return {value:text?'':undefined};
+    if(id===0x1009) {
+        if(type!==258)return {value:undefined};
+        if(object.contactChanged?.has(id))return {value:object.values.get(id)};
+        const item=require('./mapi-message-record').get(scope,object),stored=item?.mapiProperties?.[id];
+        return {value:stored?.type===258&&item.contactRtfBodySha256===bodyHash(body)?codec.decode(stored):
+            bodyType==='1'?rtf.fromText(bodyData):undefined};
+    }
     if(id===0x0e1f)return {value:type===11?false:undefined};
     if(id===0x1016)return {value:type===3?(bodyType==='2'?3:1):undefined};
     if(id===0x1000&&!text||id===0x1013&&type!==258)return {value:undefined};
@@ -79,8 +88,13 @@ function set(scope,object,p) {
         if(!active(scope,object)&&(!contactFolder(scope,object.folder)||scope.get('messages',object.id)))return false;
     } else if(!active(scope,object))return;
     const desc=description(scope,id);if(!desc)return;
-    if((id===0x1013?type!==258:![30,31].includes(type))||[0x1016,0x0e1f].includes(id))return false;
+    if(([0x1013,0x1009].includes(id)?type!==258:![30,31].includes(type))||[0x1016,0x0e1f].includes(id))return false;
     if(typeof p.value==='string'&&(p.value.includes('\0')||p.value.length>256*1024))return false;
+    if(id===0x1009) {
+        // Reject corrupt/unsupported RTF at the write, before any success is returned.
+        rtf.toText(p.value);metadata.checkObject({...metadata.serialize(object),[id]:codec.encode(p)});
+        object.propertyTypes ||= new Map();object.propertyTypes.set(id,type);
+    }
     object.values.set(id,p.value);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);
     for(const tag of object.streamValues?.keys()||[])if(tag>>>16===id)object.streamValues.delete(tag);
     object.dirty=true;return true;
@@ -89,6 +103,7 @@ function remove(scope,object,tag) {
     if(!active(scope,object)||!description(scope,tag>>>16))return;
     const id=tag>>>16;if([0x001a,0x1016,0x0e1f].includes(id))return false;
     object.values.delete(id);object.contactChanged=new Set(object.contactChanged);object.contactChanged.add(id);
+    if(id===0x1009)object.propertyTypes?.delete(id);
     for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);
     object.dirty=true;return true;
 }
@@ -103,12 +118,15 @@ async function save(scope,object,force) {
         const field=description(scope,id)?.field;if(!field)continue;
         const text=object.values.get(id);if(text)data.set(field,n(field,[text]));else data.delete(field);
     }
-    if(changed.has(0x1000)||changed.has(0x1013)) {
+    if(changed.has(0x1009)||changed.has(0x1000)||changed.has(0x1013)) {
         const html=require('./mapi-streams').value(object,0x10130102)??object.values.get(0x1013);
         const text=require('./mapi-streams').value(object,0x1000001f)??object.values.get(0x1000);
-        const body=html?.length?html.toString('utf8'):text;
+        const compressed=changed.has(0x1009)?require('./mapi-streams').value(object,0x10090102)??object.values.get(0x1009):undefined;
+        if(compressed){object.values.set(0x1009,compressed);object.propertyTypes ||= new Map();object.propertyTypes.set(0x1009,258);}
+        const body=compressed?rtf.toText(compressed):html?.length?html.toString('utf8'):text;
+        if(!compressed){object.propertyTypes?.delete(0x1009);object.values.delete(0x1009);}
         if(body)data.set('AirSyncBase:Body',n('AirSyncBase:Body',[
-            n('AirSyncBase:Type',[html?.length?'2':'1']),n('AirSyncBase:Data',[body]),
+            n('AirSyncBase:Type',[!compressed&&html?.length?'2':'1']),n('AirSyncBase:Data',[body]),
             n('AirSyncBase:EstimatedDataSize',[String(Buffer.byteLength(body))]),n('AirSyncBase:Truncated',['0'])]));
         else data.delete('AirSyncBase:Body');
     }
@@ -122,6 +140,7 @@ async function save(scope,object,force) {
         const properties=metadata.serialize(object);metadata.check(current,object.id,properties);
         return [{collection:'messages',id:object.id,value:{...item,mailbox:scope.mailbox,folder:item?.folder||object.folder,
             mapiClass:'IPM.Contact',applicationData,mapiProperties:properties,subject:display(root({applicationData})),
+            contactRtfBodySha256:changed.has(0x1009)?bodyHash(data.get('AirSyncBase:Body')):item?.contactRtfBodySha256,
             read:true,size:0,date:item?.date||new Date().toISOString()}}];
     });
     object.revision=scope.get('messages',object.id).revision;object.contactChanged=new Set();object.changedMetadata=new Set();
@@ -130,6 +149,6 @@ async function save(scope,object,force) {
 function tags(scope,object) {
     if(!active(scope,object))return [];
     const ids=scope.list('mapiNamedProperties').filter(name=>name.guid===ADDRESS&&name.nameKind===0&&namedFields.has(name.lid)).map(name=>name.propertyId);
-    return [...fields.keys(),...ids,0x3001].map(id=>id*65536+31);
+    return [...fields.keys(),...ids,0x3001].map(id=>id*65536+31).concat(0x10090102);
 }
 module.exports={record,active,prepare,read,set,remove,save,tags,ADDRESS};
