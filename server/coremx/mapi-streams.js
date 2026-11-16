@@ -3,6 +3,7 @@ const { ansi } = require('./mapi-binary');
 const { LIMIT } = require('./mapi-state');
 const composition = require('./mapi-compose');
 const attachment = require('./mapi-attachments');
+const spool=require('./mapi-spool');
 const fail = (code) => {
     throw Object.assign(new Error('MAPI stream operation failed'), { mapiCode: code });
 };
@@ -51,33 +52,51 @@ function set(object, tag, bytes) {
     object.streamValues.set(tag, bytes);
     object.dirty = true;
 }
+function resetFailure(object,tag,objects) {
+    object.failedStreamTags=new Set(object.failedStreamTags);object.failedStreamTags.delete(tag);
+    if(object.type==='attachment'&&!object.failedStreamTags.size) {
+        const parent=objects.get(object.parent);
+        if(parent?.logon===object.logon){parent.failedAttachments=new Set(parent.failedAttachments);parent.failedAttachments.delete(object.number);}
+    }
+}
+function failed(stream,objects) {
+    if(stream?.type!=='stream'||!stream.writable)return;
+    const owner=objects.get(stream.parent);if(owner?.logon!==stream.logon)return;
+    owner.failedStreamTags=new Set(owner.failedStreamTags);owner.failedStreamTags.add(stream.tag);owner.dirty=true;
+    if(owner.type==='attachment') {
+        const parent=objects.get(owner.parent);
+        if(parent?.logon===owner.logon){parent.failedAttachments=new Set(parent.failedAttachments);parent.failedAttachments.add(owner.number);parent.dirty=true;}
+    }
+}
 async function execute(mail, auth, op, stream, objects, property, body) {
     if (stream.type !== 'stream') fail(0x80040102);
     const owner = objects.get(stream.parent);
     if (!owner || owner.logon !== stream.logon) fail(0x8004010f);
     const bytes = stream.snapshot || await data(mail, auth, owner, stream.tag, property);
     if (op.id === 0x2c) {
-        const chunk = bytes.subarray(stream.position, stream.position + Math.min(op.count, 32768));
+        const chunk = await spool.range(mail,auth,bytes,stream.position,Math.min(op.count,32768));
         stream.position += chunk.length;
         body.u16(chunk.length).bytes(chunk);
         return;
     }
     if (op.id === 0x5e) {
-        body.u32(bytes.length);
+        body.u32(spool.length(bytes));
         return;
     }
     if (op.id === 0x2e) {
         if (op.origin > 2) fail(0x80030057);
         const position =
-            BigInt(op.origin === 0 ? 0 : op.origin === 1 ? stream.position : bytes.length) +
+            BigInt(op.origin === 0 ? 0 : op.origin === 1 ? stream.position : spool.length(bytes)) +
             BigInt.asIntN(64, op.offset);
         if (position < 0n || position > 0x7fffffffn) fail(0x80030019);
-        if (position > BigInt(bytes.length)) {
+        if (position > BigInt(spool.length(bytes))) {
             if (!stream.writable) fail(0x80030005);
             await writable(mail, auth, owner, objects, stream.tag);
-            if (position > BigInt(LIMIT)) fail(0x80040305);
-            const resized = Buffer.alloc(Number(position));
-            bytes.copy(resized);
+            const large=owner.type==='attachment'&&stream.tag===0x37010102;
+            if (position > BigInt(large?spool.LIMIT:LIMIT)) fail(0x80040305);
+            const resized=spool.is(bytes)||(large&&position>spool.THRESHOLD)
+                ?await spool.write(mail,auth,bytes,Number(position)):Buffer.alloc(Number(position));
+            if(Buffer.isBuffer(resized))bytes.copy(resized);
             set(owner, stream.tag, resized);
         }
         stream.position = Number(position);
@@ -88,15 +107,18 @@ async function execute(mail, auth, op, stream, objects, property, body) {
     await writable(mail, auth, owner, objects, stream.tag);
     if (op.id === 0x5d) return; // Writes already update the owning object's property.
     const length =
-        op.id === 0x2f ? op.size : BigInt(Math.max(bytes.length, stream.position + op.data.length));
-    if (length > BigInt(LIMIT)) fail(0x80040305);
-    const updated = Buffer.alloc(Number(length));
-    bytes.copy(updated);
+        op.id === 0x2f ? op.size : BigInt(Math.max(spool.length(bytes), stream.position + op.data.length));
+    const large=owner.type==='attachment'&&stream.tag===0x37010102;
+    if (length > BigInt(large?spool.LIMIT:LIMIT)) fail(0x80040305);
+    const updated=spool.is(bytes)||(large&&length>spool.THRESHOLD)
+        ?await spool.write(mail,auth,bytes,Number(length),op.id===0x2d?{position:stream.position,data:op.data}:undefined):Buffer.alloc(Number(length));
+    if(Buffer.isBuffer(updated))bytes.copy(updated);
     if (op.id === 0x2d) {
-        op.data.copy(updated, stream.position);
+        if(Buffer.isBuffer(updated))op.data.copy(updated, stream.position);
         stream.position += op.data.length;
         body.u16(op.data.length);
     }
     set(owner, stream.tag, updated);
+    if(op.id===0x2f&&length===0n)resetFailure(owner,stream.tag,objects);
 }
-module.exports = { data, writable, set, value, execute };
+module.exports = { data, writable, set, value, execute,failed,resetFailure };

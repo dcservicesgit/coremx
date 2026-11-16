@@ -947,6 +947,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 type = p.tag & 0xffff;
                             if (object.type === 'attachment') {
                                 if (!attachment.set(object, p)) problems.push({ index, tag: p.tag });
+                                else if(id===0x3701)streams.resetFailure(object,p.tag,objects);
                                 continue;
                             }
                             if(object.receivedOnly) {
@@ -1241,7 +1242,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (object.type !== 'message') fail();
                         await composition.prepare(mail, auth, object);
                         const files = await attachment.load(mail, auth, object);
-                        if (!files.delete(op.attachment)) fail(NOT_FOUND);
+                        const pending=[...objects.values()].some(child=>child.type==='attachment'&&child.parent===handles[op.input]&&child.number===op.attachment&&child.created);
+                        if (!files.delete(op.attachment)&&!pending) fail(NOT_FOUND);
                         for (const [handle, child] of objects)
                             if (
                                 child.type === 'attachment' &&
@@ -1249,12 +1251,14 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                                 child.number === op.attachment
                             )
                                 state.release(objects, handle);
+                        object.failedAttachments=new Set(object.failedAttachments);object.failedAttachments.delete(op.attachment);
                         object.dirty = true;
                         break;
                     }
                     case 0x25: {
                         const mode=op.flags&7;
                         if ((mode&3)===3) fail();
+                        if(object.failedStreamTags?.size)fail(0x80040109);
                         const parent = await attachment.writable(mail, auth, object, objects);
                         if (handles[op.response] !== object.parent) fail(NOT_FOUND);
                         await transferUpload.apply(mail,auth,object);
@@ -1303,20 +1307,25 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         )
                             fail();
                         if (op.flags) await streams.writable(mail, auth, object, objects, op.tag);
-                        const data =
+                        let data =
                             op.flags === 2
                                 ? Buffer.alloc(0)
                                 : await streams.data(mail, auth, object, op.tag, property);
-                        if (op.flags === 2) streams.set(object, op.tag, data);
+                        if (op.flags === 2) {streams.set(object, op.tag, data);streams.resetFailure(object,op.tag,objects);}
+                        const spool=require('./mapi-spool');
+                        if(object.type==='attachment'&&op.tag===0x37010102&&!spool.is(data)&&data.length>spool.THRESHOLD) {
+                            data=await spool.write(mail,auth,data,data.length);
+                            if(op.flags)streams.set(object,op.tag,data);
+                        }
                         put(op, {
                             type: 'stream',
                             parent: handles[op.input],
                             tag: op.tag,
                             position: 0,
                             writable: !!op.flags,
-                            ...(!op.flags && ['folder','logon'].includes(object.type) ? {snapshot:data} : {})
+                            ...(!op.flags && (['folder','logon'].includes(object.type)||spool.is(data)) ? {snapshot:data} : {})
                         });
-                        body.u32(data.length);
+                        body.u32(spool.length(data));
                         break;
                     }
                     case 0x2c:
@@ -1356,6 +1365,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
             if([0x54,0x9d].includes(op.id)&&op.transferData.length)transferUpload.failed(objects.get(handles[op.input]),objects);
+            if(op.id===0x2d&&op.data.length)streams.failed(objects.get(handles[op.input]),objects);
             if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;
             trace(error.mapiCode || 0x80004005);
             const failed=new Writer().u8(responseId).u8(op.response ?? op.output ?? op.input).u32(error.mapiCode || 0x80004005);

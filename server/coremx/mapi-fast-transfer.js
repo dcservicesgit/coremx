@@ -51,6 +51,7 @@ class Builder {
 }
 async function source(mail,auth,object,op,property) {
     if(!['message','attachment'].includes(object.type))fail();
+    if(object.failedStreamTags?.size||object.failedAttachments?.size)fail(0x80040109);
     const options=op.sendOptions;
     if(options&~0x6f || ((options&3)===3&&(options&4)))fail(0x80070057);
     const allowedFlags=op.id===0x4d ? 0x260f : 0xf;

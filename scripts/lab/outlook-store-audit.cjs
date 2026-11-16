@@ -12,7 +12,9 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
         {key:'cold-attachment',attachment:true,subject:'CoreMX Outlook cold attachment acceptance 20261115',text:'CoreMX cold attachment proof: café — Zoë 🌍.'},
         {key:'direct-attachment',attachment:true,subject:'CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.'},
         {key:'forward-attachment',attachment:true,subject:'FW: CoreMX Outlook direct attachment acceptance 20261115',text:'CoreMX direct attachment proof: café — Zoë 🌍.',comment:'CoreMX native forwarding proof.'},
-        {key:'rich-attachment',attachment:true,rich:true,subject:'CoreMX Outlook rich attachment acceptance 20261115',text:'CoreMX native rich attachments proof: café — Zoë 🌍.'}
+        {key:'rich-attachment',attachment:true,rich:true,subject:'CoreMX Outlook rich attachment acceptance 20261115',text:'CoreMX native rich attachments proof: café — Zoë 🌍.'},
+        {key:'large-attachment',attachment:true,large:true,subject:'CoreMX Outlook large attachment acceptance 20261115',text:'CoreMX large attachment proof: café — Zoë 🌍.'},
+        {key:'large-retry-attachment',attachment:true,large:true,subject:'CoreMX Outlook large attachment retry acceptance 20261115',text:'CoreMX large attachment retry proof: café — Zoë 🌍.'}
     ];
     const credential=JSON.parse(await fs.readFile(path.join(evidence,'windows/outlook-device.json'),'utf8'));
     assert.equal(credential.email,'admin@alpha.coremx.test');assert.equal(credential.synthetic,true);
@@ -54,19 +56,27 @@ module.exports=async(page,evidence,approveSelf=false,recoverHtml=false)=>{
     const items=[];
     const richExpected=new Map([['CoreMX attachment proof — café.bin',{Bytes:65536,SHA256:'7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2'}]]);
     if(list.items.some(item=>item.subject===fixtures.find(f=>f.rich).subject))for(const file of JSON.parse(await fs.readFile(path.join(evidence,'windows/rich-attachment-fixtures.json'),'utf8')))richExpected.set(file.Name,file);
+    const largeExpected=list.items.some(item=>fixtures.some(f=>f.large&&f.subject===item.subject))?JSON.parse(await fs.readFile(path.join(evidence,'windows/large-attachment-fixture.json'),'utf8')):undefined;
     for(const item of list.items.filter(item=>fixtures.some(fixture=>fixture.subject===item.subject))) {
         const read=await api('read',{id:item.id,peek:true});
         const attachmentProof=[];
         const fixture=fixtures.find(fixture=>fixture.subject===item.subject);
         const visibleText=read.text||await page.evaluate(html=>new DOMParser().parseFromString(html,'text/html').body.textContent,read.html||'');
         if(fixtures.find(fixture=>fixture.subject===item.subject)?.attachment)for(const file of read.attachments) {
-            const download=await api('attachment',{id:item.id,index:file.index,offset:0});
-            const bytes=Buffer.from(download.base64,'base64');assert.equal(bytes.length,download.total,'Complete bounded synthetic attachment');
+            const download=await api('attachment',{id:item.id,index:file.index,offset:0}),chunks=[Buffer.from(download.base64,'base64')];
+            assert.ok(download.total<=23*1024*1024,'Bounded synthetic attachment');
+            let offset=chunks[0].length;
+            while(offset<download.total) {
+                const part=await api('attachment',{id:item.id,index:file.index,offset}),bytes=Buffer.from(part.base64,'base64');
+                assert.equal(part.total,download.total);assert.ok(bytes.length>0&&offset+bytes.length<=download.total);chunks.push(bytes);offset+=bytes.length;
+            }
+            const bytes=Buffer.concat(chunks);assert.equal(bytes.length,download.total,'Complete bounded synthetic attachment');
             const sha256=crypto.createHash('sha256').update(bytes).digest('hex'),inlineImage=fixture.rich&&file.contentType==='image/png',
-                expected=fixture.rich?(richExpected.get(download.filename)||(inlineImage?richExpected.get('CoreMX inline proof.png'):undefined)):undefined;
-            attachmentProof.push({bytes:bytes.length,filenamePreserved:fixture.rich?richExpected.has(download.filename):download.filename==='CoreMX attachment proof — café.bin',
+                expected=fixture.large?largeExpected:fixture.rich?(richExpected.get(download.filename)||(inlineImage?richExpected.get('CoreMX inline proof.png'):undefined)):undefined;
+            attachmentProof.push({bytes:bytes.length,filenamePreserved:fixture.large?download.filename===largeExpected.Name:fixture.rich?richExpected.has(download.filename):download.filename==='CoreMX attachment proof — café.bin',
                 ...(fixture.rich?{inlineImage,inlineFilenameAccepted:inlineImage?richExpected.has(download.filename)||/^image\d+\.png$/i.test(download.filename):undefined,
-                    expectedContentMatches:!!expected&&bytes.length===expected.Bytes&&sha256===expected.SHA256.toLowerCase()}:{}),sha256});
+                    expectedContentMatches:!!expected&&bytes.length===expected.Bytes&&sha256===expected.SHA256.toLowerCase()}:{}),
+                ...(fixture.large?{expectedContentMatches:bytes.length===expected.Bytes&&sha256===expected.SHA256.toLowerCase()}:{}),sha256});
         }
         let richInline;
         if(fixture.rich) {

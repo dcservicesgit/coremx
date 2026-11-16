@@ -54,8 +54,11 @@ async function load(mail, auth, message) {
     if (item) message.revision = item.revision;
     return entries;
 }
-async function content(mail, attachment, cache = {}) {
-    if (attachment.streamValues?.has(0x37010102)) return attachment.streamValues.get(0x37010102);
+async function content(mail, attachment, cache = {},mailbox) {
+    if (attachment.streamValues?.has(0x37010102)) {
+        const value=attachment.streamValues.get(0x37010102),spool=require('./mapi-spool');
+        return spool.is(value)?spool.range(mail,{mailbox:{id:mailbox}},value,0,value.size):value;
+    }
     if (attachment.values?.has(0x3701)) return attachment.values.get(0x3701);
     if (!attachment.source) return Buffer.alloc(0);
     const source = attachment.source;
@@ -77,7 +80,7 @@ async function property(mail, object, tag, cache, box) {
         if(!box?.id||!object.messageId||!object.identity)fail(0x8004010f);
         return crypto.createHash('sha256').update(box.id+'\0'+object.messageId+'\0'+object.identity).digest();
     }
-    if (id === 0x3701) return type === 258 ? content(mail, object, cache) : undefined;
+    if (id === 0x3701) return type === 258 ? content(mail, object, cache,box?.id) : undefined;
     if (booleans.has(id)) return type===11 ? object.values.get(id)??false : undefined;
     if (strings.has(id))
         return [30, 31].includes(type)
@@ -95,7 +98,7 @@ async function property(mail, object, tag, cache, box) {
     if (id === 0x0e20)
         return (
             64 +
-            (object.streamValues?.get(0x37010102)?.length ??
+            (object.streamValues?.get(0x37010102)?.size ?? object.streamValues?.get(0x37010102)?.length ??
                 object.values.get(0x3701)?.length ??
                 object.size ??
                 0)
@@ -134,7 +137,7 @@ async function writable(mail, auth, object, objects) {
     if (!parent.attachments?.has(object.number) && !object.created) fail(0x8004010f);
     return parent;
 }
-async function files(mail, message) {
+async function files(mail, message,auth) {
     const result = [],
         cache = {};
     for (const file of message.attachments.values()) {
@@ -142,7 +145,7 @@ async function files(mail, message) {
             filename:
                 file.values.get(0x3707) || file.values.get(0x3704) || file.values.get(0x3001) || 'attachment',
             contentType: file.values.get(0x370e) || 'application/octet-stream',
-            content: await content(mail, file, cache),
+            content: await content(mail, file, cache,auth?.mailbox.id),
             cid: file.values.get(0x3712) || undefined,
             contentDisposition: file.values.get(0x3714) & 4 ? 'inline' : 'attachment'
         });

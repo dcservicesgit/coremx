@@ -159,6 +159,8 @@ async function updateRecipients(mail, auth, object, rows) {
     object.dirty = true;
 }
 async function save(mail, auth, object,force=false) {
+    if(object.failedStreamTags?.size||object.failedAttachments?.size)
+        throw Object.assign(new Error('Message has an incomplete stream'),{mapiCode:0x80040109});
     if(object.revision!==undefined&&!mail.store.forMailbox(auth.mailbox.id).get('messages',object.id))
         throw Object.assign(new Error('Message was deleted'),{mapiCode:0x80040109});
     if(force&&!object.values)object.revision=mail.store.forMailbox(auth.mailbox.id).get('messages',object.id)?.revision;
@@ -214,7 +216,7 @@ async function save(mail, auth, object,force=false) {
     const from=identity(0x0065,0x5d02,0x0042,0x0064,originalFrom?{address:originalFrom.email,name:originalFrom.name}:{address:auth.mailbox.email});
     const sender=identity(0x0c1f,0x5d01,0x0c1a,0x0c1e,originalSender?{address:originalSender.email,name:originalSender.name}:undefined);
     const files = object.attachments
-        ? await require('./mapi-attachments').files(mail, object)
+        ? await require('./mapi-attachments').files(mail, object,auth)
         : attachments(parsed);
     const source=object.contentCopy?.signature===require('./mapi-message-content').signature(object)?object.contentCopy.item:undefined;
     const bytes = source ? await mail.store.getBlob(source.blob) : await compose({
@@ -326,6 +328,8 @@ async function save(mail, auth, object,force=false) {
 }
 async function submit(mail, auth, object) {
     if (!object.writable || object.submitted) unsupported();
+    if(object.failedStreamTags?.size||object.failedAttachments?.size)
+        throw Object.assign(new Error('Message has an incomplete stream'),{mapiCode:0x80040109});
     if(object.dirty)await save(mail,auth,object);
     const scope = mail.store.forMailbox(auth.mailbox.id),
         item = scope.get('messages', object.id);

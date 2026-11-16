@@ -1611,6 +1611,82 @@ test('MAPI stream seek, resize, response rollback and replay do not corrupt stag
     assert.deepEqual(zeros.take(2), Buffer.alloc(2));
 });
 
+test('large Outlook attachment streams use bounded encrypted chunks and survive save, local CopyTo, submission and restart',async t=>{
+    const c=await mailboxSession(t),content=Buffer.from(Array.from({length:3*1024*1024},(_,i)=>i%256));await c.draft();
+    await c.rop(10,1,setProperties([[0x0037001f,'Large stream proof'],[0x1000001f,'Complete body']]));
+    const recipient=new Writer().u16(0x020b).string('bob@example.test',true).u16(0).u8(0).finish();await c.rop(14,1,new Writer().u16(0).u16(1).u32(0).u8(1).u16(recipient.length).bytes(recipient));
+    await c.rop(0x23,1,new Writer().u8(2));await c.rop(10,2,setProperties([[0x3707001f,'large.bin']]));await c.rop(0x2b,2,new Writer().u8(3).u32(0x37010102).u8(2));
+    const putBlob=c.f.store.putBlob.bind(c.f.store);let stagedBytes=0,maxChunk=0;
+    c.f.store.putBlob=async bytes=>{stagedBytes+=bytes.length;maxChunk=Math.max(maxChunk,bytes.length);return putBlob(bytes);};
+    for(let offset=0;offset<content.length;offset+=32768) {
+        const bytes=content.subarray(offset,offset+32768),write=await c.rop(0x2d,3,new Writer().u16(bytes.length).bytes(bytes));assert.equal(write.r.u16(),bytes.length);
+        if(offset===2*1024*1024) {
+            const revision=c.f.scope.list('uploads')[0].revision,before=stagedBytes,replay=await c.handler({...write.response.request,body:Readable.from([write.wire])}),chunks=[];
+            for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),write.response.raw);assert.equal(stagedBytes,before);assert.equal(c.f.scope.list('uploads')[0].revision,revision);
+        }
+    }
+    c.f.store.putBlob=putBlob;assert.ok(stagedBytes<content.length*3);assert.ok(maxChunk<=65536);
+    const lease=c.f.scope.list('uploads')[0];assert.equal(lease.size,content.length);assert.ok(lease.chunks.length<=48);assert.ok(lease.mapiContext);assert.equal(c.f.scope.list('messages').length,0);
+    const descriptor={mapiSpool:true,mailbox:c.f.box.id,id:lease.id,size:lease.size,chunks:lease.chunks};assert.ok(require('../server/coremx/mapi-state').size(new Map([[1,{streamValues:new Map([[0x37010102,descriptor]])}]]))<32*1024);
+    assert.equal((await c.rop(0x5e,3)).r.u32(),content.length);await c.rop(0x5d,3);await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.save();
+    const original=c.f.scope.list('messages')[0];assert.deepEqual((await c.f.mail.parse(await c.f.store.getBlob(original.blob))).attachments[0].content,content);
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(4).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(0x39,1,new Writer().u8(4).u8(0).u8(1).u8(0).u16(0));await c.rop(12,0,new Writer().u8(4).u8(2));
+    const copy=c.f.scope.list('messages',m=>m.id!==original.id)[0];assert.equal(copy.blob,original.blob);assert.notDeepEqual(copy.attachmentIds,original.attachmentIds);
+    await c.rop(0x32,4,new Writer().u8(0));await c.f.mail.flushOutbox({sendMail:async()=>({accepted:['bob@example.test']})});
+    const sent=c.f.scope.list('messages',m=>!m.draft)[0];assert.deepEqual((await c.f.mail.parse(await c.f.store.getBlob(sent.blob))).attachments[0].content,content);
+    await c.rop(1,1);await c.rop(1,4);assert.equal(c.f.scope.list('uploads').length,0,'Release reclaims this context’s leases');
+    const ciphertext=JSON.stringify([...c.f.store.kv.backend.values()]);assert.equal(ciphertext.includes(content.subarray(0,256).toString('base64')),false);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,openMessageFields(next,sent));await next.rop(0x22,1,new Writer().u8(2).u8(0).u32(0));await next.rop(0x2b,2,new Writer().u8(3).u32(0x37010102).u8(0));
+    const read=[];for(let offset=0;offset<content.length;offset+=32768){const r=(await next.rop(0x2c,3,new Writer().u16(32768))).r;read.push(Buffer.from(r.take(r.u16())));}
+    assert.deepEqual(Buffer.concat(read),content);await next.rop(1,3);assert.equal(c.f.scope.list('uploads').length,0);
+});
+
+test('encrypted attachment staging preserves immutable snapshots and zeros on shrink/extend and enforces mailbox and capacity boundaries',async t=>{
+    const f=await fixture(t),spool=require('../server/coremx/mapi-spool'),bytes=Buffer.alloc(200000,0xa5);
+    const original=await spool.write(f.mail,f.auth,bytes,bytes.length),changed=await spool.write(f.mail,f.auth,original,bytes.length,{position:65530,data:Buffer.from('changed across chunks')});
+    assert.deepEqual(await spool.range(f.mail,f.auth,original,65530,21),Buffer.alloc(21,0xa5));assert.equal((await spool.range(f.mail,f.auth,changed,65530,21)).toString(),'changed across chunks');
+    const shrunk=await spool.write(f.mail,f.auth,changed,65533),extended=await spool.write(f.mail,f.auth,shrunk,131072);
+    assert.deepEqual(await spool.range(f.mail,f.auth,extended,65533,65539),Buffer.alloc(65539));
+    await assert.rejects(spool.range(f.mail,{mailbox:{id:'foreign'}},extended,0,1),e=>e.mapiCode===0x80070005);
+    await assert.rejects(spool.write(f.mail,f.auth,extended,spool.LIMIT+1),e=>e.mapiCode===0x80040305);
+    const sparse=await spool.write(f.mail,f.auth,Buffer.alloc(0),spool.LIMIT);await spool.write(f.mail,f.auth,Buffer.alloc(0),spool.LIMIT);
+    await assert.rejects(spool.write(f.mail,f.auth,Buffer.alloc(0),spool.LIMIT),e=>e.mapiCode===0x8007000e);
+    assert.equal((await spool.range(f.mail,f.auth,sparse,spool.LIMIT-5,5)).equals(Buffer.alloc(5)),true);
+    assert.equal(f.scope.list('messages').length,0);
+    await f.restart(async store=>{await store.pruneRecords(Date.now()+3600001);await store.collectBlobs({before:Date.now()+3600001});});assert.equal(f.scope.list('uploads').length,0);
+});
+
+test('a failed attachment write cannot acknowledge a partial save or copy until explicit stream replacement',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x23,1,new Writer().u8(2));await c.rop(10,2,setProperties([[0x3707001f,'incomplete.bin']]));await c.rop(0x2b,2,new Writer().u8(3).u32(0x37010102).u8(2));
+    for(let i=0;i<4;i++)await c.rop(0x2d,3,new Writer().u16(32768).bytes(Buffer.alloc(32768,0x5a)));
+    const put=c.f.store.putBlob.bind(c.f.store);let calls=0;c.f.store.putBlob=async bytes=>{if(++calls===2)throw Object.assign(new Error('Staging I/O failure'),{mapiCode:0x8007000e});return put(bytes);};
+    const failed=await c.rop(0x2d,3,new Writer().u16(32768).bytes(Buffer.alloc(32768,0x71)),0x8007000e);assert.equal(failed.r.u16(),0);c.f.store.putBlob=put;
+    await c.rop(0x25,1,new Writer().u8(2).u8(2),0x80040109);await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);await c.rop(0x32,1,new Writer().u8(0),0x80040109);
+    const folder=c.f.scope.list('folders',f=>f.type===3)[0];await c.rop(6,0,new Writer().u8(4).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(0x39,1,new Writer().u8(4).u8(0).u8(1).u8(0).u16(0),0x80040109);
+    assert.equal(c.f.scope.list('messages').length,0);assert.equal(c.f.scope.list('outbox').length,0);
+    await c.rop(0x2b,2,new Writer().u8(3).u32(0x37010102).u8(2));const replacement=Buffer.from('Complete replacement');await c.rop(0x2d,3,new Writer().u16(replacement.length).bytes(replacement));await c.rop(0x25,1,new Writer().u8(2).u8(2));await c.save();
+    const item=c.f.scope.list('messages')[0];assert.deepEqual((await c.f.mail.parse(await c.f.store.getBlob(item.blob))).attachments[0].content,replacement);
+});
+
+test('spooled stream output continuation preserves prior bytes and retry/release leaves no active lease',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(0x23,1,new Writer().u8(2));await c.rop(0x2b,2,new Writer().u8(3).u32(0x37010102).u8(2));await c.rop(0x2f,3,new Writer().u64(300000));
+    await c.rop(0x2d,3,new Writer().u16(4).bytes(Buffer.from('good')));await c.rop(0x2e,3,new Writer().u8(0).u64(0));
+    const write=new Writer().u8(0x2d).u8(0).u8(3).u16(1).bytes(Buffer.from('X')).finish(),response=ropResponse((await c.call('Execute',executeBody(write,c.handles,10+c.handles.length*4+7))).body);
+    assert.equal(response.operations.u8(),0xff);assert.deepEqual(response.handles,c.handles);
+    const read=(await c.rop(0x2c,3,new Writer().u16(4))).r;assert.equal(read.u16(),4);assert.equal(read.take(4).toString(),'good');
+    await c.rop(0x2f,3,new Writer().u64(65533));await c.rop(0x2e,3,new Writer().u8(2).u64(3));assert.equal((await c.rop(0x5e,3)).r.u32(),65536);
+    await c.rop(0x2e,3,new Writer().u8(0).u64(65533));const zero=(await c.rop(0x2c,3,new Writer().u16(3))).r;assert.equal(zero.u16(),3);assert.deepEqual(zero.take(3),Buffer.alloc(3));
+    await c.rop(1,1);assert.equal(c.f.scope.list('uploads').length,0);
+});
+
+test('explicitly deleting a failed unsaved attachment permits saving the intact message body',async t=>{
+    const c=await mailboxSession(t);await c.draft();await c.rop(10,1,setProperties([[0x1000001f,'Keep this acknowledged body']]));await c.rop(0x23,1,new Writer().u8(2));await c.rop(0x2b,2,new Writer().u8(3).u32(0x37010102).u8(2));
+    await c.rop(0x2f,3,new Writer().u64(200000));const put=c.f.store.putBlob.bind(c.f.store);c.f.store.putBlob=async()=>{throw Object.assign(new Error('Staging quota failure'),{mapiCode:0x8007000e});};
+    await c.rop(0x2d,3,new Writer().u16(1).u8(255),0x8007000e);c.f.store.putBlob=put;await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);
+    await c.rop(0x4d,1,ftFields(0x4d),0x80040109);await c.rop(0x24,1,new Writer().u32(0));assert.equal(c.f.scope.list('uploads').length,0);await c.save();
+    const item=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.text.trim(),'Keep this acknowledged body');assert.equal(parsed.attachments.length,0);
+});
+
 test('MAPI incomplete Unicode stream cannot silently lose bytes on save', async (t) => {
     const c = await mailboxSession(t);
     await c.draft();

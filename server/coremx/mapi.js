@@ -38,6 +38,8 @@ class Mapi {
         session.invalid=true;
         session.wake?.();
         this.sessions.delete(session.id);
+        if(session.endpoint==='mail')require('./mapi-spool').cleanup(this.mail,{mailbox:{id:session.mailbox}},
+            {...session,objects:new Map()}).catch(()=>{});
     }
     notificationWait(request,headers,session) {
         request.releaseHeavy?.();
@@ -271,9 +273,12 @@ class Mapi {
                 auxiliary(r);
                 if (flags & ~7 || max < 8 || max > 262144) throw new Error('Invalid Execute options');
                 try {
-                    const result = await this.mail.store.withContext({ auth }, () =>
+                    const result = await this.mail.store.withContext({ auth,mapiSession:session.id }, () =>
                         rops.execute(this.mail, auth, session, buffer, max, (event, fields) => this.diagnostic(event, {...fields,context:crypto.createHash('sha256').update(session.id).digest('hex').slice(0,12)}))
                     );
+                    // Best-effort lease cleanup cannot change a durable Save's
+                    // acknowledgement. Expiry/offline maintenance also reclaims it.
+                    try{await require('./mapi-spool').cleanup(this.mail,auth,session);}catch{}
                     body = new Writer().u32(0).u32(0).u32(0).sized(result).u32(0).finish();
                 } catch (error) {
                     this.diagnostic('execute-error', { code: error.mapiCode || 0,
