@@ -14,20 +14,24 @@ module.exports=async(root,credential,primary,mail)=>{
         await rop(0x12,2,new Writer().u8(0).u16(1).u32(0x674a0014));
         const rows=await rop(0x15,2,new Writer().u8(0).u8(1).u16(100));rows.u8();assert.equal(rows.u16(),count);
         const mids=[];for(let i=0;i<count;i++){const flag=rows.u8();assert.ok([0,1].includes(flag));if(flag)assert.equal(rows.u8(),0);mids.push(rows.u64());}rows.end();
-        const tags=[0x001a001f,0x3a06001f,0x3a11001f,0x3a16001f,0x3a1c001f,0x1000001f];
+        const names=require('../../server/coremx/mapi-names'),address=require('../../server/coremx/mapi-contacts').ADDRESS;
+        const request=new Writer().u8(0).u16(1).bytes(names.encode({nameKind:0,guid:address,lid:0x8083}));
+        const lookup=await rop(0x56,0,request);assert.equal(lookup.u16(),1);const emailId=lookup.u16();lookup.end();
+        const tags=[0x001a001f,0x3a06001f,0x3a11001f,0x3a16001f,0x3a1c001f,0x1000001f,emailId*65536+31,0x7c060003,0x3016000b];
         const items=[];
         for(const mid of mids) {
             await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(mid));
             const fields=new Writer().u16(65535).u16(1).u16(tags.length);for(const tag of tags)fields.u32(tag);
             const r=await rop(7,3,fields),flagged=r.u8();assert.ok([0,1].includes(flagged));const values=[];
-            for(const tag of tags){const flag=flagged?r.u8():0;if(flag===10){assert.equal(r.u32(),0x8004010f);values.push(null);}else{assert.equal(flag,0);values.push(r.string(true));}}r.end();
+            for(const tag of tags){const flag=flagged?r.u8():0;if(flag===10){assert.equal(r.u32(),0x8004010f);values.push(null);}else{assert.equal(flag,0);values.push((tag&0xffff)===31?r.string(true):(tag&0xffff)===11?!!r.u8():r.u32());}}r.end();
             assert.equal(values[0],'IPM.Contact');
             const matches=shared.items.filter(item=>fid(box,item.id)===mid);assert.equal(matches.length,1,'Exact shared contact identity');
             const api=matches[0];assert.equal(values[1]||'',api.firstName||'');assert.equal(values[2]||'',api.lastName||'');
             assert.equal(values[3]||'',api.company||'');assert.equal(values[4]||'',api.phone||'');
+            assert.equal(values[6]||'',api.email||'');
             items.push({idSha256:hash(api.id),mapiMessageIdSha256:hash(mid),revision:api.revision,
                 firstName:api.firstName,lastName:api.lastName,company:api.company,email:api.email,phone:api.phone,
-                messageClass:values[0],notesSha256:hash(values[5]||''),notes:values[5]||''});
+                messageClass:values[0],notesSha256:hash(values[5]||''),notes:values[5]||'',viewFlags:values[7],hidden:values[8]});
             await rop(1,3);
         }
         const report={at:new Date().toISOString(),synthetic:true,apiCount:shared.items.length,mapiCount:count,items};

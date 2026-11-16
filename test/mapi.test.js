@@ -3393,3 +3393,27 @@ test('Outlook Contacts retain native RTF and share its Unicode notes without rep
     assert.equal(rtf.toText(await binaryProperty(next,1,0x10090102)),'Changed on mobile — café');
     assert.equal(c.f.scope.list('outbox').length,0);assert.equal(item.blob,undefined);
 });
+
+test('Outlook shared contacts retain their class and notes through move, copy and recoverable deletion',async t=>{
+    const c=await mailboxSession(t),w=require('../server/coremx/wbxml'),contacts=c.f.scope.list('folders',f=>f.type===9)[0],trash=c.f.scope.list('folders',f=>f.type===4)[0];
+    const id=require('node:crypto').randomUUID();
+    await c.f.scope.transaction('legacy-shared-contact',()=>[{collection:'messages',id,value:{mailbox:c.f.box.id,folder:contacts.id,size:0,date:new Date().toISOString(),applicationData:[w.node('Contacts:FirstName','Zoë'),w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Keep café — 🌍'))]}}]);
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,contacts.id)).u8(0));await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,trash.id)).u8(0));
+    assert.equal((await c.rop(0x33,1,moveCopyFields(2,[fid(c.f.box,id)],false))).r.u8(),0);
+    const moved=c.f.scope.get('messages',id);assert.equal(moved.folder,trash.id);assert.equal(moved.mapiClass,'IPM.Contact');
+    await c.rop(3,0,openMessageFields(c,moved,3));assert.equal(require('../server/coremx/mapi-rtf').toText(await binaryProperty(c,3,0x10090102)),'Keep café — 🌍');
+    assert.equal((await c.rop(0x33,2,moveCopyFields(1,[fid(c.f.box,id)],true))).r.u8(),0);
+    const copy=c.f.scope.list('messages',m=>m.id!==id)[0];assert.equal(copy.folder,contacts.id);assert.equal(copy.mapiClass,'IPM.Contact');assert.deepEqual(copy.applicationData,moved.applicationData);
+    assert.equal((await c.rop(0x1e,2,deleteMessageFields([fid(c.f.box,id)],1))).r.u8(),0);assert.equal(c.f.scope.get('messages',id),null);
+    await c.f.restart();const next=await mailboxSession(t,c.f);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,trash.id)).u8(4).u64(fid(c.f.box,id)));
+    assert.equal(require('../server/coremx/mapi-rtf').toText(await binaryProperty(next,1,0x10090102)),'Keep café — 🌍');assert.ok(c.f.scope.get('messages',copy.id));assert.equal(c.f.scope.list('outbox').length,0);
+});
+
+test('Outlook People rows read contact sensitivity without attempting a transport MIME parse',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0];
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë'],[0x00360003,2]]));await c.save();
+    await c.rop(2,0,new Writer().u8(2).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(5,2,new Writer().u8(3).u8(0));
+    await c.rop(0x12,3,new Writer().u8(0).u16(3).u32(0x001a001f).u32(0x00360003).u32(0x0e1d001f));
+    const rows=(await c.rop(0x15,3,new Writer().u8(0).u8(1).u16(100))).r;assert.equal(rows.u8(),2);assert.equal(rows.u16(),1);assert.equal(rows.u8(),1);
+    assert.equal(rows.u8(),0);assert.equal(rows.string(true),'IPM.Contact');assert.equal(rows.u8(),0);assert.equal(rows.u32(),2);assert.equal(rows.u8(),0);assert.equal(rows.string(true),'Zoë');rows.end();
+});
