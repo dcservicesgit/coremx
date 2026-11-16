@@ -6,11 +6,11 @@ On 15 November 2026 the user explicitly authorized the existing Windows VM on th
 
 The acceptance target is a fully working **classic Outlook desktop client**, including online and cached operation. Passing transport mail tests or a narrow workflow does not accept the whole client. The running Windows fixture is classic Outlook LTSC 2024; new Outlook is a separate client and has no acceptance evidence in this campaign.
 
-Current verified product stage: **003c847**, **337 passing tests**, **83 deployed modules**, strict HTTPS storage/submission readiness. This is a lab stage, not a production cutover approval. The authoritative issue list is [outlook-bugs.md](outlook-bugs.md).
+Current verified product stage: **86da120**, **339 passing tests**, **83 deployed modules**, strict HTTPS storage/submission readiness. This is a lab stage, not a production cutover approval. The authoritative issue list is [outlook-bugs.md](outlook-bugs.md).
 
 | Order | Gate | Demonstrated now | Still required before full acceptance |
 | --- | --- | --- | --- |
-| 1 | Shared updates and Contacts | Native basic create/edit/list/open, Unicode RTF notes, zero-problem clean save, ordinary delete/restore; People sees shared edits. | OL-088: full editor retains the previous company/change key after a shared edit. Retest repeated edits, conflict handling and normal reopen. Mail selected-pane refresh remains OL-076. |
+| 1 | Shared updates and Contacts | Native basic create/edit/list/open, Unicode RTF notes, zero-problem clean save, ordinary delete/restore; native Unicode categories survive restart/clear and agree with shared reads; People sees shared edits. | OL-088: full editor retains the previous company/change key after a shared edit. Retest repeated edits, conflict handling and normal reopen. Mail selected-pane refresh remains OL-076. |
 | 2 | Calendar and meetings | Shared backend exists; native client is not accepted. | Appointment CRUD, all-day/timezone/DST cases, recurrence/exceptions, invitations, updates, cancellations, responses, reminders and free/busy. |
 | 3 | Standalone Tasks and remaining PIM | Flagged-email To-Do is accepted in the demonstrated ordinary online scope. | Standalone task CRUD/completion/recurrence/reminders; remaining contact fields/photos/address-book integration and distribution lists. |
 | 4 | Cached mode and offline address book | Online directory lookup, selection and uncached typed resolution/delivery are accepted. | Initial/incremental ICS, OAB, offline edits/send, reconnect, conflict resolution and durable convergence without missing or duplicate items. |
