@@ -55,6 +55,21 @@ try {
         $result.AttachmentCount=$item.Attachments.Count
         $path='C:\CoreMXLab\OutlookClient\Fixtures\CoreMX attachment proof '+[char]0x2014+' caf'+[char]0x00e9+'.bin'
         $result.FixtureSha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    } elseif ($action.Type -eq 'appointmentFixtureState') {
+        $outlook=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+        if ($outlook.Session.CurrentProfileName -ne 'CoreMX-Online-20261115') { throw 'Wrong Outlook profile' }
+        $item=$outlook.ActiveInspector().CurrentItem
+        if ($item.Subject -ne 'CoreMX Outlook appointment acceptance 20261116' -or $item.Class -ne 26) { throw 'Wrong synthetic appointment' }
+        $fixture='C:\CoreMXLab\OutlookClient\Fixtures\calendar-native-proof-20261116.msg'
+        if (Test-Path $fixture) { throw 'Preserve the existing appointment proof' }
+        $item.SaveAs($fixture,9)
+        $result.MessageClass=$item.MessageClass
+        $result.StartUtc=$item.StartUTC.ToString('o');$result.EndUtc=$item.EndUTC.ToString('o')
+        $result.PropertyBlobs=@{}
+        foreach ($schema in @('http://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/825E0102','http://schemas.microsoft.com/mapi/id/{00062002-0000-0000-C000-000000000046}/825F0102','http://schemas.microsoft.com/mapi/id/{6ED8DA90-450B-101B-98DA-00AA003F1305}/00030102')) {
+            try { $result.PropertyBlobs[$schema]=[Convert]::ToBase64String([byte[]]$item.PropertyAccessor.GetProperty($schema)) } catch { $result.PropertyBlobs[$schema]=@{ Error=$_.Exception.InnerException.HResult } }
+        }
+        $result.FixtureSha256=(Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
     } elseif ($action.Type -eq 'contactInspectorState') {
         # Read only the named synthetic fixture from the existing test session.
         $outlook=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')

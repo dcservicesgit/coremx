@@ -56,7 +56,7 @@ function read(scope,object,tag) {
  case 'reminderTime':result=e.reminder!==undefined&&e.start?stamp(new Date(Date.parse(e.start)-e.reminder*60000).toISOString()):undefined;break;
  case 'globalId':case 'cleanId':result=item?.mapiProperties?.[id]?objects.decode(item.mapiProperties[id]):e.uid?binary.makeGlobalId(e.uid):undefined;break;
  case 'startZone':case 'endZone':case 'legacyZone':case 'zoneName':result=item?.mapiProperties?.[id]?objects.decode(item.mapiProperties[id]):undefined;break;
- case 'globalId':case 'cleanId':result=item?.mapiProperties?.[id]?objects.decode(item.mapiProperties[id]):e.uid?binary.makeGlobalId(e.uid):undefined;break;
+
  case 'categories':result=e.categories||[];break;
  case 'allDay':result=!!e.allDay;break;
  case 'busy':result=e.busy??2;break;
@@ -110,7 +110,7 @@ function remove(scope,object,tag) {
  for(const key of object.streamValues?.keys()||[])if(key>>>16===id)object.streamValues.delete(key);object.dirty=true;return true;
 }
 async function save(scope,object,force) {
- if(object.calendarRejected?.size||object.attachments?.size||object.recipients?.size)fail();
+ if(object.calendarRejected?.size||object.attachments?.size||object.recipients?.size||object.values?.has(0x1013)||[...object.streamValues?.keys()||[]].some(tag=>tag>>>16===0x1013))fail();
  const previous=scope.get('messages',object.id);
  if(previous&&!record(scope,previous)||!previous&&!calendarFolder(scope,object.folder))fail();
  const box=scope.get('mailboxes',scope.mailbox),prior=previous?.calendar;

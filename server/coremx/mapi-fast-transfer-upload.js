@@ -146,8 +146,11 @@ async function apply(mail,auth,object,continuing=false) {
         }
         else if(!metadata.set(scope,target,p,id===0x300b))fail();
     };
-    const contactClass=events.find(event=>(event.tag>>>16)===0x001a&&['IPM.Contact','IPM.Appointment'].includes(event.value));
-    if(contactClass&&!object.associated)require('./mapi-pim').set(scope,object,contactClass);
+    const itemClass=events.find(event=>(event.tag>>>16)===0x001a);
+    if(itemClass&&!object.associated) {
+        const accepted=require('./mapi-pim').set(scope,object,itemClass);
+        object.classRejected=accepted===false||accepted===undefined&&(![30,31].includes(itemClass.tag&0xffff)||itemClass.value!=='IPM.Note');
+    }
     for(const event of events) {
         if(event.marker===0x40030003){if(object.associated)fail();row=new Map();continue;}
         if(event.marker===0x40040003) {

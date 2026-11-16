@@ -684,6 +684,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
         const inputInstance=mail.configuration?.mapiDiagnostics===true?describe(handles[op.input]):undefined;
         const trace = code => diagnostic('rop-result', {
             rop: op.id.toString(16), code, flags: op.flags ?? null,
+            failedPropertyTag:code&&op.failedPropertyTag?op.failedPropertyTag.toString(16):null,
+            classPreflightAccepted:op.classPreflightAccepted??null,
             propertyTags: (op.tags || op.properties?.map(p => p.tag))?.map(tag => tag.toString(16)) || null,
             searchFolder:op.searchFolderId&&mail.configuration?.mapiDiagnostics===true
                 ?crypto.createHash('sha256').update(box.id+':'+op.searchFolderId).digest('hex').slice(0,12):null,
@@ -1031,11 +1033,16 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         else fail();
                         // Property order does not determine the class of a new object.
                         if(object.type==='message') {
-                            const contactClass=op.properties.find(p=>(p.tag>>>16)===0x001a&&['IPM.Contact','IPM.Appointment'].includes(p.value));
-                            if(contactClass)pim.set(scope,object,contactClass);
+                            const itemClass=op.properties.find(p=>(p.tag>>>16)===0x001a);
+                            if(itemClass) {
+                                const accepted=pim.set(scope,object,itemClass);
+                                object.classRejected=accepted===false||accepted===undefined&&(![30,31].includes(itemClass.tag&0xffff)||itemClass.value!=='IPM.Note');
+                                op.classPreflightAccepted=!object.classRejected;
+                            }
                         }
                         const problems = [];
                         for (const [index, p] of op.properties.entries()) {
+                            op.failedPropertyTag=p.tag;
                             const id = p.tag >>> 16,
                                 type = p.tag & 0xffff;
                             if (object.type === 'attachment') {
@@ -1502,6 +1509,12 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             handles.splice(0, handles.length, ...beforeHandles);
             nextHandle = beforeNext;
             if(op.id===1){op.releaseIgnored=true;trace(0);continue;}
+            // A failed item-class batch rolls back staged properties, but must
+            // not restore the default class and permit a later partial save.
+            if(op.id===0x0a) {
+                const itemClass=op.properties.find(p=>(p.tag>>>16)===0x001a),target=objects.get(handles[op.input]);
+                if(itemClass&&target?.type==='message'&&!target.associated)target.classRejected=true;
+            }
             if([0x54,0x9d].includes(op.id)&&op.transferData.length)transferUpload.failed(objects.get(handles[op.input]),objects);
             if(op.id===0x2d&&op.data.length)streams.failed(objects.get(handles[op.input]),objects);
             if(Number.isInteger(error.mapiPropertyTag))op.transferPropertyTag=error.mapiPropertyTag;

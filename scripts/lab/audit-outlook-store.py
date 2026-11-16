@@ -50,7 +50,7 @@ def main():
             result = json.loads(line)
         except ValueError:
             continue
-        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result or 'mapiSearchAudit' in result or 'contactsAudit' in result or 'contactTrashAudit' in result or 'notificationProbe' in result):
+        if isinstance(result, dict) and ('audit' in result or 'recipientAudit' in result or 'mapiSearchAudit' in result or 'calendarAudit' in result or 'contactsAudit' in result or 'contactTrashAudit' in result or 'notificationProbe' in result):
             print(json.dumps(result))
 
 if __name__ == '__main__':

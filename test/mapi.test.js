@@ -3698,3 +3698,13 @@ test('Outlook calendar rejects incomplete, unsupported and stale saves before an
  await c.f.scope.transaction('external-calendar-edit',s=>[{collection:'messages',id:item.id,value:{...s.get('messages',item.id),calendar:{...item.calendar,subject:'Current shared event'}}}]);
  const sequence=c.f.store.sequence;await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);assert.equal(c.f.store.sequence,sequence);assert.equal(c.f.scope.get('messages',item.id).calendar.subject,'Current shared event');assert.equal(c.f.scope.list('outbox').length,0);
 });
+
+test('a rolled-back Outlook class batch cannot leave default mail eligible for SaveChanges',async t=>{
+ const c=await mailboxSession(t),cal=require('../server/coremx/mapi-calendar'),folder=c.f.scope.list('folders',f=>f.type===8)[0];
+ const [zone]=await require('../server/coremx/mapi-names').ids(c.f.scope,[{nameKind:0,guid:cal.APPOINTMENT,lid:0x825e}],true);
+ await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));
+ await c.rop(10,1,setProperties([[zone*65536+258,Buffer.from([1,2,3])],[0x001a001f,'IPM.Appointment']]),0x80070057);
+ await c.rop(10,1,setProperties([[0x0037001f,'Later subject cannot authorize the failed batch']]));
+ await c.rop(12,0,new Writer().u8(1).u8(2),0x80040102);await c.rop(12,0,new Writer().u8(1).u8(6),0x80040102);
+ assert.equal(c.f.scope.list('messages').length,0);assert.equal(c.f.scope.list('outbox').length,0);
+});

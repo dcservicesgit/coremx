@@ -11,6 +11,14 @@ module.exports=async(root,credential,primary,mail)=>{
   await rop(2,0,new Writer().u8(1).u64(fid(box,folder.id)).u8(0));const table=await rop(5,1,new Writer().u8(2).u8(0)),count=table.u32();table.end();assert.ok(count<=10);
   await rop(0x12,2,new Writer().u8(0).u16(1).u32(0x674a0014));const rows=await rop(0x15,2,new Writer().u8(0).u8(1).u16(10));rows.u8();assert.equal(rows.u16(),count);
   const mids=[];for(let i=0;i<count;i++){const flag=rows.u8();assert.ok([0,1].includes(flag));if(flag)assert.equal(rows.u8(),0);mids.push(rows.u64());}rows.end();
+  if(count!==shared.items.length) {
+   const failures=[];
+   for(const mid of mids){await rop(3,0,new Writer().u8(3).u16(1252).u64(fid(box,folder.id)).u8(0).u64(mid));const fields={};
+    for(const tag of [0x001a001f,0x0037001f,0x1000001f]){const r=await rop(7,3,new Writer().u16(65535).u16(1).u16(1).u32(tag));r.u8();const flag=r.u8();fields[tag.toString(16)]=flag===10?{error:r.u32()}:r.string(true);r.end();}
+    failures.push({mapiMessageIdSha256:hash(mid),fields});await rop(1,3);
+   }
+   await fs.writeFile(path.join(root,'outlook-calendar-failure-'+Date.now()+'.json'),JSON.stringify({apiCount:shared.items.length,mapiCount:count,failures},null,2)+'\n',{mode:0o600,flag:'wx'});
+  }
   assert.equal(count,shared.items.length);const items=[];
   for(const api of shared.items) {
    assert.ok(api.subject.startsWith('CoreMX Outlook appointment acceptance '),'Synthetic appointment only');
