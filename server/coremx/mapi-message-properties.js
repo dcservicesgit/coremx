@@ -18,11 +18,11 @@ function prepare(object,item) {
         const id=Number(key);object.values.set(id,codec.decode(encoded));object.propertyTypes.set(id,encoded.type);
     }
 }
-function read(scope,object,tag) {
+function read(scope,object,tag,cache={}) {
     const id=tag>>>16,type=tag&0xffff;
     if(id===0x300b)return type===258?searchKey(scope,object):undefined;
     if(!object.changedMetadata?.has(id)) {
-        const shared=labels.read(scope,require('./mapi-message-record').get(scope,object),tag);
+        const shared=labels.read(scope,require('./mapi-message-record').get(scope,object),tag,cache);
         if(shared)return shared.value===undefined?ABSENT:shared.value;
     }
     if(object.removedMetadata?.has(id))return ABSENT;

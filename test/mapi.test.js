@@ -2564,6 +2564,26 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
 });
 
+test('previously saved native flags remain visible to webmail and ActiveSync before a new edit',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth),w=require('../server/coremx/wbxml');
+    const when=133000000000000000n;
+    await c.f.scope.transaction('legacy-native-flag',s=>[{collection:'messages',id:message.id,value:{...s.get('messages',message.id),starred:false,mapiProperties:{[0x1090]:{type:3,value:2},[0x1091]:{type:64,encoding:'integer64',value:when.toString()}}}}]);
+    let item=c.f.scope.get('messages',message.id),revision=item.revision;assert.equal((await web.read({id:item.id,peek:true})).starred,true);assert.equal(w.value(w.child(await c.f.eas.applicationData(item,{},128*1024),'Email:Flag'),'Email:Status'),'2');assert.equal(c.f.scope.get('messages',item.id).revision,revision);
+    await c.f.scope.transaction('legacy-native-complete',s=>{const m=s.get('messages',item.id);return [{collection:'messages',id:item.id,value:{...m,mapiProperties:{...m.mapiProperties,[0x1090]:{type:3,value:1}}}}];});
+    item=c.f.scope.get('messages',item.id);const flag=w.child(await c.f.eas.applicationData(item,{},128*1024),'Email:Flag');assert.equal(w.value(flag,'Email:Status'),'1');assert.equal(w.value(flag,'Email:CompleteTime'),new Date(Number(when/10000n-11644473600000n)).toISOString());assert.equal((await web.read({id:item.id,peek:true})).starred,false);
+    await web.mutate({ids:[item.id],action:'star',value:false});assert.equal(require('../server/coremx/message-flags').status(c.f.scope.get('messages',item.id)),0);assert.equal(c.f.scope.get('messages',item.id).blob,message.blob);
+});
+
+test('webmail reactivation and clear override stale native completion properties without changing unrelated task metadata',async t=>{
+    const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth);
+    const defs=[0x8101,0x8102,0x811c,0x810f].map(lid=>({nameKind:0,guid:'0320060000000000c000000000000046',lid})),registered=await c.rop(0x56,0,nameRequest(defs));assert.equal(registered.r.u16(),4);const ids=defs.map(()=>registered.r.u16());
+    const double=Buffer.alloc(8);double.writeDoubleLE(1);const date=133000000000000000n,props=new Writer().u16(7).u32(0x10900003).u32(1).u32(0x0e2b0003).u32(1).u32(ids[0]*65536+3).u32(2).u32(ids[1]*65536+5).bytes(double).u32(ids[2]*65536+11).u8(1).u32(ids[3]*65536+64).u64(date).u32(0x10910040).u64(date).finish();
+    await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));assert.equal((await c.rop(10,1,new Writer().u16(props.length).bytes(props))).r.u16(),0);await c.save();
+    await web.mutate({ids:[message.id],action:'star',value:true});const get=tag=>require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:message.id},tag);
+    assert.equal(await get(0x10900003),2);assert.equal(await get(ids[0]*65536+3),0);assert.equal(await get(ids[1]*65536+5),0);assert.equal(await get(ids[2]*65536+11),false);assert.equal(await get(ids[3]*65536+64),undefined);assert.equal(await get(0x10910040),undefined);
+    await web.mutate({ids:[message.id],action:'star',value:false});assert.equal(await get(0x10900003),undefined);assert.equal(await get(0x0e2b0003),0);assert.equal(await get(ids[2]*65536+11),false);assert.equal(c.f.scope.get('messages',message.id).blob,message.blob);
+});
+
 test('native flags and named categories share durable state with webmail and ActiveSync without rewriting received MIME',async t=>{
     const c=await mailboxSession(t),message=await deliverRecipientFixture(c,{}),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth),w=require('../server/coremx/wbxml');
     const registered=await c.rop(0x56,0,nameRequest([{nameKind:1,guid:'2903020000000000c000000000000046',name:'Keywords'}]));registered.r.u16();const id=registered.r.u16(),tag=id*65536+0x101f;

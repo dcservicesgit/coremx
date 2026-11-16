@@ -14,7 +14,7 @@ const summary = (m) => ({
     to: m.to || '',
     date: m.date,
     read: !!m.read,
-    starred: m.flag!==undefined ? value(m.flag, 'Email:Status') === '2' : !!m.starred,
+    starred: require('./message-flags').status(m)===2,
     preview: m.preview || '',
     hasAttachments: !!m.hasAttachments,
     conversation: m.conversation || m.id,

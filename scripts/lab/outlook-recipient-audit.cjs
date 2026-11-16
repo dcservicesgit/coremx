@@ -8,7 +8,7 @@ const { simpleParser } = require('mailparser');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution'].includes(mode));
+    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -116,6 +116,15 @@ module.exports = async (page, evidence, mode = 'audit') => {
     const matchesBody = (body, definition) => definition.comment
         ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
         : normalize(body) === normalize(definition.text);
+    if(mode==='web-edit-metadata') {
+        const definition=definitions.find(d=>d.key==='live-count'),folders=(await mail(primary,'overview')).folders;
+        const items=(await mail(primary,'list',{limit:100})).items.filter(i=>i.subject===definition.subject&&folders.find(f=>f.id===i.folder)?.type===2);
+        assert.equal(items.length,1,'Only the unique owned received metadata fixture');
+        const read=await mail(primary,'read',{id:items[0].id,peek:true});
+        assert.equal(matchesBody(read.text,definition),true);assert.ok(read.from.includes(expected('cc')));assert.ok(read.to.includes(expected('to')));
+        await mail(primary,'mutate',{ids:[items[0].id],action:'label',value:['CoreMX web proof café — Zoë']});
+        await mail(primary,'mutate',{ids:[items[0].id],action:'star',value:true});
+    }
     let approved = 0;
     const boxes = [];
     for (const box of fixture.boxes) {
@@ -153,7 +162,9 @@ module.exports = async (page, evidence, mode = 'audit') => {
                 sha256: crypto.createHash('sha256').update(file.content).digest('hex'),
                 filenamePreserved: file.filename === 'CoreMX attachment proof — café.bin' }));
             const headerMatches = (header, roles) => JSON.stringify(addresses(header)) === JSON.stringify(roles.map(expected).sort());
+            const mapi=definition.key==='live-count'&&box.role==='to'&&folderType===2 ? await require('./outlook-mapi-audit.cjs')(page,credential,item) : undefined;
             items.push({ fixture: definition.key, folderType, sent, draft: item.draft,read:item.read,date:item.date,
+                ...(mapi?{mapi}:{}),
                 ...(['live-count'].includes(definition.key)?{starred:item.starred,labels:item.labels}:{}),
                 itemIdSha256: crypto.createHash('sha256').update(item.id).digest('hex'),
                 mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),

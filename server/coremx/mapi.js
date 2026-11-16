@@ -25,7 +25,14 @@ class Mapi {
         this.mail.store.on('change',(record,previous) => {
             for (const session of this.sessions.values()) {
                 // Notification failures cannot turn an acknowledged durable write into an error.
-                try { notifications.change(this.mail,session,record,previous); }
+                try {
+                    const before=session.notifications?.length||0;
+                    notifications.change(this.mail,session,record,previous);
+                    if(this.mail.configuration?.mapiDiagnostics===true&&session.endpoint==='mail'&&record.changes.some(c=>c.collection==='mailbox_'+session.mailbox))
+                        this.diagnostic('notification-change',{queuedBefore:before,queuedAfter:session.notifications?.length||0,
+                            subscriptions:[...session.objects.values()].filter(o=>o.type==='subscription').length,
+                            waiting:!!session.waiting,context:crypto.createHash('sha256').update(session.id).digest('hex').slice(0,12)});
+                }
                 catch { session.invalid=true;session.wake?.(); }
                 if (session.invalid) this.drop(session);
             }
@@ -44,6 +51,8 @@ class Mapi {
     notificationWait(request,headers,session) {
         request.releaseHeavy?.();
         const started=Date.now();
+        const context=crypto.createHash('sha256').update(session.id).digest('hex').slice(0,12);
+        this.diagnostic('notification-wait',{phase:'start',pending:notifications.pending(session),context});
         let complete=false,reason,resolve,timeout,waiter;
         const completion=new Promise(done => { resolve=done; });
         const finish=value => {
@@ -53,6 +62,7 @@ class Mapi {
             request.signal?.removeEventListener('abort',abort);
             if (session.waiting===waiter) {delete session.waiting;delete session.wake;}
             session.expires=Date.now()+TTL;
+            this.diagnostic('notification-wait',{phase:'end',reason:value,elapsedMs:Date.now()-started,pending:notifications.pending(session),context});
             resolve();
         };
         const abort=() => finish('abort');

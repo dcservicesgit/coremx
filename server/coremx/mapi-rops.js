@@ -352,7 +352,7 @@ async function property(mail, box, object, tag, cache = {}) {
             const parsed=cache.parsed||(item?.blob?(cache.parsed=await mail.parse(await mail.store.getBlob(item.blob))):{});
             return parsed.html?3:1;
         }
-        const metadata=messageProperties.read(scope,object,tag);
+        const metadata=messageProperties.read(scope,object,tag,cache);
         if(metadata===messageProperties.ABSENT)return undefined;
         if(metadata!==undefined)return metadata;
         const value=await messageAddresses.property(mail,box,object,tag,cache);
@@ -656,7 +656,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
             propertyTag: op.tag?.toString(16) ?? null,
             transferPropertyTag:op.transferPropertyTag?.toString(16)??null,
             propertyProblems: op.propertyProblems ?? null,
-            notificationTypes:op.notificationTypes??null,wholeStore:op.wholeStore??null,
+            notificationTypes:op.notificationTypes??null,wholeStore:op.wholeStore??null,messageScoped:op.id===0x29?!!op.message:null,
             nameCount: op.names?.length ?? null, unresolvedNames: op.unresolvedNames ?? null,
             level:op.level??null,sendOptions:op.sendOptions??null,sourceOperation:op.sourceOperation??null,transferBufferSize:op.bufferSize??null
         });
@@ -1403,6 +1403,8 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     // RequestBuffers occupies the rest of a BufferTooSmall response; nothing may follow it.
     const events = continued ? {bytes:[],remaining:notifications.prune(session,objects)}
         : notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0));
+    if(events.bytes.length&&diagnostic)diagnostic('notification-delivery',{count:events.bytes.length,remaining:events.remaining.length,
+        flags:events.bytes.filter(bytes=>bytes[0]===0x2a).map(bytes=>bytes.readUInt16LE(6))});
     const data = Buffer.concat([...out,...events.bytes]),
         result = new Writer().u16(data.length + 2).bytes(data);
     for (const handle of handles) result.u32(handle);

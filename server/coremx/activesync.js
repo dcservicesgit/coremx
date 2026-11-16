@@ -321,7 +321,7 @@ class ActiveSync {
                     : require('./conversation').header(message.date)
             ),
             message.meeting ? require('./meeting-response').metadata(message.meeting, version) : null,
-            message.flag || n('Email:Flag'),
+            require('./message-flags').eas(message),
             message.categories || n('Email:Categories'),
             options?.part
                 ? await require('./body-part')(this, message, parsed, options, maxBytes)

@@ -113,6 +113,10 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-075 | P0 | in progress | Native flag metadata saves and Outlook displays it, but independent webmail readback still reports unstarred. Flags and named categories need bidirectional mapping to the shared mail state, including completion/clear and ActiveSync categories. | Native set/complete/clear and category changes agree across clients, persist across restart and retain the exact received MIME. Evidence: `flags-floating64-native-settled.png`, `outlook-recipient-audit-1794803381347.json`. |
 
+| OL-076 | P0 | in progress | After webmail changes the selected received fixture's flag/category, a fresh independent MAPI session reads the new values but the open native message and list retain the old category/completed flag, even after reselecting. | Open Outlook updates the list and selected message after another client's edit; normal reopen/restart also reads the same exact shared state. Evidence: `categories-web-edit-native-live.png`, `categories-web-edit-native-reselected-settled.png`, `outlook-recipient-audit-1794804264535.json`. |
+
+| OL-077 | P0 | in progress | Webmail reactivates a completed native follow-up flag and fresh MAPI returns status 2, but a fresh Outlook process still displays Completed. Retained task completion/status/percentage/date fields contradict the shared active flag; clear can also retain stale To-Do state. | Fresh and open native Outlook show active/complete/clear consistently after either client changes state; related completion fields agree and original received MIME remains unchanged. Evidence: `flags-categories-native-fresh-source-settled.png`, `outlook-recipient-audit-1794804458820.json`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |
