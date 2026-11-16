@@ -35,12 +35,25 @@ async function writable(mail, auth, object, objects, tag) {
         if (tag !== 0x37010102) fail(0x80040102);
         await attachment.writable(mail, auth, object, objects);
     } else if (object.type === 'message') {
-        if (![0x1000001f, 0x1000001e, 0x10130102].includes(tag)&&
+        // Outlook maintains its delegate appointment tombstones as an opaque
+        // binary property. SetProperties already permits this metadata; the
+        // equivalent stream write must not be mistaken for a MIME body edit.
+        const metadata=tag===0x686a0102;
+        if (!metadata&&![0x1000001f, 0x1000001e, 0x10130102].includes(tag)&&
             !(tag===0x10090102&&require('./mapi-pim').active(mail.store.forMailbox(auth.mailbox.id),object))) fail(0x80040102);
-        await composition.prepare(mail, auth, object);
+        await composition.prepare(mail, auth, object,metadata);
     } else fail(0x80040102);
 }
 function set(object, tag, bytes) {
+    if(object.type==='message'&&!object.associated&&tag===0x686a0102) {
+        // Keep one typed value, exactly as SetProperties does. Read, delete,
+        // save and object-size validation then use the existing metadata path.
+        object.values.set(0x686a,bytes);object.propertyTypes ||= new Map();object.propertyTypes.set(0x686a,258);
+        object.changedMetadata=new Set(object.changedMetadata);object.changedMetadata.add(0x686a);
+        object.removedMetadata=new Set(object.removedMetadata);object.removedMetadata.delete(0x686a);
+        for(const existing of object.streamValues?.keys()||[])if(existing>>>16===0x686a)object.streamValues.delete(existing);
+        object.dirty=true;return;
+    }
     if (!object.streamValues) object.streamValues = new Map();
     // ANSI and Unicode represent the same property; a later write supersedes both.
     for (const existing of object.streamValues.keys())

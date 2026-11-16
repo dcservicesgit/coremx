@@ -3749,3 +3749,25 @@ test('native standalone appointments preserve the owner recipient without creati
  await restarted.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,item.folder)).u8(1).u64(fid(c.f.box,item.id)));
  await restarted.rop(0x0d,1,new Writer().u32(0));await restarted.rop(0x0e,1,rows('attendee@example.test'));await restarted.rop(12,0,new Writer().u8(1).u8(2),0x80040102);assert.equal(c.f.scope.list('outbox').length,0);
 });
+
+test('Outlook delegate tombstone metadata streams persist without rewriting transport mail',async t=>{
+ const c=await mailboxSession(t),message=await deliverRecipientFixture(c),before=await c.f.store.getBlob(message.blob);
+ await c.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,message.folder)).u8(1).u64(fid(c.f.box,message.id)));
+ const bytes=Buffer.from('Opaque bounded client tombstone cache\0\xff','latin1');
+ await c.rop(0x2b,1,new Writer().u8(2).u32(0x686a0102).u8(2));await c.rop(0x2d,2,new Writer().u16(bytes.length).bytes(bytes));await c.rop(1,2);
+ assert.deepEqual(await binaryProperty(c,1,0x686a0102),bytes);await c.save();
+ let item=c.f.scope.get('messages',message.id);assert.equal(item.blob,message.blob);assert.deepEqual(await c.f.store.getBlob(item.blob),before);assert.equal(c.f.scope.list('outbox').length,0);
+ await c.f.restart();const next=await mailboxSession(t,c.f);item=c.f.scope.get('messages',message.id);await next.rop(3,0,openMessageFields(next,item));
+ const opened=(await next.rop(0x2b,1,new Writer().u8(2).u32(0x686a0102).u8(0))).r;assert.equal(opened.u32(),bytes.length);opened.end();
+ const read=(await next.rop(0x2c,2,new Writer().u16(4096))).r;assert.deepEqual(Buffer.from(read.take(read.u16())),bytes);read.end();
+ await next.rop(0x2b,1,new Writer().u8(3).u32(0x686a0102).u8(2),0x80040102);
+ await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,item.folder)).u8(1).u64(fid(c.f.box,item.id)));
+ await next.rop(0x2b,1,new Writer().u8(3).u32(0x65e20102).u8(2),0x80040102);
+ assert.equal((await next.rop(11,1,new Writer().u16(1).u32(0x686a0102))).r.u16(),0);await next.save();
+ item=c.f.scope.get('messages',message.id);assert.equal(item.mapiProperties[0x686a],undefined);assert.equal(item.blob,message.blob);assert.deepEqual(await c.f.store.getBlob(item.blob),before);
+ await next.rop(0x2b,1,new Writer().u8(3).u32(0x686a0102).u8(2));const chunk=Buffer.alloc(60000,7);
+ for(let i=0;i<2;i++)await next.rop(0x2d,3,new Writer().u16(chunk.length).bytes(chunk));
+ const sequence=c.f.store.sequence;await next.rop(12,0,new Writer().u8(1).u8(2),0x8007000e);assert.equal(c.f.store.sequence,sequence);assert.equal(c.f.scope.get('messages',message.id).mapiProperties[0x686a],undefined);
+ await next.rop(0x2b,1,new Writer().u8(4).u32(0x686a0102).u8(2));await next.save();assert.deepEqual(await binaryProperty(next,1,0x686a0102),Buffer.alloc(0));
+
+});
