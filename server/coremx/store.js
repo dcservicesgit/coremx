@@ -227,14 +227,15 @@ class MailStore extends EventEmitter {
             )
                 throw new Error('Invalid record value');
         }
+        require('./mapi-change-tracking').check(record);
     }
     async apply(record, project = true) {
-        for (const change of record.changes) {
+        for (const [index,change] of record.changes.entries()) {
             if (!this.records.has(change.collection)) this.records.set(change.collection, new Map());
             const value =
                 change.value === null
                     ? null
-                    : { ...change.value, id: change.id, revision: record.sequence, recordedAt: record.at };
+                    : require('./mapi-change-tracking').project({ ...change.value, id: change.id, revision: record.sequence, recordedAt: record.at },this.get(change.collection,change.id),record,index,change.collection);
             if (project) {
                 const key = `${PREFIX}${change.collection}:${change.id}`;
                 if (value === null) await this.kv.del(key);

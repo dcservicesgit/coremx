@@ -37,14 +37,14 @@ module.exports=async(page,credential,item)=>{
         const definition=new Writer().u8(0).u16(definitions.length);
         for(const d of definitions){definition.u8(d.nameKind).bytes(Buffer.from(d.guid,'hex'));if(d.nameKind===0)definition.u32(d.lid);else {const name=Buffer.from(d.name+'\0','utf16le');definition.u8(name.length).bytes(name);}}
         const ids=await rop(0x56,0,definition);assert.equal(ids.u16(),definitions.length);for(const d of definitions)d.id=ids.u16();ids.end();
-        const fields=[{field:'flagStatus',tag:0x10900003},{field:'toDoFlags',tag:0x0e2b0003},{field:'flagCompleteTime',tag:0x10910040},...definitions.filter(d=>d.id).map(d=>({field:d.field,tag:d.id*65536+d.type}))],request=new Writer().u16(32768).u16(1).u16(fields.length);for(const {tag}of fields)request.u32(tag);
+        const fields=[{field:'changeKey',tag:0x65e20102},{field:'predecessorChangeList',tag:0x65e30102},{field:'changeNumber',tag:0x67a40014},{field:'flagStatus',tag:0x10900003},{field:'toDoFlags',tag:0x0e2b0003},{field:'flagCompleteTime',tag:0x10910040},...definitions.filter(d=>d.id).map(d=>({field:d.field,tag:d.id*65536+d.type}))],request=new Writer().u16(32768).u16(1).u16(fields.length);for(const {tag}of fields)request.u32(tag);
         const r=await rop(7,1,request),flagged=r.u8();assert.ok([0,1].includes(flagged));const values={};
         for(const {field,tag}of fields) {
             const flag=flagged?r.u8():0,type=tag&0xffff;
             if(flag===10){assert.equal(r.u32(),0x8004010f);values[field]=null;}
             else {
                 assert.equal(flag,0);
-                if(type===3)values[field]=r.u32();else if(type===5)values[field]=r.take(8).readDoubleLE();else if(type===11)values[field]=!!r.u8();else if(type===64)values[field]=r.u64().toString();
+                if(type===3)values[field]=r.u32();else if(type===5)values[field]=r.take(8).readDoubleLE();else if(type===11)values[field]=!!r.u8();else if(type===64||type===20)values[field]=r.u64().toString();else if(type===258){const bytes=r.take(r.u16());assert.ok(bytes.length<=256);values[field+'Sha256']=crypto.createHash('sha256').update(bytes).digest('hex');}
                 else {assert.equal(type,0x101f);const count=r.u32();assert.ok(count<=20);values[field]=Array.from({length:count},()=>r.string(true,256));}
             }
         }

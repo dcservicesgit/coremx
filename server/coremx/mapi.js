@@ -214,6 +214,8 @@ class Mapi {
                     auxiliary(r);
                     if (userDn.toLowerCase() !== rops.dn(auth.mailbox).toLowerCase() || codepage !== 1252)
                         return this.reply(headers, null, 11);
+                    if(!await require('./mapi-change-tracking').ensure(this.mail.store.forMailbox(auth.mailbox.id)))
+                        return {status:503,headers:[['retry-after','1']],body:''};
                     body = new Writer()
                         .u32(0)
                         .u32(0)

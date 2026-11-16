@@ -8,7 +8,7 @@ const { simpleParser } = require('mailparser');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata'].includes(mode));
+    assert.ok(['prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -91,6 +91,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
         { key: 'reply-all', subject: 'RE: CoreMX Outlook reply all source 20261115', text: 'CoreMX reply all source proof: café — Zoë 🌍.', comment: 'CoreMX native reply all proof.', sender: 'to', to: ['cc'], cc: ['bcc'], bcc: [], attachments: 0 },
         { key: 'live-count', subject: 'CoreMX Outlook live count acceptance 20261115', text: 'CoreMX live count proof: café — Zoë 🌍.', sender: 'cc', to: ['to'], cc: [], bcc: [], attachments: 0 },
         { key: 'directory-recipient', subject: 'CoreMX Outlook directory recipient acceptance 20261116', text: 'CoreMX native GAL recipient proof: café — Zoë 🌍.', sender: 'to', to: ['cc'], cc: [], bcc: [], attachments: 0 },
+        { key: 'change-key-submission', subject: 'CoreMX Outlook change key acceptance 20261116', text: 'CoreMX native change key proof: café — Zoë 🌍.', sender: 'to', to: ['to'], cc: [], bcc: [], attachments: 0 },
         { key: 'name-resolution', subject: 'CoreMX Outlook name resolution acceptance 20261116', text: 'CoreMX native name resolution proof: café — Zoë 🌍.', sender: 'to', to: ['bcc'], cc: [], bcc: [], attachments: 0 },
         ...(fixture.boxes.some(box=>box.role==='resolution')?[{key:'uncached-resolution',subject:'CoreMX Outlook uncached resolution acceptance 20261116',text:'CoreMX native uncached resolution proof: café — Zoë 🌍.',sender:'to',to:['resolution'],cc:[],bcc:[],attachments:0}]:[])
     ];
@@ -111,12 +112,12 @@ module.exports = async (page, evidence, mode = 'audit') => {
         const bytes = Buffer.from(raw.base64, 'base64');assert.equal(bytes.length, raw.total);
         sourceMessageId = (await simpleParser(bytes)).messageId;
     }
-    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count', 'approve-directory': 'directory-recipient', 'approve-resolution': 'name-resolution','approve-uncached-resolution':'uncached-resolution' }[mode];
+    const approving = { approve: 'recipients', 'approve-reply-source': 'reply-all-source', 'approve-reply-all': 'reply-all', 'approve-count': 'live-count', 'approve-directory': 'directory-recipient', 'approve-resolution': 'name-resolution','approve-uncached-resolution':'uncached-resolution','approve-change-key':'change-key-submission' }[mode];
     const addresses = value => (value?.value || []).map(row => row.address.toLowerCase()).sort();
     const matchesBody = (body, definition) => definition.comment
         ? normalize(body).startsWith(normalize(definition.comment)) && normalize(body).includes(normalize(definition.text))
         : normalize(body) === normalize(definition.text);
-    if(['web-edit-metadata','web-clear-metadata'].includes(mode)) {
+    if(['web-edit-metadata','web-clear-metadata', 'approve-change-key'].includes(mode)) {
         const definition=definitions.find(d=>d.key==='live-count'),folders=(await mail(primary,'overview')).folders;
         const items=(await mail(primary,'list',{limit:100})).items.filter(i=>i.subject===definition.subject&&folders.find(f=>f.id===i.folder)?.type===2);
         assert.equal(items.length,1,'Only the unique owned received metadata fixture');
@@ -170,7 +171,7 @@ module.exports = async (page, evidence, mode = 'audit') => {
                 mimeSha256: crypto.createHash('sha256').update(bytes).digest('hex'), bodyMatches: matchesBody(body, definition),
                 fromMatches: headerMatches(parsed.from, [definition.sender]),
                 toMatches: headerMatches(parsed.to, definition.to), ccMatches: headerMatches(parsed.cc, definition.cc),
-                ...(['name-resolution','directory-recipient','uncached-resolution'].includes(definition.key)?{toAddressCount:addresses(parsed.to).length,toOwnedRoles:fixture.boxes.filter(candidate=>addresses(parsed.to).includes(candidate.email)).map(candidate=>candidate.role)}:{}),
+                ...(['name-resolution','directory-recipient','uncached-resolution','change-key-submission'].includes(definition.key)?{toAddressCount:addresses(parsed.to).length,toOwnedRoles:fixture.boxes.filter(candidate=>addresses(parsed.to).includes(candidate.email)).map(candidate=>candidate.role)}:{}),
                 bccMatches: sent ? headerMatches(parsed.bcc, definition.bcc) : !parsed.headers.has('bcc'),
                 attachmentCountMatches: attachments.length === definition.attachments,
                 ...(definition.key === 'reply-all' ? { threadingMatches: !!sourceMessageId && parsed.inReplyTo === sourceMessageId &&

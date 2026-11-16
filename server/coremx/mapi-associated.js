@@ -5,7 +5,7 @@ const named=require('./mapi-names');
 const ids=require('./mapi-identifiers');
 const {guid}=require('./mapi-binary');
 const MAX_OBJECT=128*1024,MAX_MAILBOX=4*1024*1024;
-const READ_ONLY=new Set([0x6748,0x6749,0x674a,0x674d,0x674e,0x0fff,0x0ffb,0x0ff9,0x0ff6,0x0ffe,0x0ff4,0x0ff7,0x3008,0x0e08,0x0e07]);
+const READ_ONLY=new Set([0x6748,0x6749,0x674a,0x674d,0x674e,0x0fff,0x0ffb,0x0ff9,0x0ff6,0x0ffe,0x0ff4,0x0ff7,0x3008,0x0e08,0x0e07,0x65e0,0x65e1,0x65e2,0x65e3,0x67a4]);
 const fail=code=>{throw Object.assign(new Error('MAPI associated message unavailable'),{mapiCode:code});};
 function create(folder) {
     return {type:'message',id:crypto.randomUUID(),folder,associated:true,writable:true,values:new Map([[0x001a,'IPM.Note']]),
@@ -53,6 +53,7 @@ function remove(object,tags) {
 function property(scope,box,object,tag,cache={}) {
     const record=cache.associatedRecord ||= scope.get(object.softDeleted?'mapiDeletedMessages':'mapiAssociatedMessages',object.id);
     const id=tag>>>16,type=tag&0xffff;
+    if(require('./mapi-change-tracking').PROVIDER.has(id))return record?require('./mapi-change-tracking').property(box,record,tag):undefined;
     if((object.deletedProperties||new Set(record?.deletedProperties||[])).has(id))return undefined;
     const streamed=[...(object.streamValues?.keys()||[])].find(tag=>tag>>>16===id);
     if(streamed!==undefined)return (streamed&0xffff)===type || ([30,31].includes(type)&&[30,31].includes(streamed&0xffff))
@@ -74,7 +75,7 @@ function property(scope,box,object,tag,cache={}) {
     if(id===0x0e08&&type===3)return record ? Buffer.byteLength(JSON.stringify(record.properties)) : 0;
     if([0x3001,0x0037,0x0e1d].includes(id)&&[30,31].includes(type))return object.values?.get(0x0037)??object.values?.get(0x0e1d)??record?.subject??'';
     if(id===0x001a&&[30,31].includes(type))return 'IPM.Note';
-    if(id===0x3008&&type===64&&record)return (BigInt(Date.parse(record.recordedAt))+11644473600000n)*10000n;
+    if(id===0x3008&&type===64&&record)return (BigInt(Date.parse(record.mapiModifiedAt||record.recordedAt))+11644473600000n)*10000n;
     if(id===0x0ff9&&type===258)return guid(object.id);
     if(id===0x0fff&&type===258&&record)return ids.messageEntryId(box,folder,object.id);
     if(id===0x0ffb&&type===258)return ids.storeEntryId(box);

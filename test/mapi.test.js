@@ -229,7 +229,7 @@ test('Outlook store, owner and special-folder entry IDs identify real mailbox ob
     assert.equal(s.u32(),12);assert.equal(s.string(),'COREMX');assert.equal(s.string(),dn(c.f.box));s.end();
     const a=new Reader(owner);assert.equal(a.u32(),0);assert.equal(a.take(16).toString('hex'),'dca740c8c042101ab4b908002b2fe182');
     assert.equal(a.u32(),1);assert.equal(a.u32(),0);assert.equal(a.string(),dn(c.f.box));a.end();
-    assert.equal(name,c.f.box.email);assert.equal(map.length,18);assert.equal(map.readUInt16LE(),1);
+    assert.equal(name,c.f.box.email);assert.equal(map.length,36);assert.equal(map.readUInt16LE(),1);assert.equal(map.readUInt16LE(18),3);assert.deepEqual(map.subarray(20),require('../server/coremx/mapi-binary').guid(require('../server/coremx/mapi-change-tracking').namespace(c.f.box)));
     const inbox=c.f.scope.list('folders',f => f.type===2)[0];
     await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,inbox.id)).u8(0));
     const [entry,storeAgain,calendar]=await get(c,1,[0x0fff0102,0x0ffb0102,0x36d00102]);
@@ -2562,6 +2562,36 @@ test('Outlook FastTransfer rejects invalid flags, races and excessive snapshots 
     await c.rop(0x4d,1,ftFields(0x4d),0x80040109);assert.deepEqual(c.handles,handles);c.f.mail.parse=parse;
     const large=await c.f.deliver('Too large',new Date(),'x'.repeat(17*1024*1024));await c.rop(3,0,openMessageFields(c,large));await c.rop(0x4d,1,ftFields(0x4d),0x8007000e);assert.equal(c.handles[2],0xffffffff);assert.equal(c.f.scope.get('messages',large.id).size,large.size);
     await c.rop(0x69,1,ftFields(0x69,[0x674a0014,0x0037001f],1));const events=ftEvents(await ftAll(c));assert.equal(events.some(e=>e.tag===0x674a0014),false);assert.equal(events[0].value,'Too large');
+});
+
+test('legacy checkpoint change-key backfill is bounded, durable and preserves acknowledged MIME and modification time',async t=>{
+    const c=await client(t),original=await c.f.deliver('Legacy checkpoint version'),crypto=require('node:crypto');
+    const ids=[original.id,...Array.from({length:500},()=>crypto.randomUUID())];
+    await c.f.scope.transaction('legacy-version-fixture',scope=>[...ids.slice(1).map(id=>({collection:'messages',id,value:{...original,id}})),{collection:'mailboxes',id:c.f.box.id,value:{...scope.get('mailboxes',c.f.box.id),usedBytes:original.size*ids.length}}]);
+    const records=c.f.store.records.get('mailbox_'+c.f.box.id);for(const id of ids){const record=records.get('messages_'+id);delete record.mapiChangeId;delete record.mapiReadChangeId;delete record.mapiModifiedAt;}
+    const before=c.f.scope.get('messages',original.id);await c.f.store.checkpoint();await c.f.restart();assert.equal(c.f.scope.get('messages',original.id).mapiChangeId,undefined);
+    const next=await client(t,c.f);assert.equal((await next.connect()).status,503);assert.equal(c.f.scope.list('messages',m=>!m.mapiChangeId).length,1);assert.equal((await next.connect()).status,200);
+    const objects=c.f.scope.list('messages');assert.equal(objects.length,501);assert.equal(new Set(objects.map(m=>m.mapiChangeId)).size,501);assert.ok(objects.every(m=>m.blob===original.blob));const after=c.f.scope.get('messages',original.id);assert.equal(after.date,before.date);assert.equal(after.read,before.read);assert.equal(after.mapiModifiedAt,before.recordedAt);
+    const key=await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:original.id},0x65e20102);await c.f.store.checkpoint();await c.f.restart();assert.deepEqual(await require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:original.id},0x65e20102),key);
+});
+test('exhausted change counters reject before journal publication without poisoning acknowledged storage',async t=>{
+    const c=await client(t),sequence=c.f.store.sequence,before=c.f.scope.list('messages').length;try {
+        c.f.store.sequence=Math.floor(0xffffffffffff/1000)+1;
+        await assert.rejects(c.f.scope.transaction('exhausted-change-version',()=>[{collection:'messages',id:'exhausted',value:{folder:'unused',blob:'unused'}}]),/change counter exhausted/);
+        assert.equal(c.f.store.failed,false);assert.equal(c.f.scope.list('messages').length,before);
+    }finally{c.f.store.sequence=sequence;}
+    await c.f.deliver('Still usable after rejected counter');assert.equal(c.f.scope.list('messages').length,before+1);
+});
+
+test('Outlook change keys are unique per committed object, stable across reads and checkpoint, and protected from clients',async t=>{
+    const c=await mailboxSession(t),a=await deliverRecipientFixture(c,{}),b=await c.f.deliver('Second tracked message'),{Webmail}=require('../server/coremx/webmail'),web=new Webmail(c.f.mail,c.f.auth),get=(item,tag)=>require('../server/coremx/mapi-rops').property(c.f.mail,c.f.box,{type:'message',id:item.id},tag);
+    const first=await get(a,0x65e20102);assert.ok(Buffer.isBuffer(first)&&first.length===22);const pcl=await get(a,0x65e30102);assert.equal(pcl[0],22);assert.deepEqual(pcl.subarray(1),first);
+    await web.mutate({ids:[a.id,b.id],action:'label',value:['Tracked café']});const changedA=await get(a,0x65e20102),changedB=await get(b,0x65e20102);assert.notDeepEqual(changedA,first);assert.notDeepEqual(changedA,changedB);assert.ok(Buffer.compare(changedA.subarray(16),first.subarray(16))>0);
+    await web.mutate({ids:[a.id],action:'read',value:true});assert.deepEqual(await get(a,0x65e20102),changedA,'Read-state-only changes keep the content change key');await c.f.store.checkpoint();await c.f.restart();assert.deepEqual(await get(a,0x65e20102),changedA);assert.equal(c.f.scope.get('messages',a.id).blob,a.blob);
+    const next=await mailboxSession(t,c.f);await next.rop(3,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,a.folder)).u8(1).u64(fid(c.f.box,a.id)));
+    assert.equal((await next.rop(10,1,setProperties([[0x65e20102,Buffer.alloc(22)],[0x65e30102,Buffer.alloc(23)]]))).r.u16(),2);
+    const wire=await next.rop(7,1,new Writer().u16(32768).u16(1).u16(2).u32(0x65e20102).u32(0x67a40014));assert.equal(wire.r.u8(),1);assert.equal(wire.r.u8(),0);assert.deepEqual(wire.r.take(wire.r.u16()),changedA);assert.equal(wire.r.u8(),0);const cn=new Writer().u64(wire.r.u64()).finish();assert.equal(cn.readUInt16LE(),3);assert.deepEqual(cn.subarray(2),changedA.subarray(16));wire.r.end();
+    const global=(await next.rop(0x43,0,new Writer().u64(cn.readBigUInt64LE()))).r.take(24);assert.deepEqual(global.subarray(0,22),changedA);assert.equal(global.readUInt16LE(22),0);assert.equal((await next.rop(0x44,0,new Writer().bytes(global))).r.u64(),cn.readBigUInt64LE());
 });
 
 test('webmail clear hides the native follow-up banner, dates and reminder while retaining the received MIME',async t=>{

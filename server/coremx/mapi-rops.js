@@ -336,6 +336,8 @@ async function property(mail, box, object, tag, cache = {}) {
     if (clientValue !== undefined) return clientValue;
     const identityItem = object.type === 'folder' ? folders(scope).find(f => f.id === object.id)
         : object.type === 'message' ? messageRecord.get(scope,object) : box;
+    if(object.type!=='logon'&&require('./mapi-change-tracking').PROVIDER.has(id))
+        return identityItem?require('./mapi-change-tracking').property(box,{...identityItem,kind:object.type==='folder'?'folders':'messages'},tag):undefined;
     if (identityItem) {
         const value = identities.property(scope,box,object,identityItem,tag);
         if (value !== undefined) return value;
@@ -397,7 +399,7 @@ async function property(mail, box, object, tag, cache = {}) {
         0x0ff7: object.softDeleted?0:1,
         0x0ff9: object.type==='logon' ? guid(box.id) : crypto.createHash('sha256').update(box.id+':'+object.type+':'+item.id).digest().subarray(0,16),
         0x3008:
-            (BigInt(Date.parse(item.recordedAt || item.date || '2026-01-01T00:00:00Z')) + 11644473600000n) *
+            (BigInt(Date.parse(item.mapiModifiedAt || item.recordedAt || item.date || '2026-01-01T00:00:00Z')) + 11644473600000n) *
             10000n
     };
     if (Object.hasOwn(base, id)) return base[id];
@@ -745,7 +747,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (object.type!=='logon') fail();
                         const bytes=new Writer().u64(op.objectId).finish(),replicaId=bytes.readUInt16LE();
                         const local=scope.get('mapiReplicaState','local');
-                        const replica=replicaId===1 ? box.id : replicaId===2 ? local?.guid : undefined;
+                        const replica=replicaId===1 ? box.id : replicaId===2 ? local?.guid : replicaId===3?require('./mapi-change-tracking').namespace(box):undefined;
                         if (!replica) fail(NOT_FOUND);
                         body.bytes(guid(replica)).bytes(bytes.subarray(2)).u16(0);
                         break;
@@ -754,7 +756,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if (object.type!=='logon') fail();
                         if (op.longTermId.readUInt16LE(22)) fail(0x80070057);
                         const replica=op.longTermId.subarray(0,16),local=scope.get('mapiReplicaState','local');
-                        const replicaId=replica.equals(guid(box.id)) ? 1 : local && replica.equals(guid(local.guid)) ? 2 : 0;
+                        const replicaId=replica.equals(guid(box.id)) ? 1 : local && replica.equals(guid(local.guid)) ? 2 : replica.equals(guid(require('./mapi-change-tracking').namespace(box)))?3:0;
                         if (!replicaId) fail(NOT_FOUND);
                         body.u16(replicaId).bytes(op.longTermId.subarray(16,22));
                         break;

@@ -88,6 +88,8 @@ function tags(scope,item) {
 function changedTags(scope,before,after) {
     if(!before||!after)return [];
     const tags=[];
+    const current=after.recordId?scope.get('messages',after.recordId):undefined;
+    if(current?.mapiChangeId&&current.mapiChangeId!==before.mapiChangeId)tags.push(0x65e20102,0x65e30102,0x67a40014);
     if(JSON.stringify(before.flag)!==JSON.stringify(after.flag)||before.starred!==after.starred) {
         tags.push(0x10900003,0x0e2b0003,0x10910040);
         for(const field of linked(scope,{}))tags.push(field.id*65536+field.type);

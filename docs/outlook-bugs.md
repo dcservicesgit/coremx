@@ -117,6 +117,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-077 | P0 | in progress | Webmail reactivates a completed native follow-up flag and fresh MAPI returns status 2, but a fresh Outlook process still displays Completed. Retained task completion/status/percentage/date fields contradict the shared active flag; clear can also retain stale To-Do state. | Fresh and open native Outlook show active/complete/clear consistently after either client changes state; related completion fields agree and original received MIME remains unchanged. Evidence: `flags-categories-native-fresh-source-settled.png`, `outlook-recipient-audit-1794804458820.json`. |
 
+| OL-078 | P0 | implemented / client verification pending | Native Outlook requests ChangeKey but it is missing. Durable journal-slot versions now provide per-object ChangeNumber, ChangeKey and a server-lineage predecessor list, protected from ordinary client writes. Read-only updates retain the content version; legacy checkpoints backfill in bounded retries without changing acknowledged MIME or modification time. | Wire values, distinct objects in one batch, read-only changes, checkpoint/restart, bounded legacy migration and exhausted-counter rejection pass; native cache/reopen/live-refresh acceptance is pending. Full cached ICS, foreign lineage import and restore epoch reconciliation remain open. Evidence: `change-keys-before.log`, `change-keys-tests.log`, `change-keys-migration-tests.log`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |
@@ -331,3 +333,6 @@ On verified stage `b9d769a` (78 modules, strict readiness, **306 tests**), norma
 
 
 Verified stage `ca15e99` passes **307 tests** and deploys all 78 module hashes with strict readiness. In a fresh native session, webmail clear gives no FlagStatus, ToDoFlags zero, no completion dates, false completion and empty categories in independent MAPI; the native pane still shows a leftover Follow up label from FlagRequest. A subsequent checked webmail edit reaches the correct active/category state and actual notifications, while the selected pane stays stale. Explicit changed-property lists therefore do not close OL-076. The remaining ordinary clear display fields are covered by a failing-before regression under OL-077. Evidence: `flags-notification-tags-native-baseline.png`, `outlook-recipient-audit-1794805698606.json`, `flags-notification-tags-native-live-result.png`, `outlook-recipient-audit-1794805810319.json` and `flags-clear-banner-before.log`.
+
+
+Verified stage `d25fca8` (78 deployed module hashes, strict readiness, **308 tests**) completes the ordinary fresh-process clear display: native Outlook shows the original received Unicode body with no stale Follow Up banner or dates. Independent shared clear retains no FlagStatus, empty categories and inactive completion fields. This is additional OL-077 evidence; the separate selected-pane live-refresh gate remains OL-076. Evidence: `flags-clear-banner-native-source-settled.png` and `flags-clear-banner-web-cleared-summary.log`.

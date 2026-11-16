@@ -5,6 +5,10 @@ const directory = require('./mapi-directory');
 function property(scope,box,object,item,tag) {
     const type = tag & 0xffff, id = tag >>> 16;
     if (![ 'logon','folder','message' ].includes(object.type)) return undefined;
+    if(object.type!=='logon') {
+        const tracked=require('./mapi-change-tracking').property(box,{...item,kind:object.type==='folder'?'folders':'messages'},tag);
+        if(tracked!==undefined)return tracked;
+    }
     if (type === 258) {
         if (id === 0x0ffb) return ids.storeEntryId(box);
         if (id === 0x0fff) return object.type === 'logon' ? ids.storeEntryId(box)
@@ -17,6 +21,7 @@ function property(scope,box,object,item,tag) {
             if (id === 0x6638) {
                 const map=new Writer().u16(1).bytes(guid(box.id)),local=scope.get('mapiReplicaState','local');
                 if (local) map.u16(2).bytes(guid(local.guid));
+                map.u16(3).bytes(guid(require('./mapi-change-tracking').namespace(box)));
                 return map.finish();
             }
         }
