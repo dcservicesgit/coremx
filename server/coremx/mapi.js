@@ -311,6 +311,8 @@ class Mapi {
                 body = await this.directoryRows(r, session);
             } else if(type==='UpdateStat'&&endpoint==='directory') {
                 body=await this.directoryUpdateStat(r);
+            } else if(type==='GetTemplateInfo'&&endpoint==='directory') {
+                body=await this.directoryTemplateInfo(r);
             } else {
                 this.diagnostic('unsupported-request', { endpoint, requestType: REQUEST_TYPES.has(type) ? type : 'unknown' });
                 return this.reply(headers, null, 5);
@@ -326,6 +328,25 @@ class Mapi {
         } finally {
             session.busy = false;
         }
+    }
+    async directoryTemplateInfo(r) {
+        const flags=r.u32(),displayType=r.u32(),templateDn=r.u8()?r.string():null,codepage=r.u32(),locale=r.u32();auxiliary(r);
+        const response=(code,properties=[])=>{
+            this.diagnostic('directory-template',{flags,displayType,hasDn:templateDn!==null,codepage,locale,code,propertyCount:properties.length});
+            const w=new Writer().u32(0).u32(code).u32(codepage).u8(code?0:255);
+            if(!code){w.u32(properties.length);for(const [tag,value] of properties)w.u32(tag).bytes(directory.encode(tag&0xffff,value));}
+            return w.u32(0).finish();
+        };
+        if(codepage!==1252)return response(0x8004011e);
+        if(templateDn!==null) {
+            const items=await this.mail.search.directory();
+            if(!items.some(entry=>rops.dn(entry).toLowerCase()===templateDn.toLowerCase()))return response(0x8004011f);
+        } else if(displayType!==0||![1033,2057].includes(locale))return response(0x8004011f);
+        if(flags&4)return response(0x80040102); // Display-only templates have no address-creation script.
+        const properties=[];
+        if(flags&1)properties.push([0x00010102,require('./mapi-directory-template').template()]);
+        if(flags&16)properties.push([0x3002001e,'EX']);
+        return response(0,properties);
     }
     async directoryProperties(r, session) {
         const flags = r.u32(), stat = state(r);

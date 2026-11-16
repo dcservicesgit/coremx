@@ -1316,6 +1316,39 @@ test('MAPI NSPI Bind and QueryRows return the visible organization directory', a
     r.end();
 });
 
+function templateRequest({flags=1,type=0,dn=null,codepage=1252,locale=2057}={}) {
+    const w=new Writer().u32(flags).u32(type).u8(dn===null?0:255);if(dn!==null)w.string(dn);return w.u32(codepage).u32(locale).u32(0).finish();
+}
+function templateResponse(bytes) {
+    const r=new Reader(bytes);assert.equal(r.u32(),0);const error=r.u32(),codepage=r.u32(),properties=[];
+    if(r.u8())for(let i=0,n=r.u32();i<n;i++){const tag=r.u32();assert.equal(r.u8(),255);properties.push({tag,value:(tag&0xffff)===258?Buffer.from(r.take(r.u32())):r.string()});}
+    assert.equal(r.u32(),0);r.end();return {error,codepage,properties};
+}
+test('Outlook directory details template has bounded independent offsets, read-only fields and real Unicode property bindings',async t=>{
+    const c=await client(t);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const wire=templateRequest(),response=await c.call('GetTemplateInfo',wire,{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const parsed=templateResponse(response.body);assert.equal(parsed.error,0);assert.equal(parsed.codepage,1252);assert.equal(parsed.properties.length,1);assert.equal(parsed.properties[0].tag,0x00010102);
+    const data=parsed.properties[0].value,r=new Reader(data);assert.equal(r.u32(),1);const count=r.u32();assert.equal(count,15);const fields=[],strings=[];
+    for(let i=0;i<count;i++) {
+        const row=Array.from({length:9},()=>r.u32()),[x,width,y,height,type,flags,tag,size,offset]=row;assert.ok(offset>=8+count*36&&offset<data.length);const end=data.indexOf(0,offset);assert.ok(end>=offset);const text=data.subarray(offset,end).toString('latin1');strings.push(text);
+        if(i===0){assert.equal(type,8);assert.equal(text,'General');continue;}
+        assert.ok(x+width<=400&&y+height<=200);
+        if(type===1){assert.equal(flags&2,0);assert.equal(flags&8,0);assert.equal(size,8192);assert.equal(text,'*');assert.equal(tag&0xffff,31);fields.push(tag);assert.equal(typeof require('../server/coremx/mapi-directory').property({id:c.f.box.id,email:c.f.box.email,name:'Zoë — café'},tag).value,'string');}
+        else{assert.equal(type,0);assert.equal(tag,0);assert.ok(text.endsWith(':'));}
+    }
+    assert.equal(r.offset,8+count*36);assert.deepEqual(fields,[0x3001001f,0x39fe001f,0x3a00001f,0x3a06001f,0x3a11001f,0x3a16001f,0x3a08001f]);assert.ok(data.length<4096);
+    const replay=await c.handler({...response.request,body:Readable.from([wire])}),chunks=[];for await(const chunk of replay.body)chunks.push(Buffer.from(chunk));assert.deepEqual(Buffer.concat(chunks),response.raw);
+});
+test('Outlook directory templates reject unsupported locales, codepages, scripts and hidden DNs without publishing a row',async t=>{
+    const c=await client(t),hidden=await c.f.mail.createMailbox({email:'hidden@example.test',owner:'hidden'});await c.f.store.transaction('hide-template-dn',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,hiddenFromAddressBook:true}}]);await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    const {dn}=require('../server/coremx/mapi-identifiers');
+    for(const [options,code] of [[{codepage:1200},0x8004011e],[{locale:1041},0x8004011f],[{type:1},0x8004011f],[{dn:dn(hidden)},0x8004011f],[{dn:'/unknown'},0x8004011f],[{flags:5},0x80040102]]) {
+        const response=await c.call('GetTemplateInfo',templateRequest(options),{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const result=templateResponse(response.body);assert.equal(result.error,code);assert.deepEqual(result.properties,[]);
+    }
+    const byDn=templateResponse((await c.call('GetTemplateInfo',templateRequest({dn:dn(c.f.box).toUpperCase(),type:123,locale:123}),{target:'/mapi/nspi/'})).body);assert.equal(byDn.error,0);assert.equal(byDn.properties.length,1);
+    const ignored=templateResponse((await c.call('GetTemplateInfo',templateRequest({flags:0x80000011}),{target:'/mapi/nspi/'})).body);assert.equal(ignored.error,0);assert.equal(ignored.properties[1].tag,0x3002001e);assert.equal(ignored.properties[1].value,'EX');
+    assert.equal((await c.call('GetTemplateInfo',new Writer().u32(1).finish(),{target:'/mapi/nspi/'})).headers['x-responsecode'],'12');
+    const directory=require('../server/coremx/mapi-directory'),entry={id:c.f.box.id,email:c.f.box.email,name:'Zoë — café'};assert.deepEqual(directory.property(entry,0x39020102).value,directory.property(entry,0x0fff0102).value);assert.equal(directory.property(entry,0x3f080003).value,0);assert.equal(directory.property(entry,0x39ff001f).value,entry.name);
+});
 function updateStatRequest(stat,delta=true) {
     const w=new Writer().u32(12345).u8(stat?255:0);if(stat)for(const n of stat)w.u32(n>>>0);return w.u8(delta?255:0).u32(0).finish();
 }

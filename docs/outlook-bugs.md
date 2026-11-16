@@ -93,6 +93,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-066 | P0 | implemented / client verification pending | After HTTP decoding succeeds, native All Columns exact-email search returns no matches for a visible fixture. PidTagAnr (`0x360c`) is a search pseudo-property, not stored object data. Implement equality ANR matching with exact email/legacy-DN precedence, name/account prefixes, explicit SMTP forms and the same candidate policy as ResolveNames. | Native exact-email and prefix searches return the intended visible entries; nonexistent/hidden names do not match, mixed restrictions work and unsupported ANR operators fail explicitly. Evidence: `address-http-native-search.png`, `directory-http-native-search-diagnostics.log`. |
 
+| OL-067 | P0 | implemented / client verification pending | Native GAL search now returns the exact entry, but opening its Properties requests unsupported GetTemplateInfo and displays an Exchange connection error. Supply a bounded read-only mail-user details template with real directory fields, validate locale/codepage/visible DN and preserve explicit rejection of unavailable creation scripts. | Native Properties displays the intended real email/name/details, closes normally and leaves directory/mail online; template offsets/bindings and malformed/hidden/unsupported requests are independently verified. Evidence: `address-anr-native-open-entry.png`, `directory-native-entry-diagnostics.log`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |
