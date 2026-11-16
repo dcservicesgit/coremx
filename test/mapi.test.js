@@ -2732,7 +2732,7 @@ async function ftAll(c,handle=2,requested=32768) {
 function ftEvents(bytes) {
     // Independent consumer: DWORD binary/string/multivalue sizes, WORD bools,
     // uncounted named-property names and standalone 32-bit marker tags.
-    const r=new Reader(bytes),events=[],markers=new Set([0x40030003,0x40040003,0x40000003,0x400e0003,0x40120003,0x40130003,0x40140003,0x403a0003,0x403b0003]);
+    const r=new Reader(bytes),events=[],markers=new Set([0x40030003,0x40040003,0x40000003,0x400e0003,0x40120003,0x40130003,0x40140003,0x40150003,0x402f0003,0x403a0003,0x403b0003,0x4074000b,0x4075000b]);
     const scalar=type=>{
         if(type===2)return r.u16();if(type===3)return r.u32();if(type===11)return !!r.u16();if([20,64].includes(type))return r.u64();if(type===72)return Buffer.from(r.take(16));
         if([30,31,251,258,0x84b0].includes(type)){const raw=Buffer.from(r.take(r.u32()));if([30,31,0x84b0].includes(type))return new Reader(raw).string(type!==30);return raw;}
@@ -3884,6 +3884,72 @@ test('ICS snapshot state cannot suppress a folder edit committed during an inter
  const old=ftEvents(Buffer.concat([first.bytes,await ftAll(c,2)]));assert.equal(icsChanges(old).some(row=>row.get(0x3001001f)==='Changed while downloading café'),false);
  const state=await icsState(c);await icsStart(c,state);const next=icsChanges(ftEvents(await ftAll(c,2)));assert.deepEqual(next.map(row=>row.get(0x3001001f)),['Changed while downloading café']);
  await c.rop(0x75,2,new Writer().u32(0x40170003).u32(0),0x80040109);
+});
+
+async function icsContents(c,folder,state,{flags=0xa139,extra=13,tags=[],restriction=Buffer.alloc(0)}={}) {
+ await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,folder)).u8(0));const fields=new Writer().u8(2).u8(1).u8(29).u16(flags).u16(restriction.length).bytes(restriction).u32(extra).u16(tags.length);for(const tag of tags)fields.u32(tag);
+ await c.rop(0x70,1,fields);
+ if(state)for(const tag of [0x40170003,0x67960102,0x67da0102,0x67d20102])await icsUpload(c,tag,state.get(tag));
+}
+function icsMessages(events) {
+ const result=[];let current,body=false;
+ for(const e of events) {
+  if(e.marker===0x40120003){current={header:new Map(),content:[]};body=false;result.push(current);}
+  else if(e.marker===0x40150003)body=true;
+  else if([0x40130003,0x402f0003,0x403a0003,0x4075000b].includes(e.marker))current=null;
+  else if(current){if(body)current.content.push(e);else current.header.set(e.tag,e.value);}
+ }
+ return result;
+}
+test('ICS content download exports exact Unicode MIME, recipients, large binary attachments and typed FAI with separate seen state',async t=>{
+ const c=await mailboxSession(t),content=Buffer.alloc(192*1024);for(let i=0;i<content.length;i++)content[i]=i%251;
+ const message=await deliverRecipientFixture(c,{subject:'ICS café — Zoë 🌍',text:'Exact body café — Zoë 🌍',attachments:[{filename:'proof.bin',content,contentType:'application/octet-stream'}]}),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
+ await associatedMessage(c,inbox);await c.rop(0x0a,2,setProperties([[0x001a001f,'IPM.Configuration.CoreMX.ICS'],[0x70010102,Buffer.from([0,255,128])],[0x7002001f,'Typed configuration café — 🌍']]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
+ const sequence=c.f.store.sequence;await icsContents(c,inbox.id);const initial=await icsState(c);assert.equal(initial.size,4);
+ const first=ftChunk((await c.rop(0x4e,2,new Writer().u16(64))).r);assert.equal(first.status,1);assert.deepEqual(await icsState(c),initial);
+ const events=ftEvents(Buffer.concat([first.bytes,await ftAll(c,2)])),messages=icsMessages(events);assert.equal(messages.length,2);assert.equal(events[0].marker,0x4074000b);
+ const progress=new Reader(events[1].value);assert.equal(progress.u16(),0);progress.u16();assert.equal(progress.u32(),1);assert.ok(progress.u64()>0n);assert.equal(progress.u32(),1);progress.u32();assert.ok(progress.u64()>0n);progress.end();
+ assert.equal(events.filter(e=>e.marker===0x4075000b).length,2);
+ for(const m of messages)assert.deepEqual([...m.header.keys()],[0x65e00102,0x30080040,0x65e20102,0x65e30102,0x67aa000b,0x674a0014,0x67a40014]);
+ const normal=messages.find(m=>!m.header.get(0x67aa000b)),fai=messages.find(m=>m.header.get(0x67aa000b));assert.equal(normal.header.get(0x674a0014),fid(c.f.box,message.id));
+ assert.equal(normal.content.find(e=>e.tag===0x1000001f).value,'Exact body café — Zoë 🌍');assert.deepEqual(normal.content.find(e=>e.tag===0x37010102).value,content);assert.ok(normal.content.some(e=>e.marker===0x40030003));
+ assert.equal(fai.content.find(e=>e.tag===0x001a001f).value,'IPM.Configuration.CoreMX.ICS');assert.deepEqual(fai.content.find(e=>e.tag===0x70010102).value,Buffer.from([0,255,128]));assert.equal(fai.content.find(e=>e.tag===0x7002001f).value,'Typed configuration café — 🌍');
+ const final=await icsState(c);assert.ok(final.get(0x67960102).length>0&&final.get(0x67da0102).length>0);assert.equal(final.get(0x67d20102).length,0);assert.equal(c.f.store.sequence>=sequence,true);assert.equal(c.f.scope.get('messages',message.id).blob,message.blob);
+ await icsContents(c,inbox.id,final);const repeat=ftEvents(await ftAll(c,2));assert.equal(icsMessages(repeat).length,0);assert.ok(repeat.some(e=>e.marker===0x402f0003));const readState=await icsState(c);
+ await c.f.store.checkpoint();await c.f.restart();const next=await mailboxSession(t,c.f);await icsContents(next,inbox.id,readState);const unchanged=ftEvents(await ftAll(next,2));assert.equal(icsMessages(unchanged).length,0);assert.equal(unchanged.some(e=>e.marker===0x402f0003),false);assert.deepEqual(await icsState(next),readState);
+});
+test('ICS content deltas distinguish full edits, read-only changes, deletions and restriction exits with exact state invariants',async t=>{
+ const c=await mailboxSession(t),a=await c.f.deliver('ICS content A'),b=await c.f.deliver('ICS content B'),gone=await c.f.deliver('ICS deleted C'),ids=require('../server/coremx/mapi-idset'),binary=require('../server/coremx/mapi-binary'),identifier=require('../server/coremx/mapi-identifiers');
+ await icsContents(c,a.folder);await ftAll(c,2);await icsContents(c,a.folder,await icsState(c));await ftAll(c,2);const original=await icsState(c);
+ await c.f.scope.transaction('independent-content-delta',current=>[
+  {collection:'messages',id:a.id,value:{...current.get('messages',a.id),subject:'ICS changed café'}},
+  {collection:'messages',id:b.id,value:{...current.get('messages',b.id),read:true}},
+  {collection:'messages',id:gone.id,value:null}
+ ]);
+ await icsContents(c,a.folder,original);const events=ftEvents(await ftAll(c,2)),messages=icsMessages(events);assert.equal(messages.length,1);assert.equal(messages[0].header.get(0x674a0014),fid(c.f.box,a.id));assert.equal(messages[0].content.find(e=>e.tag===0x0037001f).value,'ICS changed café');
+ const n=item=>identifier.counter(c.f.box,item.id).readUIntBE(0,6),replica=binary.guid(c.f.box.id).toString('hex');
+ assert.deepEqual(ids.decode(events.find(e=>e.tag===0x67e50102).value,'replid'),[{replica:1,ranges:[[n(gone),n(gone)]]}]);
+ assert.deepEqual(ids.decode(events.find(e=>e.tag===0x402d0102).value,'replid'),[{replica:1,ranges:[[n(b),n(b)]]}]);
+ const updated=await icsState(c),given=ids.decode(updated.get(0x40170003));assert.ok(ids.has(given,replica,n(a))&&ids.has(given,replica,n(b))&&!ids.has(given,replica,n(gone)));
+ const restriction=new Writer().u8(4).u8(4).u32(0x0037001f).u32(0x0037001f).string('ICS changed café',true).finish();await icsContents(c,a.folder,updated,{restriction});
+ const filtered=ftEvents(await ftAll(c,2));assert.equal(icsMessages(filtered).length,0);assert.deepEqual(ids.decode(filtered.find(e=>e.tag===0x40210102).value,'replid'),[{replica:1,ranges:[[n(b),n(b)]]}]);assert.ok(!ids.has(ids.decode((await icsState(c)).get(0x40170003)),replica,n(b)));
+ await icsContents(c,a.folder,updated,{restriction,flags:0xa13d});const ignored=ftEvents(await ftAll(c,2));assert.equal(ignored.some(e=>e.tag===0x40210102),false);assert.deepEqual((await icsState(c)).get(0x40170003),updated.get(0x40170003));
+});
+test('ICS FAI-only and specified-property downloads cannot acknowledge unseen ordinary messages or strip ignored FAI fields',async t=>{
+ const c=await mailboxSession(t),message=await c.f.deliver('Ordinary unchanged'),folder=c.f.scope.get('folders',message.folder);
+ await associatedMessage(c,folder);await c.rop(0x0a,2,setProperties([[0x7001001f,'Preserve this FAI value']]));await c.rop(0x0c,0,new Writer().u8(2).u8(2));
+ await icsContents(c,message.folder,null,{flags:0x6191,extra:0,tags:[0x0037001f]});const events=ftEvents(await ftAll(c,2)),messages=icsMessages(events);assert.equal(messages.length,1);assert.equal(messages[0].header.get(0x67aa000b),true);assert.equal(messages[0].content.find(e=>e.tag===0x7001001f).value,'Preserve this FAI value');
+ const state=await icsState(c),set=require('../server/coremx/mapi-idset').decode(state.get(0x40170003)),source=require('../server/coremx/mapi-identifiers').counter(c.f.box,message.id);assert.equal(require('../server/coremx/mapi-idset').has(set,binaryGuid(c.f.box.id),source.readUIntBE(0,6)),false);assert.equal(state.get(0x67960102).length,0);
+ await icsContents(c,message.folder,state,{flags:0x21a1,extra:3,tags:[0x0037001f]});const normal=icsMessages(ftEvents(await ftAll(c,2)));assert.equal(normal.length,1);assert.deepEqual(normal[0].content.filter(e=>e.tag).map(e=>e.tag),[0x0037001f]);assert.ok(normal[0].header.has(0x0e080003));
+ function binaryGuid(id){return require('../server/coremx/mapi-binary').guid(id).toString('hex');}
+});
+test('ICS content snapshot retains interrupted state and cannot acknowledge a concurrent edit or unsupported body',async t=>{
+ const c=await mailboxSession(t),message=await c.f.deliver('Snapshot initial',new Date(),'Retained content');await icsContents(c,message.folder);const initial=await icsState(c),first=ftChunk((await c.rop(0x4e,2,new Writer().u16(64))).r);assert.equal(first.status,1);
+ await c.f.scope.transaction('ics-content-race',current=>[{collection:'messages',id:message.id,value:{...current.get('messages',message.id),subject:'Snapshot next'}}]);assert.deepEqual(await icsState(c),initial);
+ assert.equal(icsMessages(ftEvents(Buffer.concat([first.bytes,await ftAll(c,2)])))[0].content.find(e=>e.tag===0x0037001f).value,'Snapshot initial');const state=await icsState(c);
+ await icsContents(c,message.folder,state);assert.equal(icsMessages(ftEvents(await ftAll(c,2)))[0].content.find(e=>e.tag===0x0037001f).value,'Snapshot next');
+ await c.f.scope.transaction('unknown-pim',()=>[{collection:'messages',id:'unknown-ics-body',value:{folder:message.folder,mapiClass:'IPM.Task',subject:'Unsupported task'}}]);
+ await icsContents(c,message.folder);await c.rop(0x4e,2,new Writer().u16(32768),0x80040102);assert.equal((await icsState(c)).get(0x40170003).length,0);assert.equal(c.f.scope.get('messages',message.id).blob,message.blob);
 });
 
 test('unsupported cached synchronization requests return individual ROP errors without aborting ordinary requests or acknowledging state',async t=>{
