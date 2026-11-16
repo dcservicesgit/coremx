@@ -59,7 +59,14 @@ function eventData(box,kind,before,after,type,tags=[]) {
     if (type===2) w.u32((item.read ? 1 : 0)|(item.hasAttachments ? 16 : 0)).u8(1).string('IPM.Note',true);
     return w.finish();
 }
-function change(mail,session,record,previous=[]) {
+function tableChanged(session,handle,object){enqueue(session,handle,object,new Writer().u16(object.hierarchy?0x100:0x8100).u16(1).finish(),'table:'+handle);}
+function tableRow(session,handle,object,id,data){
+    const key='table-row:'+handle+':'+id;
+    if(session.notifications?.some(event=>event.key==='table:'+handle))return;
+    session.notifications=(session.notifications||[]).filter(event=>event.key!==key);
+    enqueue(session,handle,object,data,key);
+}
+function change(mail,session,record,previous=[],contactRows) {
     if (session.endpoint!=='mail' || session.invalid) return;
     const box=mail.store.get('mailboxes',session.mailbox);
     if (!box?.enabled || box.owner!==session.owner) {session.invalid=true;session.wake?.();return;}
@@ -124,8 +131,10 @@ function change(mail,session,record,previous=[]) {
                 const parents=message ? object.hierarchy ? countParents : [folder,oldFolder] : [after && folderParent(after),before && folderParent(before)];
                 const searchChanged=!associated && !object.associated && !object.hierarchy && mail.store.forMailbox(box.id).get('folders',object.folder)?.searchFolder && (message || folder===object.folder);
                 const containsParent=object.hierarchy&&object.depth ? parents.some(id=>below(mail.store.forMailbox(box.id),id,object.folder)) : parents.includes(object.folder);
-                if (searchChanged || ((object.hierarchy ? !message||countParents.length>0 : message&&!!object.associated===associated) && containsParent))
-                    enqueue(session,handle,object,new Writer().u16(object.hierarchy ? 0x100 : 0x8100).u16(1).finish(),'table:'+handle);
+                if (searchChanged || ((object.hierarchy ? !message||countParents.length>0 : message&&!!object.associated===associated) && containsParent)) {
+                    if(!searchChanged&&kind==='messages'&&type===0x10&&contactRows?.schedule(session,handle,object,before,after,changedTags))continue;
+                    tableChanged(session,handle,object);
+                }
             }
         }
     }
@@ -140,4 +149,4 @@ function prepare(session,objects,capacity) {
     if (count<queue.length && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
     return {bytes,remaining:queue.slice(count)};
 }
-module.exports = { change,pending,prepare,prune,searchComplete,cancelSearchComplete,MAX_EVENTS };
+module.exports = { change,pending,prepare,prune,searchComplete,cancelSearchComplete,tableChanged,tableRow,MAX_EVENTS };

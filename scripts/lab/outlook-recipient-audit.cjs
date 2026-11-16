@@ -9,7 +9,7 @@ const {fid}=require('../../server/coremx/mapi-identifiers');
 const normalize = value => String(value || '').replace(/\s/g, '');
 module.exports = async (page, evidence, mode = 'audit') => {
     assert.equal(new URL(page.url()).hostname, 'mail.coremx.test');
-    assert.ok(['web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
+    assert.ok(['web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'].includes(mode));
     const root = path.join(evidence, 'windows');
     const credential = JSON.parse(await fs.readFile(path.join(root, 'outlook-device.json'), 'utf8'));
     assert.equal(credential.synthetic, true);
@@ -28,12 +28,15 @@ module.exports = async (page, evidence, mode = 'audit') => {
     const primary = state.ownedMailboxes.find(box => box.id === credential.mailbox);
     assert.equal(primary?.email, credential.email);
     if(mode==='audit-contacts')return require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
-    if(['web-edit-contact-company','web-edit-contact-company-again'].includes(mode)) {
-        const repeat=mode==='web-edit-contact-company-again',expectedCompany='CoreMX café Lab / '+(repeat?'shared edit':'native edit'),nextCompany='CoreMX café Lab / '+(repeat?'shared edit 2':'shared edit');
+    if(['web-edit-contact-company','web-edit-contact-company-again','web-edit-contact-company-third','web-edit-contact-company-cycle'].includes(mode)) {
         const planned=JSON.parse(await fs.readFile(path.join(root,'outlook-contact-fixture-20261116.json'),'utf8'));
         assert.equal(planned.owner,'coremx-outlook-20261115');assert.equal(planned.synthetic,true);
         const before=await require('./outlook-contacts-audit.cjs')(root,credential,primary,mail);
         assert.equal(before.apiCount,1);assert.equal(before.mapiCount,1);const item=before.items[0];
+        const transition={'web-edit-contact-company':['native edit','shared edit'],'web-edit-contact-company-again':['shared edit','shared edit 2'],'web-edit-contact-company-third':['shared edit 2','shared edit 3']}[mode];
+        let expectedCompany,nextCompany;
+        if(transition){expectedCompany='CoreMX café Lab / '+transition[0];nextCompany='CoreMX café Lab / '+transition[1];}
+        else {assert.ok(['CoreMX café Lab / shared edit 3','CoreMX café Lab / shared edit 4'].includes(item.company));expectedCompany=item.company;nextCompany='CoreMX café Lab / shared edit '+(item.company.endsWith('3')?'4':'3');}
         for(const [key,value] of Object.entries(planned.identity))assert.equal(item[key],value);
         assert.equal(item.firstName,'Zoë');assert.equal(item.lastName,'CoreMXContact20261116');
         assert.equal(item.company,expectedCompany);assert.equal(item.email,planned.email);assert.equal(item.phone,planned.phone);

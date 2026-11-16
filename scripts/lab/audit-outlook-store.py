@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--approve', choices=['plain', 'html', 'attachment', 'cold-attachment', 'direct-attachment', 'forward-attachment', 'rich-attachment', 'large-retry-attachment'])
     parser.add_argument('--recover-html-queue', action='store_true')
     parser.add_argument('--mapi-search', action='store_true', help='Read-only native MAPI search-folder audit')
-    parser.add_argument('--recipients', choices=['web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'])
+    parser.add_argument('--recipients', choices=['web-edit-contact-company-cycle', 'web-edit-contact-company-third', 'web-edit-contact-company-again', 'web-edit-contact-company', 'audit-contacts', 'prepare', 'prepare-uncached-resolution', 'audit', 'approve', 'seed-reply-all', 'approve-reply-source', 'approve-reply-all', 'seed-count', 'approve-count', 'approve-directory', 'approve-resolution', 'approve-uncached-resolution', 'web-edit-metadata', 'web-clear-metadata', 'approve-change-key'])
     args = parser.parse_args()
     assert sum([bool(args.approve), args.recover_html_queue, bool(args.recipients), args.mapi_search]) <= 1, 'Run separate fixture mutation modes'
     assert args.label.replace('-', '').replace('_', '').isalnum(), 'Simple evidence label required'

@@ -3455,3 +3455,34 @@ test('native contact notifications identify canonical fields changed by shared a
     await c.f.scope.transaction('mobile-contact-note-notification',s=>{const current=s.get('messages',item.id);return [{collection:'messages',id:item.id,value:{...current,applicationData:[...current.applicationData,w.node('AirSyncBase:Body',w.node('AirSyncBase:Type','1'),w.node('AirSyncBase:Data','Mobile notes — 🌍'))]}}];});
     changed=await tags();for(const tag of [0x1000001f,0x10090102,0x0e1f000b,0x10160003])assert.ok(changed.has(tag));
 });
+
+test('shared contact edits publish a native TableRowModified using the actual columns and sorted predecessor',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],w=require('../server/coremx/wbxml'),id=require('node:crypto').randomUUID(),prior=require('node:crypto').randomUUID();
+    await c.f.scope.transaction('contacts-for-row-notify',()=>[prior,id].map((key,i)=>({collection:'messages',id:key,value:{mailbox:c.f.box.id,folder:folder.id,size:0,date:new Date().toISOString(),applicationData:[w.node('Contacts:FirstName',i?'Zoë':'Alice'),w.node('Contacts:CompanyName','Original')]}})));
+    await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(5,1,new Writer().u8(2).u8(0));
+    await c.rop(0x12,2,new Writer().u8(0).u16(3).u32(0x674a0014).u32(0x3a06001f).u32(0x3a16001f));
+    await c.rop(0x13,2,new Writer().u8(0).u16(1).u16(0).u16(0).u32(0x3a06001f).u8(0));
+    const item=c.f.scope.get('messages',id);await new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth).contacts({action:'save',id,revision:item.revision,firstName:'Zoë',company:'Shared café — 🌍'});
+    await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+    const r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
+    assert.equal(r.u8(),0x2a);assert.equal(r.u32(),c.handles[2]);assert.equal(r.u8(),0);assert.equal(r.u16(),0x8100);assert.equal(r.u16(),5);
+    assert.equal(r.u64(),fid(c.f.box,folder.id));assert.equal(r.u64(),fid(c.f.box,id));assert.equal(r.u32(),0);assert.equal(r.u64(),fid(c.f.box,folder.id));assert.equal(r.u64(),fid(c.f.box,prior));assert.equal(r.u32(),0);
+    const row=new Reader(r.take(r.u16()));assert.equal(row.u8(),1);assert.equal(row.u8(),0);assert.equal(row.u64(),fid(c.f.box,id));assert.equal(row.u8(),0);assert.equal(row.string(true),'Zoë');assert.equal(row.u8(),0);assert.equal(row.string(true),'Shared café — 🌍');row.end();r.end();
+});
+
+test('in-flight native contact notifications respect changed columns and released table handles',async t=>{
+    const c=await mailboxSession(t),folder=c.f.scope.list('folders',f=>f.type===9)[0],rops=require('../server/coremx/mapi-rops'),web=new(require('../server/coremx/webmail').Webmail)(c.f.mail,c.f.auth);
+    await c.rop(6,0,new Writer().u8(1).u16(1252).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(10,1,setProperties([[0x001a001f,'IPM.Contact'],[0x3a06001f,'Zoë']]));await c.save();
+    const id=c.f.scope.list('messages')[0].id;await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,folder.id)).u8(0));await c.rop(5,1,new Writer().u8(2).u8(0));
+    await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(0x3a16001f));
+    const original=rops.contactNotification;let enter,release;
+    const blocked=()=>{let resolveEntered,resolveGate;const entered=new Promise(resolve=>resolveEntered=resolve),gate=new Promise(resolve=>resolveGate=resolve);enter=resolveEntered;release=resolveGate;return {entered,gate};};
+    let block=blocked();rops.contactNotification=async(...args)=>{enter();await block.gate;return original(...args);};
+    t.after(()=>{rops.contactNotification=original;release?.();});
+    const edit=async company=>{const item=c.f.scope.get('messages',id);await web.contacts({action:'save',id,revision:item.revision,firstName:'Zoë',company});};
+    await edit('Before schema change');await block.entered;
+    await c.rop(0x12,2,new Writer().u8(0).u16(1).u32(0x3a06001f));release();await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+    let r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;assert.equal(r.u8(),0x2a);assert.equal(r.u32(),c.handles[2]);r.u8();assert.equal(r.u16(),0x8100);assert.equal(r.u16(),1);r.end();
+    block=blocked();await edit('After release');await block.entered;await c.rop(1,2);release();await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+    r=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;r.end();assert.equal(c.f.scope.get('messages',id).applicationData.find(n=>n.name==='Contacts:CompanyName').children[0],'After release');
+});

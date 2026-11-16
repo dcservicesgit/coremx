@@ -22,6 +22,7 @@ class Mapi {
     constructor(mail) {
         this.mail = mail;
         this.sessions = new Map();
+        this.contactNotifications=new(require('./mapi-contact-notifications'))(mail,this.sessions,(event,fields)=>this.diagnostic(event,fields));
         this.searchJobs=new (require('./mapi-search-jobs'))(mail,this.sessions,(event,fields)=>this.diagnostic(event,fields));
         this.mail.store.on('mapi-search-complete',view=>{
             const box=this.mail.store.get('mailboxes',view.mailbox),scope=this.mail.store.forMailbox(view.mailbox);
@@ -36,7 +37,7 @@ class Mapi {
                 // Notification failures cannot turn an acknowledged durable write into an error.
                 try {
                     const before=session.notifications?.length||0;
-                    notifications.change(this.mail,session,record,previous);
+                    notifications.change(this.mail,session,record,previous,this.contactNotifications);
                     if(this.mail.configuration?.mapiDiagnostics===true&&session.endpoint==='mail'&&record.changes.some(c=>c.collection==='mailbox_'+session.mailbox))
                         this.diagnostic('notification-change',{queuedBefore:before,queuedAfter:session.notifications?.length||0,
                             subscriptions:[...session.objects.values()].filter(o=>o.type==='subscription').length,
@@ -51,6 +52,7 @@ class Mapi {
         });
     }
     drop(session) {
+        this.contactNotifications.cancel(session);
         session.invalid=true;
         session.wake?.();
         this.sessions.delete(session.id);

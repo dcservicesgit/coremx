@@ -590,6 +590,20 @@ async function tableModel(scope, object, objects, mail, box) {
     return categories.model(box,object,selected,(item,tag) => property(mail,box,item,tag));
 }
 async function tableRows(...args) {return (await tableModel(...args)).rows;}
+async function contactNotification(mail,box,table,id){
+    const scope=mail.store.forMailbox(box.id),item=scope.get('messages',id);
+    if(!contacts.record(scope,item)||item.folder!==table.folder)return null;
+    const before=scope.list('messages',message=>message.folder===table.folder).map(message=>[message.id,message.revision]);
+    const items=await tableRows(scope,table,new Map(),mail,box),index=items.findIndex(row=>row.id===id);
+    if(index<0)return null;
+    const data=await row(mail,box,items[index],table.columns,4096),prior=index?scope.get('messages',items[index-1].id):null;
+    if(JSON.stringify(before)!==JSON.stringify(scope.list('messages',message=>message.folder===table.folder).map(message=>[message.id,message.revision])))
+        throw new Error('Contact view changed during notification rendering');
+    // MS-OXCNOTIF TableRowModified: current row, insertion predecessor and the
+    // exact PropertyRow layout selected by this table's own RopSetColumns.
+    return new Writer().u16(0x8100).u16(5).u64(fid(box,item.folder)).u64(fid(box,item.id)).u32(0)
+        .u64(prior?fid(box,prior.folder):0n).u64(prior?fid(box,prior.id):0n).u32(0).u16(data.length).bytes(data).finish();
+}
 async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}) {
     const { handles, ops,ropBytes } = decode(bytes),
         box = auth.mailbox,
@@ -1492,4 +1506,4 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     session.nextHandle = nextHandle;
     return encoded;
 }
-module.exports = { execute, decode, dn, fid, property, encodeValue };
+module.exports = { execute, decode, dn, fid, property, encodeValue,contactNotification };
