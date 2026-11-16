@@ -55,6 +55,23 @@ try {
         $result.AttachmentCount=$item.Attachments.Count
         $path='C:\CoreMXLab\OutlookClient\Fixtures\CoreMX attachment proof '+[char]0x2014+' caf'+[char]0x00e9+'.bin'
         $result.FixtureSha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    } elseif ($action.Type -eq 'contactInspectorState') {
+        # Read only the named synthetic fixture from the existing test session.
+        $outlook=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+        $session=$outlook.Session
+        if ($session.CurrentProfileName -ne 'CoreMX-Online-20261115') { throw 'Wrong Outlook profile' }
+        $inspector=$outlook.ActiveInspector()
+        if ($null -eq $inspector) { throw 'No active contact inspector' }
+        $item=$inspector.CurrentItem
+        $fixturePattern='^Zo'+[char]0x00eb+' CoreMX(?:Codepage|Contact)20261116$'
+        if ($action.FullName -notmatch $fixturePattern -or $item.FullName -ne $action.FullName -or $item.MessageClass -ne 'IPM.Contact') { throw 'Wrong synthetic contact' }
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try {
+            $result.Company=$item.CompanyName
+            $result.BodySha256=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($item.Body)))).Replace('-','').ToLowerInvariant()
+            $result.ChangeKeySha256=([BitConverter]::ToString($sha.ComputeHash([byte[]]$item.PropertyAccessor.GetProperty('http://schemas.microsoft.com/mapi/proptag/0x65E20102')))).Replace('-','').ToLowerInvariant()
+            $result.LastModificationUtc=$item.LastModificationTime.ToUniversalTime().ToString('o')
+        } finally { $sha.Dispose() }
     } elseif ($action.Type -eq 'keys') {
         if ($action.Window) {
             $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -match $action.Window })
@@ -62,7 +79,7 @@ try {
             if ([CoreMXWindow]::GetForegroundWindow() -ne [IntPtr]$windows[0].Current.NativeWindowHandle) { [CoreMXWindow]::SetForegroundWindow([IntPtr]$windows[0].Current.NativeWindowHandle) | Out-Null }
         }
         [Windows.Forms.SendKeys]::SendWait($action.Keys)
-    } elseif ($action.Type -in @('invoke','set')) {
+    } elseif ($action.Type -in @('invoke','set','read')) {
         $windows=@($desktop.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition))
         $window=@($windows | Where-Object { $_.Current.Name -match $action.Window })
         if ($window.Count -ne 1) { throw "Expected one target window; found $($window.Count)" }
@@ -76,7 +93,11 @@ try {
             ((-not $action.ControlType) -or $_.Current.ControlType.ProgrammaticName -eq ('ControlType.'+$action.ControlType))
         })
         if ($target.Count -ne 1) { throw "Expected one target control; found $($target.Count)" }
-        if ($action.Type -eq 'set') {
+        if ($action.Type -eq 'read') {
+            if ($target[0].Current.IsPassword) { throw 'Do not read password controls' }
+            $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            $result.Value=$pattern.Current.Value
+        } elseif ($action.Type -eq 'set') {
             try { $pattern=$target[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
             catch { $pattern=$null }
             if ($pattern) { $pattern.SetValue($action.Value) }

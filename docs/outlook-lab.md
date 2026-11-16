@@ -2,6 +2,23 @@
 
 On 15 November 2026 the user explicitly authorized the existing Windows VM on the local Proxmox testserver for Office installation and Outlook testing. This expands the earlier CoreMX fixture scope; the historical statement that Windows VM 100 was unchanged applied to the preceding campaigns.
 
+## Full-client target and work order
+
+The acceptance target is a fully working **classic Outlook desktop client**, including online and cached operation. Passing transport mail tests or a narrow workflow does not accept the whole client. The running Windows fixture is classic Outlook LTSC 2024; new Outlook is a separate client and has no acceptance evidence in this campaign.
+
+Current verified product stage: **003c847**, **337 passing tests**, **83 deployed modules**, strict HTTPS storage/submission readiness. This is a lab stage, not a production cutover approval. The authoritative issue list is [outlook-bugs.md](outlook-bugs.md).
+
+| Order | Gate | Demonstrated now | Still required before full acceptance |
+| --- | --- | --- | --- |
+| 1 | Shared updates and Contacts | Native basic create/edit/list/open, Unicode RTF notes, zero-problem clean save, ordinary delete/restore; People sees shared edits. | OL-088: full editor retains the previous company/change key after a shared edit. Retest repeated edits, conflict handling and normal reopen. Mail selected-pane refresh remains OL-076. |
+| 2 | Calendar and meetings | Shared backend exists; native client is not accepted. | Appointment CRUD, all-day/timezone/DST cases, recurrence/exceptions, invitations, updates, cancellations, responses, reminders and free/busy. |
+| 3 | Standalone Tasks and remaining PIM | Flagged-email To-Do is accepted in the demonstrated ordinary online scope. | Standalone task CRUD/completion/recurrence/reminders; remaining contact fields/photos/address-book integration and distribution lists. |
+| 4 | Cached mode and offline address book | Online directory lookup, selection and uncached typed resolution/delivery are accepted. | Initial/incremental ICS, OAB, offline edits/send, reconnect, conflict resolution and durable convergence without missing or duplicate items. |
+| 5 | Sharing, rules and folder scope | Ordinary online mail/folder workflows have individual proofs. | Shared/delegated mailbox and calendar access/permissions/send, rules, OOF, nonempty recursive folders and remaining categorized/conversation/search views. |
+| 6 | Faults and production decision | Ordinary mail send/reply/forward, binary/inline/3 MiB attachments, search and retained-data checks have native evidence. | Wider attachment/embedded formats and limits; interrupted acknowledgement, outage/retry, quota, restore and soak/stability tests; migration reconciliation and final complete acceptance matrix. |
+
+For each gate: reproduce in the actual Windows client, correlate original identities and content through independent shared-backend reads, implement a failing-before regression when a protocol/data defect is identified, run the appropriate regressions, commit only owned changes, verify the frozen lab deployment, then repeat the native workflow. Keep failures open even when unit tests pass. Preserve acknowledged drafts, messages and PIM fixtures; use disposable, explicitly guarded records for deletion/fault tests. Public DNS/mail routing and a production cutover follow complete evidence and a concrete reviewed rollout.
+
 ## Owned test changes
 
 - Proxmox node: pinned `root@192.168.11.101`, hostname `testserver`.
@@ -20,7 +37,7 @@ On 15 November 2026 the user explicitly authorized the existing Windows VM on th
 
 The guarded setup scripts are `install-outlook.ps1`, `prepare-outlook-desktop.ps1`, `register-outlook-desktop.ps1`, `prepare-outlook-network.ps1` and `verify-outlook-install.ps1`. Installation refuses an existing Office product and never removes one or forces applications closed. A second installation is deliberately rejected. The verifier reads licensing status after first launch, when Office has provisioned its default initial licensing state.
 
-The desktop runner uses an owned scheduled task in the existing interactive test-user session. `outlook-desktop.py` submits private JSON actions, waits for matching results and writes screenshots/UI trees to restricted ignored campaign files. It supports inspection, launch, input and invocation; legacy Office controls use their observed bounds when UI Automation cannot invoke them. Windows credential prompts can require keyboard input through the RDP client. Passwords must travel through private files/stdin, never shell arguments or logs. RDP certificates are pinned using fingerprints read over trusted Windows SSH. Local RDP tools were extracted into the workspace cache; host system packages were not installed.
+The desktop runner uses an owned scheduled task in the existing interactive test-user session. `outlook-desktop.py` submits private JSON actions, waits for matching results and writes screenshots/UI trees to restricted ignored campaign files. It supports inspection, launch, input, invocation and read-only control values; a guarded synthetic-contact object-model read can additionally correlate the editor's cached change key. Outlook may request temporary consent for that read, which must not be replaced by a global security-setting change. For other actions, legacy Office controls use their observed bounds when UI Automation cannot invoke them. Windows credential prompts can require keyboard input through the RDP client. Passwords must travel through private files/stdin, never shell arguments or logs. RDP certificates are pinned using fingerprints read over trusted Windows SSH. Local RDP tools were extracted into the workspace cache; host system packages were not installed.
 
 `start-outlook-transport.py` reopens the recorded owned desktop using the restricted credential, existing display authorization and pinned RDP certificate. It refuses existing recorded processes or an occupied tunnel listener. `stage-outlook-mapi.py` freezes the accepted baseline plus current `mapi*.js`, `store.js`, `http.js` and `webmail.js` overrides into restricted ignored staging. Deploy that frozen module tree when unrelated mobile work is present in the shared checkout; do not rsync the mixed working tree into the mail guest.
 
