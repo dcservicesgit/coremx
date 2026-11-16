@@ -6,22 +6,33 @@ function parse(bytes) {
     if (!bytes.length) return null;
     const r=new Reader(bytes),result=read(r);r.end();return result;
 }
-// Address-book requests embed a restriction directly before further fields.
-function read(r) {
+// Address-book HTTP uses wide counts and nullable tagged/string/binary pointers.
+// Mailbox ROP restrictions retain their separate compact encoding.
+function read(r,{directory=false}={}) {
     let nodes=0;
+    function present() {const flag=r.u8();if(flag!==0&&flag!==255)fail(0x80070057);return flag===255;}
+    function value(type) {
+        if(directory&&[30,31,258].includes(type)) {
+            if(!present())return undefined;
+            if(type===258){const size=r.u32();if(size>128*1024)fail(0x80070057);return Buffer.from(r.take(size));}
+        }
+        return readValue(r,type);
+    }
     function node(depth=0) {
         if (depth>16 || ++nodes>256) fail(0x80070057);
         const result={type:r.u8()};
         if ([0,1].includes(result.type)) {
-            const count=r.u16();if(count>256)fail(0x80070057);
+            const count=directory?r.u32():r.u16();if(count>256)fail(0x80070057);
             result.children=Array.from({length:count},()=>node(depth+1));
         } else if (result.type===2) result.child=node(depth+1);
         else if ([3,4].includes(result.type)) {
             if(result.type===3) {result.fuzzy=r.u32();if((result.fuzzy&0xffff)>2 || result.fuzzy&~0x70003)fail(0x80070057);}
             else {result.relop=r.u8();if(result.relop>5)fail();}
-            result.tag=r.u32();result.valueTag=r.u32();
+            result.tag=r.u32();
+            if(directory&&!present())return result;
+            result.valueTag=r.u32();
             if((result.tag&0xfff)!==(result.valueTag&0xfff) || (result.valueTag&0x1000))fail(0x80070057);
-            result.value=readValue(r,result.valueTag&0xffff);
+            result.value=value(result.valueTag&0xffff);
         } else if(result.type===5) {
             result.relop=r.u8();result.tag=r.u32();result.otherTag=r.u32();
             if(result.relop>5)fail();
@@ -32,7 +43,7 @@ function read(r) {
         else if(result.type===8) result.tag=r.u32();
         else if(result.type===10) {
             const count=r.u8();result.comments=[];
-            for(let i=0;i<count;i++){const tag=r.u32();if(tag&0x1000)fail(0x80070057);result.comments.push({tag,value:readValue(r,tag&0xffff)});}
+            for(let i=0;i<count;i++){const tag=r.u32();if(tag&0x1000)fail(0x80070057);result.comments.push({tag,value:value(tag&0xffff)});}
             const present=r.u8();if(present>1)fail(0x80070057);
             result.child=present ? node(depth+1) : null;
         } else throw Object.assign(new Error('MAPI restriction unavailable'),{mapiCode:0x80040102,mapiRestrictionType:result.type});
@@ -61,7 +72,7 @@ async function matches(node,get) {
     if(node.type===10)return matches(node.child,get);
     const value=await get(node.tag);
     if(node.type===8)return value!==undefined;
-    if(value===undefined)return false;
+    if(value===undefined||([3,4].includes(node.type)&&node.value===undefined))return false;
     if(node.type===3)return (Array.isArray(value)?value:[value]).some(item=>content(item,node.value,node.fuzzy));
     if(node.type===4)return (Array.isArray(value)?value:[value]).some(item=>relation(node.relop,item,node.value));
     if(node.type===5){const other=await get(node.otherTag);return other!==undefined&&relation(node.relop,value,other);}

@@ -384,7 +384,7 @@ class Mapi {
         const restrictions=require('./mapi-restrictions');
         this.diagnostic('directory-match-input',{sort:stat[0],codepage:stat[6],container:stat[1],reservedCount});
         let filter;
-        try {filter=r.u8() ? restrictions.read(r) : null;}
+        try {filter=r.u8() ? restrictions.read(r,{directory:true}) : null;}
         catch(error) {
             this.diagnostic('directory-match-decode-error',{offset:r.offset,code:error.mapiCode||0,restrictionType:error.mapiRestrictionType??null,valueType:error.mapiValueType??null});
             throw error;
