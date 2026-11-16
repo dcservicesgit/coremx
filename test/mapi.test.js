@@ -574,8 +574,12 @@ test('Outlook completed searches notify the exact subscription after durable con
     const result=ropResponse((await c.call('Execute',executeBody(Buffer.concat([register,set]),c.handles))).body),r=result.operations;
     assert.equal(r.u8(),0x29);assert.equal(r.u8(),3);assert.equal(r.u32(),0);
     assert.equal(r.u8(),0x30);assert.equal(r.u8(),2);assert.equal(r.u32(),0);
-    assert.equal(r.u8(),0x2a);assert.equal(r.u32(),result.handles[3]);assert.equal(r.u8(),0);
-    assert.equal(r.u16(),0x80);assert.equal(r.u64(),id);r.end();
+    // Outlook must first consume the successful start reply. Completing in that
+    // same reply makes the actual client finish before opening its results view.
+    r.end();
+    const finished=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
+    assert.equal(finished.u8(),0x2a);assert.equal(finished.u32(),result.handles[3]);assert.equal(finished.u8(),0);
+    assert.equal(finished.u16(),0x80);assert.equal(finished.u64(),id);finished.end();
     assert.ok(c.f.scope.list('folders',f=>f.searchFolder)[0].searchCriteria);
     // Independent observers receive one completion from the committed change.
     const observer=await mailboxSession(t,c.f);

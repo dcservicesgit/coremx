@@ -120,14 +120,15 @@ function change(mail,session,record,previous=[]) {
         }
     }
 }
-function prepare(session,objects,capacity) {
-    const queue=prune(session,objects),bytes=[];
-    let count=0;
-    for (const event of queue) {
-        if (event.bytes.length + (count+1<queue.length ? 3 : 0)>capacity) break;
-        bytes.push(event.bytes);capacity-=event.bytes.length;count++;
+function prepare(session,objects,capacity,deferSearchComplete=false) {
+    const queue=prune(session,objects),bytes=[],remaining=[];
+    const deferred=event=>deferSearchComplete&&event.bytes.readUInt16LE(6)===0x80;
+    for (const [index,event]of queue.entries()) {
+        if(deferred(event)){remaining.push(event);continue;}
+        if (event.bytes.length + (index+1<queue.length ? 3 : 0)>capacity) {remaining.push(...queue.slice(index));break;}
+        bytes.push(event.bytes);capacity-=event.bytes.length;
     }
-    if (count<queue.length && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
-    return {bytes,remaining:queue.slice(count)};
+    if (remaining.some(event=>!deferred(event)) && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
+    return {bytes,remaining};
 }
 module.exports = { change,pending,prepare,prune,searchComplete,MAX_EVENTS };
