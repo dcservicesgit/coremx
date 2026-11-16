@@ -2426,17 +2426,33 @@ test('Outlook metadata and stable attachment identities survive durable queue, c
     await c.f.mail.flushOutbox({sendMail:async()=>({accepted:['bob@example.test']})});const sent=c.f.scope.list('messages')[0];assert.deepEqual(sent.mapiProperties,draft.mapiProperties);assert.deepEqual(sent.attachmentIds,draft.attachmentIds);assert.deepEqual(sent.mapiAttachmentNumbers,draft.mapiAttachmentNumbers);assert.deepEqual(sent.mapiAttachmentProperties,draft.mapiAttachmentProperties);
 });
 
-function ftUploadBytes() {
+function ftUploadBytes(content=Buffer.from([0,255,128,13,10])) {
     // Independent producer, including CP_UNICODE, WORD booleans, recipient
     // markers and arbitrary binary content. It does not call the source codec.
     const w=new Writer(),string=(id,value)=>{const b=Buffer.from(value+'\0','utf16le');w.u32(id*65536+0x84b0).u32(b.length).bytes(b);};
     string(0x0037,'Uploaded résumé');string(0x1000,'Complete 🌍 body');w.u32(0x3016000b).u16(1);
     w.u32(0x40160003).u32(0x0e12000d).u32(0x40030003).u32(0x30000003).u32(4).u32(0x0c150003).u32(1);string(0x3001,'Zoë');string(0x3002,'SMTP');string(0x3003,'bob@example.test');w.u32(0x40040003);
-    w.u32(0x40160003).u32(0x0e13000d).u32(0x40000003).u32(0x0e210003).u32(99).u32(0x37050003).u32(1);string(0x3707,'proof.bin');w.u32(0x37010102).u32(5).bytes(Buffer.from([0,255,128,13,10])).u32(0x400e0003);return w.finish();
+    w.u32(0x40160003).u32(0x0e13000d).u32(0x40000003).u32(0x0e210003).u32(99).u32(0x37050003).u32(1);string(0x3707,'proof.bin');w.u32(0x37010102).u32(content.length).bytes(content).u32(0x400e0003);return w.finish();
 }
 async function uploadPut(c,bytes,expected=0,extended=false) {
     const result=await c.rop(extended?0x9d:0x54,2,new Writer().u16(bytes.length).bytes(bytes),expected);result.r.u16();if(extended){result.r.u32();result.r.u32();}else{result.r.u16();result.r.u16();}assert.equal(result.r.u8(),0);assert.equal(result.r.u16(),expected?0:bytes.length);result.r.end();return result;
 }
+test('native large FastTransfer uploads stage split binary headers and data in encrypted chunks until complete durable save',async t=>{
+    const c=await mailboxSession(t),content=Buffer.from(Array.from({length:3*1024*1024},(_,i)=>i%256)),bytes=ftUploadBytes(content),header=bytes.indexOf(Buffer.from('02010137','hex'));
+    assert.ok(header>0);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));
+    await uploadPut(c,bytes.subarray(0,header+6));await uploadPut(c,bytes.subarray(header+6,header+9));
+    await c.rop(12,0,new Writer().u8(1).u8(2),0x80070057);assert.equal(c.f.scope.list('messages').length,0);
+    for(let offset=header+9;offset<bytes.length;offset+=32761)await uploadPut(c,bytes.subarray(offset,offset+32761));
+    assert.equal(c.f.scope.list('messages').length,0);assert.equal(c.f.scope.list('uploads').length,1);await c.save();
+    const item=c.f.scope.list('messages')[0],parsed=await c.f.mail.parse(await c.f.store.getBlob(item.blob));assert.equal(parsed.subject,'Uploaded résumé');assert.deepEqual(parsed.attachments[0].content,content);
+    await c.rop(1,1);assert.equal(c.f.scope.list('uploads').length,0);await c.f.restart();assert.deepEqual((await c.f.mail.parse(await c.f.store.getBlob(item.blob))).attachments[0].content,content);
+});
+test('large FastTransfer chunk I/O failure poisons save and release reclaims the partial upload lease',async t=>{
+    const c=await mailboxSession(t),bytes=ftUploadBytes(Buffer.alloc(3*1024*1024,0x5a)),header=bytes.indexOf(Buffer.from('02010137','hex'));await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await uploadPut(c,bytes.subarray(0,header+9));
+    const put=c.f.store.putBlob.bind(c.f.store);c.f.store.putBlob=async()=>{throw Object.assign(new Error('Staging I/O failure'),{mapiCode:0x8007000e});};
+    await uploadPut(c,bytes.subarray(header+9,header+32770),0x8007000e);c.f.store.putBlob=put;await c.rop(12,0,new Writer().u8(1).u8(2),0x80040109);
+    assert.equal(c.f.scope.list('messages').length,0);assert.equal(c.f.scope.list('uploads').length,1);await c.rop(1,1);assert.equal(c.f.scope.list('uploads').length,0);
+});
 test('Outlook FastTransfer uploads stage split atoms, recipients and exact attachment bytes until durable save and survive restart',async t=>{
     const c=await mailboxSession(t);await c.draft();await c.rop(0x53,1,new Writer().u8(2).u8(1).u8(0));await c.rop(0x86,2,new Writer().u16(16).u16(0).u16(0));const bytes=ftUploadBytes();
     for(let offset=0;offset<bytes.length;offset+=7)await uploadPut(c,bytes.subarray(offset,offset+7),0,offset%2===0);
