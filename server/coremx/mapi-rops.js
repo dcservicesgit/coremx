@@ -615,7 +615,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     };
     let nextHandle = session.nextHandle;
     const out = [];
-    let used=0,continued=false,deferSearchComplete=false;
+    let used=0,continued=false;
     const retry=(op,needed)=>{
         const available=capacity-used;
         if(available<3)fail(0x8007007a);
@@ -853,13 +853,14 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         if(object.type!=='folder')fail();
                         await searchFolders.set(scope,object.id,op,folders,(all,id)=>lookup(all,box,id));
                         op.searchFolderId=object.id;
-                        // Include subscriptions created earlier in this same Execute,
-                        // which are not installed in session.objects until its reply.
+                        session.searchRequests ||= new Map();
+                        session.cancelSearches ||= new Set();
                         if(!(op.flags&1)) {
-                            notifications.searchComplete(session,box,object.id,objects);
-                            notifications.awaitSearchView(session,object.id,scope.get('folders',object.id).searchCriteria.generation);
-                            deferSearchComplete=true;
-                        } else notifications.cancelSearchComplete(session,object.id);
+                            session.searchRequests.set(object.id,scope.get('folders',object.id).searchCriteria.generation);
+                        } else {
+                            session.searchRequests.delete(object.id);session.cancelSearches.add(object.id);
+                            notifications.cancelSearchComplete(session,object.id);
+                        }
                         break;
                     case 0x31: {
                         const folder=object.type==='folder' && scope.get('folders',object.id);
@@ -1060,8 +1061,6 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         op.resultRowCount=count;
                         if(scope.get('folders',table.folder)?.searchFolder)op.searchFolderId=table.folder;
                         body.u32(count);
-                        if(!count&&!table.hierarchy&&!table.associated)
-                            table.searchReadGeneration=scope.get('folders',table.folder)?.searchCriteria?.generation;
                         put(op, table);
                         break;
                     }
@@ -1195,7 +1194,6 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
                         op.resultRowCount=rows.length;
                         if(!object.hierarchy&&!object.associated&&scope.get('folders',object.folder)?.searchFolder) {
                             op.searchFolderId=object.folder;
-                            if(op.count)object.searchReadGeneration=scope.get('folders',object.folder).searchCriteria?.generation;
                         }
                         break;
                     }
@@ -1427,7 +1425,7 @@ async function execute(mail, auth, session, bytes, maxOut, diagnostic = () => {}
     }
     // RequestBuffers occupies the rest of a BufferTooSmall response; nothing may follow it.
     const events = continued ? {bytes:[],remaining:notifications.prune(session,objects)}
-        : notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0),deferSearchComplete);
+        : notifications.prepare(session,objects,Math.min(maxOut,65543)-10-handles.length*4-out.reduce((size,b)=>size+b.length,0));
     if(events.bytes.length&&diagnostic)diagnostic('notification-delivery',{count:events.bytes.length,remaining:events.remaining.length,
         flags:events.bytes.filter(bytes=>bytes[0]===0x2a).map(bytes=>bytes.readUInt16LE(6))});
     const data = Buffer.concat([...out,...events.bytes]),

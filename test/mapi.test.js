@@ -565,7 +565,14 @@ test('Outlook nested count restrictions limit their own child sets without Boole
     await assert.rejects(r.matches(count,()=>true),e=>e.mapiCode===0x80040102);
 });
 
-test('Outlook completed searches notify the exact subscription after durable configuration, including same-batch registration',async t=>{
+async function searchNotification(c){
+    const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),3000);timer.unref();
+    try{
+        const response=await c.call('NotificationWait',new Writer().u32(0).u32(0).finish(),{signal:abort.signal});
+        const r=new Reader(response.body);assert.equal(r.u32(),0);assert.equal(r.u32(),0);assert.equal(r.u32(),1);assert.equal(r.u32(),0);r.end();
+    }finally{clearTimeout(timer);abort.abort();}
+}
+test('Outlook background searches notify the exact subscription after evaluation, including same-batch registration',async t=>{
     const c=await mailboxSession(t),inbox=c.f.scope.list('folders',f=>f.type===2)[0];
     await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
     const id=(await c.rop(0x1c,1,createFolderFields('Completion search',1,2,2))).r.u64();
@@ -577,9 +584,8 @@ test('Outlook completed searches notify the exact subscription after durable con
     // Outlook must first consume the successful start reply. Completing in that
     // same reply makes the actual client finish before opening its results view.
     r.end();
-    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
-    const finished=(await c.rop(5,2,new Writer().u8(4).u8(0))).r;
-    assert.equal(finished.u32(),0);
+    await searchNotification(c);
+    const finished=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
     assert.equal(finished.u8(),0x2a);assert.equal(finished.u32(),result.handles[3]);assert.equal(finished.u8(),0);
     assert.equal(finished.u16(),0x80);assert.equal(finished.u64(),id);finished.end();
     assert.ok(c.f.scope.list('folders',f=>f.searchFolder)[0].searchCriteria);
@@ -588,6 +594,7 @@ test('Outlook completed searches notify the exact subscription after durable con
     await observer.rop(0x29,0,new Writer().u8(1).u16(0x80).u8(0).u64(id).u64(0));
     await observer.rop(0x29,0,new Writer().u8(2).u16(0x80).u8(0).u64(fid(c.f.box,inbox.id)).u64(0));
     await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Still absent'),[fid(c.f.box,inbox.id)]));
+    await searchNotification(observer);
     const event=ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations;
     assert.equal(event.u8(),0x2a);assert.equal(event.u32(),observer.handles[1]);event.u8();assert.equal(event.u16(),0x80);assert.equal(event.u64(),id);event.end();
     await c.rop(0x30,2,searchFields(Buffer.alloc(0),[],1));
@@ -596,22 +603,44 @@ test('Outlook completed searches notify the exact subscription after durable con
     ropResponse((await observer.call('Execute',executeBody(Buffer.alloc(0),observer.handles))).body).operations.end();
 });
 
-test('Outlook matching search completion waits for real result rows and cancelled views never complete later',async t=>{
+test('Outlook background search completion precedes opening a view and retains the actual matching rows',async t=>{
     const c=await mailboxSession(t);await c.f.deliver('Found');
     const inbox=c.f.scope.list('folders',f=>f.type===2)[0];
     await c.rop(2,0,new Writer().u8(1).u64(fid(c.f.box,'mapi_root')).u8(0));
     const id=(await c.rop(0x1c,1,createFolderFields('Result completion',1,2,2))).r.u64();
     await c.rop(0x29,0,new Writer().u8(3).u16(0x80).u8(0).u64(id).u64(0));
     await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Found'),[fid(c.f.box,inbox.id)]));
-    ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations.end();
+    await searchNotification(c);
+    const finished=ropResponse((await c.call('Execute',executeBody(Buffer.alloc(0),c.handles))).body).operations;
+    assert.equal(finished.u8(),0x2a);assert.equal(finished.u32(),c.handles[3]);finished.u8();assert.equal(finished.u16(),0x80);assert.equal(finished.u64(),id);finished.end();
     const table=await c.rop(5,2,new Writer().u8(4).u8(0));assert.equal(table.r.u32(),1);table.r.end();
     const columns=await c.rop(0x12,4,new Writer().u8(0).u16(1).u32(0x0037001f));columns.r.u8();columns.r.end();
     const rows=(await c.rop(0x15,4,new Writer().u8(0).u8(1).u16(10))).r;
     rows.u8();assert.equal(rows.u16(),1);assert.equal(rows.u8(),1);assert.equal(rows.u8(),0);assert.equal(rows.string(true),'Found');
-    assert.equal(rows.u8(),0x2a);assert.equal(rows.u32(),c.handles[3]);rows.u8();assert.equal(rows.u16(),0x80);assert.equal(rows.u64(),id);rows.end();
-    await c.rop(0x30,2,searchFields(equalsString(0x0037001f,'Found'),[fid(c.f.box,inbox.id)]));
+    rows.end();
     await c.rop(0x30,2,searchFields(Buffer.alloc(0),[],1));
     const end=(await c.rop(0x15,4,new Writer().u8(0).u8(1).u16(10))).r;end.u8();assert.equal(end.u16(),0);end.end();
+});
+
+test('Outlook background evaluation cancels in-flight reads and never announces failed evaluation as complete',async t=>{
+    const f=await fixture(t),item=await f.deliver('Job fixture',new Date(),'Background proof'),inbox=f.scope.list('folders',folder=>folder.type===2)[0];
+    const bytes=new Writer().u8(3).u32(0x10001).u32(0x1000001f).u32(0x1000001f).string('proof',true).finish();
+    await f.scope.transaction('job-search',()=>[{collection:'folders',id:'job-search',value:{name:'Job search',type:12,parent:'0',searchFolder:true,
+        searchCriteria:{folders:[inbox.id],restriction:bytes.toString('base64'),recursive:false,generation:'one'}}}]);
+    const events=[];f.store.on('mapi-search-complete',event=>events.push(event));
+    const session={mailbox:f.box.id},sessions=new Map([['client',session]]);let diagnosed;
+    const jobs=new (require('../server/coremx/mapi-search-jobs'))(f.mail,sessions,(event,data)=>diagnosed(data));
+    const raw=await f.store.getBlob(item.blob),original=f.store.getBlob;let release,started;
+    const gate=new Promise(resolve=>release=resolve),reading=new Promise(resolve=>started=resolve);
+    f.store.getBlob=async()=>{started();await gate;return raw;};t.after(()=>{release();f.store.getBlob=original;});
+    const begin=()=>{session.searchRequests=new Map([['job-search','one']]);jobs.schedule(f.auth,session);};
+    let finished=new Promise(resolve=>diagnosed=resolve);begin();await reading;
+    session.cancelSearches=new Set(['job-search']);jobs.schedule(f.auth,session);release();
+    assert.equal((await finished).cancelled,true);assert.equal(events.length,0);
+    f.store.getBlob=async()=>{throw new Error('Injected search read failure');};
+    finished=new Promise(resolve=>diagnosed=resolve);begin();assert.equal((await finished).code,0x80004005);assert.equal(events.length,0);
+    f.store.getBlob=original;finished=new Promise(resolve=>diagnosed=resolve);begin();assert.equal((await finished).code,0);
+    assert.equal(events.length,1);assert.deepEqual(events[0].items.map(message=>message.id),[item.id]);
 });
 
 test('Outlook search result folder display is computed from each actual folder and cannot persist as message metadata',async t=>{

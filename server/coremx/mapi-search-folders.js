@@ -23,7 +23,12 @@ async function set(scope,folderId,op,folders,resolve) {
         const folder=current.get('folders',folderId);
         if(!folder?.searchFolder)fail(0x80040102);
         const prior=folder.searchCriteria;
-        if(op.flags&1) {if(!prior)fail(0x80040605);return [];}
+        if(op.flags&1) {
+            if(!prior)fail(0x80040605);
+            // Retire an in-flight evaluator in every handler, including one
+            // started by a different client context. Retain the saved criteria.
+            return [{collection:'folders',id:folderId,value:{...folder,searchCriteria:{...prior,generation:crypto.randomUUID()}}}];
+        }
         const targets=op.searchFolders.length ? [...new Set(op.searchFolders.map(id=>resolve(folders(current),id).id))] : prior?.folders;
         const bytes=op.restrictionBytes.length ? op.restrictionBytes.toString('base64') : prior?.restriction;
         if(!targets?.length || !bytes)fail(0x80040605);

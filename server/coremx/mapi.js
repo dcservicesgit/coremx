@@ -22,6 +22,15 @@ class Mapi {
     constructor(mail) {
         this.mail = mail;
         this.sessions = new Map();
+        this.searchJobs=new (require('./mapi-search-jobs'))(mail,this.sessions,(event,fields)=>this.diagnostic(event,fields));
+        this.mail.store.on('mapi-search-complete',view=>{
+            const box=this.mail.store.get('mailboxes',view.mailbox),scope=this.mail.store.forMailbox(view.mailbox);
+            if(!box?.enabled||scope.get('folders',view.folder)?.searchCriteria?.generation!==view.generation)return;
+            for(const session of this.sessions.values())if(session.endpoint==='mail'&&!session.invalid&&session.mailbox===box.id&&session.owner===box.owner){
+                try{notifications.searchComplete(session,box,view.folder,session.objects,{scope,items:view.items});}
+                catch{this.drop(session);}
+            }
+        });
         this.mail.store.on('change',(record,previous) => {
             for (const session of this.sessions.values()) {
                 // Notification failures cannot turn an acknowledged durable write into an error.
@@ -336,6 +345,7 @@ class Mapi {
             session.expires = Date.now() + TTL;
             const response = this.reply(headers, body, 0, session);
             session.last = { sequence, fingerprint, requestId: headers['x-requestid'], response };
+            if(type==='Execute'&&endpoint==='mail')this.searchJobs.schedule(auth,session);
             return response;
         } catch {
             return this.reply(headers, null, this.mail.store.failed ? 1 : 12);

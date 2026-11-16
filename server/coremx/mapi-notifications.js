@@ -19,9 +19,7 @@ function below(scope,id,root) {
 function prune(session,objects=session.objects) {
     return (session.notifications || []).filter(event => objects.get(event.handle)?.logon === event.logon);
 }
-const viewReady=(event,objects)=>!event.waitForView||[...objects.values()].some(object=>object.type==='table'&&
-    object.folder===event.searchFolder&&object.searchReadGeneration===event.searchGeneration);
-function pending(session) { return prune(session).some(event=>viewReady(event,session.objects)); }
+function pending(session) { return prune(session).length > 0; }
 function enqueue(session,handle,object,data,key) {
     const queue = session.notifications ||= [];
     if (key && queue.some(event => event.key===key)) return;
@@ -29,14 +27,19 @@ function enqueue(session,handle,object,data,key) {
     queue.push({handle,logon:object.logon,key,bytes:new Writer().u8(0x2a).u32(handle).u8(object.logon).bytes(data).finish()});
     session.wake?.();
 }
-function searchComplete(session,box,folder,objects=session.objects) {
+function searchComplete(session,box,folder,objects=session.objects,view) {
     for(const [handle,object]of objects)if(object.type==='subscription'&&(object.notificationTypes&0x80)&&
         (object.wholeStore||(!object.message&&object.folder===fid(box,folder))))
         enqueue(session,handle,object,new Writer().u16(0x80).u64(fid(box,folder)).finish(),'search-complete:'+handle+':'+folder);
-}
-function awaitSearchView(session,folder,generation) {
-    for(const event of session.notifications||[])if(event.key==='search-complete:'+event.handle+':'+folder)
-        Object.assign(event,{waitForView:true,searchFolder:folder,searchGeneration:generation});
+    if(!view)return;
+    const {scope,items}=view,parent=parentOf(scope,folder);
+    for(const [handle,object]of objects){
+        if(object.type==='subscription'&&(object.notificationTypes&0x10)&&(object.wholeStore||(!object.message&&object.folder===fid(box,folder))))
+            enqueue(session,handle,object,new Writer().u16(0x3010).u64(fid(box,folder)).u16(0).u32(items.length).u32(items.filter(item=>!item.read).length).finish(),'search-counts:'+handle+':'+folder);
+        if(object.type==='table'&&!object.noNotifications&&!object.associated&&!object.rules&&!object.permissions&&
+            (object.hierarchy?(object.folder===parent||(object.depth&&below(scope,parent,object.folder))):object.folder===folder))
+            enqueue(session,handle,object,new Writer().u16(object.hierarchy?0x100:0x8100).u16(1).finish(),'table:'+handle);
+    }
 }
 function cancelSearchComplete(session,folder) {
     session.notifications=(session.notifications||[]).filter(event=>event.key!=='search-complete:'+event.handle+':'+folder);
@@ -67,9 +70,6 @@ function change(mail,session,record,previous=[]) {
         }
         if (change.collection!=='mailbox_'+session.mailbox) continue;
         const before=previous[index], after=change.value, kind=(after || before)?.kind;
-        if(kind==='folders'&&after?.searchFolder&&after.searchCriteria?.generation&&
-            after.searchCriteria.generation!==before?.searchCriteria?.generation)
-            searchComplete(session,box,after.recordId);
         if(kind==='mapiDeletedMessages') {
             const item=after||before;
             for(const [handle,object] of session.objects)if(object.type==='table'&&object.softDeletes&&!object.noNotifications&&
@@ -129,15 +129,14 @@ function change(mail,session,record,previous=[]) {
         }
     }
 }
-function prepare(session,objects,capacity,deferSearchComplete=false) {
-    const queue=prune(session,objects),bytes=[],remaining=[];
-    const deferred=event=>!viewReady(event,objects)||(deferSearchComplete&&event.bytes.readUInt16LE(6)===0x80);
-    for (const [index,event]of queue.entries()) {
-        if(deferred(event)){remaining.push(event);continue;}
-        if (event.bytes.length + (index+1<queue.length ? 3 : 0)>capacity) {remaining.push(...queue.slice(index));break;}
-        bytes.push(event.bytes);capacity-=event.bytes.length;
+function prepare(session,objects,capacity) {
+    const queue=prune(session,objects),bytes=[];
+    let count=0;
+    for (const event of queue) {
+        if (event.bytes.length + (count+1<queue.length ? 3 : 0)>capacity) break;
+        bytes.push(event.bytes);capacity-=event.bytes.length;count++;
     }
-    if (remaining.some(event=>!deferred(event)) && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
-    return {bytes,remaining};
+    if (count<queue.length && capacity>=3) bytes.push(new Writer().u8(0x6e).u16(0).finish());
+    return {bytes,remaining:queue.slice(count)};
 }
-module.exports = { change,pending,prepare,prune,searchComplete,awaitSearchView,cancelSearchComplete,MAX_EVENTS };
+module.exports = { change,pending,prepare,prune,searchComplete,cancelSearchComplete,MAX_EVENTS };
