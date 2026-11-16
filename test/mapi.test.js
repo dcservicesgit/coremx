@@ -2232,6 +2232,17 @@ test('Outlook directory restriction values preserve binary counts, reject malfor
     }
     const reader=new Reader(new Writer().bytes(exact).u32(0x12345678).finish()),filter=require('../server/coremx/mapi-restrictions').read(reader,{directory:true});assert.deepEqual(filter.value,binary);assert.equal(reader.u32(),0x12345678);reader.end();
 });
+test('Outlook directory ANR searches exact addresses and name prefixes consistently without exposing hidden entries',async t=>{
+    const c=await client(t);await c.f.mail.createMailbox({email:'alice.two@example.test',owner:'two'});const hidden=await c.f.mail.createMailbox({email:'alice.hidden@example.test',owner:'hidden'});await c.f.store.transaction('hide-anr',()=>[{collection:'mailboxes',id:hidden.id,value:{...hidden,hiddenFromAddressBook:true}}]);
+    await c.call('Bind',new Writer().u32(0).u8(0).u32(0).finish(),{target:'/mapi/nspi/'});
+    for(const [value,expected] of [[c.f.box.email,[c.f.box.email]],['ALICE',['alice.two@example.test',c.f.box.email]],['=SMTP: '+c.f.box.email,[c.f.box.email]],['SMTP: missing@example.test',[]],['alice.hidden@example.test',[]],['',[]]]) {
+        const response=await c.call('GetMatches',matchesRequest(directoryEquals(0x360c001f,value),[0x39fe001f]),{target:'/mapi/nspi/'});assert.equal(response.headers['x-responsecode'],'0');const result=matchesResponse(response.body);assert.equal(result.error,0);assert.deepEqual(result.rows.map(row=>row[0]).sort(),expected.sort());
+    }
+    const nested=new Writer().u8(0).u32(2).bytes(directoryEquals(0x360c001e,'alice')).u8(2).bytes(directoryEquals(0x39fe001f,'alice.two@example.test')).finish();
+    assert.deepEqual(matchesResponse((await c.call('GetMatches',matchesRequest(nested,[0x39fe001f]),{target:'/mapi/nspi/'})).body).rows,[[c.f.box.email]]);
+    const unsupported=Buffer.from(directoryEquals(0x360c001f,'alice'));unsupported[1]=5;assert.equal(matchesResponse((await c.call('GetMatches',matchesRequest(unsupported),{target:'/mapi/nspi/'})).body).error,0x80040102);
+    const {candidates}=require('../server/coremx/mapi-directory-search'),all=await c.f.mail.search.directory();assert.equal(candidates(all,'SMTP: missing@example.test').length,0);assert.equal(candidates(all,'=SMTP: '+c.f.box.email)[0].id,c.f.box.id);
+});
 function matchesRequest(filter,columns=null,stat=[0,0,0,0,0,0,1252,1033,1033],requested=1000) {
     const w=new Writer().u32(0).u8(255);for(const n of stat)w.u32(n);
     w.u8(255).u32(2).u32(42).u32(43).u32(0).u8(filter ? 255 : 0);if(filter)w.bytes(filter);

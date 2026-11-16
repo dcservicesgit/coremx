@@ -91,6 +91,8 @@ Statuses: **open**, **in progress**, **implemented / client verification pending
 
 | OL-065 | P0 | implemented / client verification pending | After successful GAL browsing, native All Columns search fails decoding GetMatches at byte 57. Address-book HTTP restrictions need 32-bit Boolean counts and nullable tagged/string/binary values; the mailbox ROP decoder incorrectly uses its compact dialect. Separate the encodings with bounded parsing and null comparisons that never match. | Real Outlook finds the exact visible email and opens the entry without an Exchange connection error; regressions retain mailbox behavior, reject oversized/malformed inputs and preserve following request fields. Evidence: `address-update-stat-native-search.png`, `directory-update-stat-native-search-diagnostics.log` and `directory-http-restriction-before.log`. |
 
+| OL-066 | P0 | implemented / client verification pending | After HTTP decoding succeeds, native All Columns exact-email search returns no matches for a visible fixture. PidTagAnr (`0x360c`) is a search pseudo-property, not stored object data. Implement equality ANR matching with exact email/legacy-DN precedence, name/account prefixes, explicit SMTP forms and the same candidate policy as ResolveNames. | Native exact-email and prefix searches return the intended visible entries; nonexistent/hidden names do not match, mixed restrictions work and unsupported ANR operators fail explicitly. Evidence: `address-http-native-search.png`, `directory-http-native-search-diagnostics.log`. |
+
 ## Completed bootstrap fixes
 
 | ID | Status | Fix | Evidence |

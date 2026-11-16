@@ -394,7 +394,7 @@ class Mapi {
         if(columnCount>100)throw new Error('Directory column limit');
         const columns=columnCount===null ? null : Array.from({length:columnCount},()=>r.u32());
         auxiliary(r);
-        this.diagnostic('directory-matches',{sort:stat[0],codepage:stat[6],filter:filter?.type??null,named,requested,columnCount});
+        this.diagnostic('directory-matches',{sort:stat[0],codepage:stat[6],filter:filter?.type??null,filterTag:filter?.tag?.toString(16)??null,filterRelop:filter?.relop??null,named,requested,columnCount});
         const response=(code,items=[])=>{
             this.diagnostic('directory-match-result',{code,rowCount:items.length});
             const w=new Writer().u32(0).u32(code).u8(255);
@@ -410,8 +410,10 @@ class Mapi {
         if(stat[1]!==0)return response(0x80040405);
         const all=await this.mail.search.directory();
         if(new Set(all.map(mid)).size!==all.length || all.some(entry=>mid(entry)<16))throw new Error('Directory identifier collision');
+        let predicate;
+        try{predicate=require('./mapi-directory-search').compile(filter,all);}catch(error){if(error.mapiCode)return response(error.mapiCode);throw error;}
         const items=[];
-        for(const entry of all)if(await restrictions.matches(filter,tag=>directory.property(entry,tag)?.value))items.push(entry);
+        for(const entry of all)if(await predicate(entry))items.push(entry);
         items.sort((a,b)=>require('./mapi-table').compare(a.name,b.name)||mid(a)-mid(b));
         if(items.length>requested||items.length>1000)return response(0x80040403);
         // GetMatches preserves every other STAT field, unlike QueryRows.
@@ -431,17 +433,12 @@ class Mapi {
         if(stat[1]!==0)return error(0x80040405);if(stat[6]!==1252)return error(0x8004011e);
         const all=await this.mail.search.directory();
         if(new Set(all.map(mid)).size!==all.length)throw new Error('Directory identifier collision');
-        const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase('en-US').trim();
-        const indexed=all.map(entry=>({entry,email:normalize(entry.email),dn:normalize(rops.dn(entry)),
-            terms:[entry.name,entry.firstName,entry.lastName,entry.email.split('@')[0]].map(normalize)}));
         const results=[],rows=[];let size=32+4*nameCount+4*columns.length;
         for(const value of values) {
-            const name=normalize(value),address=name.replace(/^smtp:/,'');
-            let matches=name?indexed.filter(item=>item.email===address||item.dn===name):[];
-            if(!matches.length&&name)matches=indexed.filter(item=>item.terms.some(field=>field.startsWith(name)));
+            const matches=require('./mapi-directory-search').candidates(all,value);
             results.push(matches.length===1?2:matches.length?1:0);
             if(matches.length===1) {
-                const row=directory.row(matches[0].entry,columns,{ephemeral:true,serverId:session.mailbox});size+=row.length;
+                const row=directory.row(matches[0],columns,{ephemeral:true,serverId:session.mailbox});size+=row.length;
                 if(size>128*1024)return error(0x80040403);rows.push(row);
             }
         }
