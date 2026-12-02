@@ -42,22 +42,27 @@ class Webmail {
             offset: data.offset || 0,
             limit: Math.min(data.limit || 50, 100),
             unread: !!data.unread,
-            starred: !!data.starred
+            starred: !!data.starred,
+            includeIds: false
         });
         return { total: found.total, items: found.items.map(summary) };
     }
     async overview() {
-        const items = this.scope.list('messages');
-        return {
-            mailbox: this.store.get('mailboxes', this.auth.mailbox.id),
-            folders: this.scope.list('folders',f=>!f.hidden).map((f) => ({
-                ...f,
-                class: itemClass(f),
-                count: items.filter((m) => m.folder === f.id).length,
-                unread: items.filter((m) => m.folder === f.id && !m.read).length
-            })),
-            preferences: this.scope.get('preferences', 'webmail') || {}
-        };
+        return this.mail.search.projection.overview(this.auth.mailbox.id, result => {
+            const counts = new Map(result.counts.map(row => [row.folder, row]));
+            const currentMailbox = this.store.get('mailboxes', this.auth.mailbox.id);
+            if (!currentMailbox?.enabled || currentMailbox.owner !== this.auth.mailbox.owner) throw new Error('Mailbox unavailable');
+            return {
+                mailbox: this.store.get('mailboxes', this.auth.mailbox.id),
+                folders: this.scope.list('folders',f=>!f.hidden).map((f) => ({
+                    ...f,
+                    class: itemClass(f),
+                    count: counts.get(f.id)?.count || 0,
+                    unread: counts.get(f.id)?.unread || 0
+                })),
+                preferences: this.scope.get('preferences', 'webmail') || {}
+            };
+        });
     }
     async read(data) {
         const item = this.item(data.id);
@@ -78,7 +83,7 @@ class Webmail {
             bodyTruncated:
                 String(parsed.text || '').length > 512 * 1024 ||
                 String(parsed.html || '').length > 1024 * 1024,
-            html: parsed.html ? safeHtml(parsed.html, parsed.attachments) : '',
+            html: parsed.safeHtml ?? (parsed.html ? safeHtml(parsed.html, parsed.attachments) : ''),
             attachments: parsed.attachments.map((a, index) => ({
                 index,
                 filename: a.filename || 'attachment',

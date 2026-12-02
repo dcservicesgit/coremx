@@ -1,6 +1,5 @@
 'use strict';
 const crypto = require('node:crypto');
-const { simpleParser } = require('mailparser');
 const id = () => crypto.randomUUID();
 const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const quota = require('./quota');
@@ -32,16 +31,28 @@ class MailService {
         this.store = store;
         store.serving = true;
         this.attempts = new Map();
+        this.directory = new (require('./directory-index').DirectoryIndex)(store);
         this.calendar = new (require('./calendar').CalendarService)(this);
         this.search = new (require('./search').SearchService)(this);
         this.policy = new (require('./policy').PolicyService)(this);
     }
+    async prepareWorkers() {
+        await require('./compute').mimePool().run('capabilities', {});
+        await this.search.projection.ready();
+    }
+    async closeWorkers() {
+        await this.search.projection.close();
+        await require('./compute').close();
+    }
     mailbox(email) {
         email = address(email);
-        const alias = this.store.list('aliases', (a) => a.email === email)[0];
-        return this.store.list('mailboxes', (m) => m.email === (alias?.target || email) && m.enabled)[0];
+        return this.directory.mailbox(email);
     }
     assertAddressAvailable(store, email) {
+        if (store === this.store) {
+            if (this.directory.hasAddress(email)) throw new Error('Address already exists');
+            return;
+        }
         if (
             store.list('mailboxes', (m) => m.email === email).length ||
             store.list('aliases', (a) => a.email === email).length
@@ -61,7 +72,7 @@ class MailService {
         const mailboxId = id();
         await this.store.transaction('mailbox:' + mailboxId, (s) => {
             this.assertAddressAvailable(s, email);
-            if (!s.list('domains', (d) => d.name === email.split('@')[1]).length)
+            if (!this.directory.hasDomain(email.split('@')[1]))
                 throw new Error('Domain not configured');
             return [
                 {
@@ -174,27 +185,8 @@ class MailService {
     async parse(bytes, validateMetadata = false) {
         if (!Buffer.isBuffer(bytes) || bytes.length > require('./store').LIMIT)
             throw Object.assign(new Error('Message size limit'), { permanent: true, code: 'EMIME' });
-        const parsed = await simpleParser(bytes, {
-            skipHtmlToText: false,
-            skipTextToHtml: true,
-            skipImageLinks: true,
-            maxHtmlLengthToParse: 1024 * 1024,
-            checksumAlgo: 'sha256'
-        });
-        const headers = [
-            parsed.subject,
-            parsed.messageId,
-            parsed.inReplyTo,
-            ...(Array.isArray(parsed.references) ? parsed.references : [parsed.references]),
-            ...['from', 'to', 'cc', 'bcc', 'replyTo'].map((key) => parsed[key]?.text)
-        ];
-        if (
-            validateMetadata &&
-            (headers.reduce((size, value) => size + Buffer.byteLength(String(value || '')), 0) > 128 * 1024 ||
-                String(parsed.subject || '').length > 8192)
-        )
-            throw Object.assign(new Error('Message header limit'), { permanent: true, code: 'EMIME' });
-        return parsed;
+        const { mimePool, parsedBuffers } = require('./compute');
+        return parsedBuffers(await mimePool().run('parse', { bytes, validateMetadata }, { bytes: bytes.length }));
     }
     async deliver({ recipient, bytes, deliveryId, inbound, approvalId, allowSender = false }) {
         if (this.store.failed) throw new Error('Mail storage unavailable');
@@ -214,8 +206,8 @@ class MailService {
         const messageId = id();
         const meeting = this.calendar.parseInvitation(parsed);
         const inbox = scope.list('folders', (f) => f.type === 2)[0];
-        await scope.transaction(operation, (s) =>
-            this.deliveryChanges(s, {
+        await this.store.transaction(operation, () =>
+            this.deliveryCommitChanges(scope, {
                 mailbox,
                 bytes,
                 parsed,
@@ -228,6 +220,15 @@ class MailService {
                 allowSender
             })
         );
+    }
+    deliveryCommitChanges(scope, input) {
+        const changes = this.deliveryChanges(scope, input);
+        const result = changes.map(change => scope.change(change));
+        if (this.mobilePush && changes.some(change => change.collection === 'messages')) {
+            const mailbox = this.store.get('mailboxes', input.mailbox.id);
+            result.push(...this.mobilePush.newMailChanges(this.store, mailbox, input.messageId));
+        }
+        return result;
     }
     deliveryChanges(
         s,
@@ -352,7 +353,7 @@ class MailService {
                 )
                     throw new Error('Recipient routing changed');
                 const inbox = scope.list('folders', (f) => f.type === 2)[0];
-                return this.deliveryChanges(scope, {
+                return this.deliveryCommitChanges(scope, {
                     mailbox,
                     bytes,
                     parsed,
@@ -361,7 +362,7 @@ class MailService {
                     meeting,
                     inbox,
                     inbound
-                }).map((change) => scope.change(change));
+                });
             })
         );
     }

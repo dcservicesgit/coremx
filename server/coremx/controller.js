@@ -24,7 +24,16 @@ module.exports = {
         const run = async () => {
             try {
                 let result;
-                if (handle.startsWith('mail.')) {
+                if (handle === 'mobile.session') {
+                    if (!mail.store.list('mailboxes', m => m.enabled && m.owner === userId).length)
+                        return { status: 400, payload: { msg: 'No mail account is assigned to this user' } };
+                    result = { version: 1, authenticated: true };
+                } else if (handle === 'mobile.register' || handle === 'mobile.unregister') {
+                    if (!mail.mobilePush) return { status: 503, payload: { msg: 'Mobile notifications are not configured' } };
+                    result = handle === 'mobile.register'
+                        ? await mail.mobilePush.register(principal, data)
+                        : await mail.mobilePush.unregister(principal, data);
+                } else if (handle.startsWith('mail.')) {
                     const mailbox = mail.store.get('mailboxes', data.mailbox);
                     if (!mailbox?.enabled || mailbox.owner !== userId) throw new Error('Mailbox unavailable');
                     result = await new (require('./webmail').Webmail)(mail, {
@@ -69,7 +78,7 @@ module.exports = {
                     await mail.store.transaction('alias:' + id, (store) => {
                         const target = mail.mailbox(data.target);
                         if (!target) throw new Error('Target mailbox required');
-                        if (!store.list('domains', (d) => d.name === email.split('@')[1]).length)
+                        if (!mail.directory.hasDomain(email.split('@')[1]))
                             throw new Error('Domain not configured');
                         mail.assertAddressAvailable(store, email);
                         return [{ collection: 'aliases', id, value: { email, target: target.email } }];
@@ -85,13 +94,7 @@ module.exports = {
                     await mail.store.transaction('domain-remove:' + crypto.randomUUID(), (store) => {
                         const domain = store.get('domains', data.id);
                         if (!domain) throw new Error('Domain unavailable');
-                        if (
-                            ['mailboxes', 'aliases'].some(
-                                (collection) =>
-                                    store.list(collection, (item) => item.email.split('@')[1] === domain.name)
-                                        .length
-                            )
-                        )
+                        if (mail.directory.domainInUse(domain.name))
                             throw new Error('Domain still has mailboxes or aliases');
                         return [{ collection: 'domains', id: data.id, value: null }];
                     });

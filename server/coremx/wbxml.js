@@ -91,10 +91,17 @@ tables[25] = [
     'Find SearchId ExecuteSearch MailBoxSearchCriterion Query Status FreeText Options Range DeepTraversal - - Response Result Properties Preview HasAttachments Total DisplayCc DisplayBcc GalSearchCriterion - - - - - - MaxPictures MaxSize Picture'
 ];
 const byName = new Map();
-for (const [page, [namespace, tokens]] of Object.entries(tables))
-    tokens.split(' ').forEach((name, index) => {
+const byToken = new Map();
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+const octets = Array.from({ length: 256 }, (_, value) => Buffer.from([value]));
+const header = Buffer.from([3, 1, 106, 0]);
+for (const [page, [namespace, tokens]] of Object.entries(tables)) {
+    const names = tokens.split(' ');
+    byToken.set(Number(page), names.map(name => !name || name === '-' ? null : namespace + ':' + name));
+    names.forEach((name, index) => {
         if (name !== '-') byName.set(namespace + ':' + name, { page: Number(page), token: index + 5 });
     });
+}
 function node(name, ...children) {
     return { name, children: children.flat().filter((v) => v !== undefined && v !== null) };
 }
@@ -109,7 +116,7 @@ function value(n, name, fallback = '') {
     return c?.children?.filter((v) => typeof v === 'string').join('') || fallback;
 }
 function encode(root) {
-    const output = [Buffer.from([3, 1, 106, 0])];
+    const output = [header];
     let currentPage = 0;
     const integer = (value) => {
         const bytes = [value & 127];
@@ -119,24 +126,24 @@ function encode(root) {
     function walk(n, depth = 0) {
         if (depth > 40) throw new Error('WBXML depth');
         if (Buffer.isBuffer(n)) {
-            output.push(Buffer.from([0xc3]), integer(n.length), n);
+            output.push(octets[0xc3], integer(n.length), n);
             return;
         }
         if (typeof n === 'string' || typeof n === 'number') {
             const bytes = Buffer.from(String(n));
             if (bytes.includes(0)) throw new Error('NUL in WBXML text');
-            output.push(Buffer.from([3]), bytes, Buffer.from([0]));
+            output.push(octets[3], bytes, octets[0]);
             return;
         }
         const token = byName.get(n.name);
         if (!token) throw new Error('Unknown WBXML tag: ' + n.name);
         if (token.page !== currentPage) {
-            output.push(Buffer.from([0, token.page]));
+            output.push(octets[0], octets[token.page]);
             currentPage = token.page;
         }
-        output.push(Buffer.from([token.token | (n.children.length ? 0x40 : 0)]));
+        output.push(octets[token.token | (n.children.length ? 0x40 : 0)]);
         for (const c of n.children) walk(c, depth + 1);
-        if (n.children.length) output.push(Buffer.from([1]));
+        if (n.children.length) output.push(octets[1]);
     }
     walk(root);
     return Buffer.concat(output);
@@ -192,15 +199,15 @@ function decode(bytes) {
             stack
                 .at(-1)
                 .children.push(
-                    new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(position, end))
+                    utf8.decode(bytes.subarray(position, end))
                 );
             position = end + 1;
             continue;
         }
         if (token & 0x80) throw new Error('WBXML attributes unsupported');
-        const name = tables[page]?.[1].split(' ')[(token & 63) - 5];
-        if (!name || name === '-') throw new Error('Unknown WBXML token');
-        const item = node(tables[page][0] + ':' + name);
+        const name = byToken.get(page)?.[(token & 63) - 5];
+        if (!name) throw new Error('Unknown WBXML token');
+        const item = node(name);
         if (stack.length) stack.at(-1).children.push(item);
         else if (root) throw new Error('Multiple WBXML roots');
         else root = item;

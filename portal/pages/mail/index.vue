@@ -124,7 +124,10 @@
     </aside>
     <button v-if="mobileNav" class="mx-nav-backdrop" aria-label="Close navigation" @click="mobileNav = false" />
     <main class="mx-main">
-
+      <div v-if="offlineMail || cacheStatus.serving" class="mx-cache-status" role="status">
+        {{ offlineMail ? 'Offline — showing downloaded mail.' : 'Showing saved mail while reconnecting.' }}
+        <span v-if="offlineMail">Attachments and mail changes need a connection.</span>
+      </div>
       <div v-if="error" class="mx-error" role="alert">
         <v-icon size="20">mdi-alert-circle-outline</v-icon>{{ error
         }}<button aria-label="Dismiss error" @click="error = ''">×</button>
@@ -998,10 +1001,15 @@
   </div>
 </template>
 <script>
+import { useMainStore } from '~/store';
 const localDate = (date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 export default {
   data: () => ({
+    MainStore: useMainStore(),
+    networkAvailable: true,
+    cacheDisposed: false,
+    preferencesSaving: 0,
     boxes: [],
     mailboxId: '',
     admin: false,
@@ -1063,6 +1071,10 @@ export default {
     requestGeneration: 0
   }),
   computed: {
+    offlineMail() {
+      return !this.networkAvailable || this.MainStore?.offlineSession === true;
+    },
+    cacheStatus() { return this.$recentMail?.status || {}; },
     resolvedAppearance() {
       return this.preferences.appearance === 'system'
         ? this.systemDark
@@ -1132,11 +1144,21 @@ export default {
     }
   },
   watch: {
+    '$route.query'() {
+      if (!this.loading && !this.composer) this.openMobileRoute();
+    },
     'preferences.appearance'() {
       this.applyAppearance();
     }
   },
   async mounted() {
+    this.networkAvailable = navigator.onLine !== false;
+    this.connectivityChanged = () => {
+      this.networkAvailable = navigator.onLine !== false;
+      if (this.networkAvailable && !this.composer) void this.refresh();
+    };
+    window.addEventListener('online', this.connectivityChanged);
+    window.addEventListener('offline', this.connectivityChanged);
     this.appearanceMedia = window.matchMedia('(prefers-color-scheme: dark)');
     this.systemDark = this.appearanceMedia.matches;
     this.appearanceMedia.addEventListener('change', this.systemAppearanceChanged);
@@ -1152,6 +1174,10 @@ export default {
     this.preferences.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     window.addEventListener('keydown', this.keydown);
     window.addEventListener('beforeunload', this.beforeUnload);
+    this.nativeRefresh = () => {
+      if (!this.composer && !this.loading) this.refresh();
+    };
+    window.addEventListener('coremx-mail-changed', this.nativeRefresh);
     await this.run(async () => {
       const state = await this.api('list', {}, false);
       this.boxes = state.ownedMailboxes || state.mailboxes;
@@ -1160,11 +1186,15 @@ export default {
       if (this.mailboxId) await this.changeMailbox();
     });
     this.loading = false;
+    await this.openMobileRoute();
     this.refreshTimer = setInterval(() => {
       if (!this.composer && !this.loading && document.visibilityState === 'visible') this.refresh();
     }, 60000);
   },
   beforeUnmount() {
+    window.removeEventListener('online', this.connectivityChanged);
+    window.removeEventListener('offline', this.connectivityChanged);
+    this.cacheDisposed = true;
     this.appearanceMedia?.removeEventListener('change', this.systemAppearanceChanged);
     clearInterval(this.refreshTimer);
     clearTimeout(this.draftTimer);
@@ -1172,8 +1202,20 @@ export default {
     clearTimeout(this.noticeTimer);
     window.removeEventListener('keydown', this.keydown);
     window.removeEventListener('beforeunload', this.beforeUnload);
+    window.removeEventListener('coremx-mail-changed', this.nativeRefresh);
   },
   methods: {
+    async openMobileRoute() {
+      const query = this.$route?.query || {};
+      if (this.composer || typeof query.mailbox !== 'string' || typeof query.message !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(query.message) ||
+          !this.boxes.some(box => box.id === query.mailbox)) return;
+      if (this.mailboxId !== query.mailbox) {
+        this.mailboxId = query.mailbox;
+        await this.changeMailbox();
+      }
+      await this.openMessage(this.items.find(item => item.id === query.message) || { id: query.message });
+    },
     systemAppearanceChanged(event) {
       this.systemDark = event.matches;
     },
@@ -1194,13 +1236,36 @@ export default {
         });
     },
     async api(handle, data = {}, mail = true) {
-      const response = await this.$dcsajax({
-        Controller: 'coremx',
-        handle: mail ? 'mail.' + handle : handle,
-        data: { ...data, ...(mail ? { mailbox: this.mailboxId } : {}) }
-      });
-      if (response.status !== 100) throw new Error(response.payload?.msg || 'Unable to complete request');
-      return response.payload;
+      const mailbox = this.mailboxId;
+      if (handle === 'preferences') this.preferencesSaving++;
+      try {
+        const response = await this.$recentMail.request({
+          handle: mail ? 'mail.' + handle : handle,
+          data: { ...data, ...(mail ? { mailbox } : {}) },
+          onUpdate: fresh => {
+            if (this.cacheDisposed || mailbox !== this.mailboxId) return;
+            if (fresh.status !== 100) {
+              if (handle === 'read' && this.message?.id === data.id) this.message = null;
+              return;
+            }
+            if (handle === 'overview') {
+              this.overview = fresh.payload;
+              if (!this.settingsOpen && !this.preferencesSaving)
+                this.preferences = { ...this.preferences, ...fresh.payload.preferences };
+            }
+            if (handle === 'list' && mail && (data.offset || 0) === this.offset &&
+              (data.query || '') === this.query && (data.folder || '') === (this.searchActive || this.starred ? '' : this.folderId) &&
+              !!data.starred === this.starred && !!data.unread === this.unreadOnly) {
+              this.items = fresh.payload.items;
+              this.total = fresh.payload.total;
+            }
+          }
+        });
+        if (response.status !== 100) throw new Error(response.payload?.msg || 'Unable to complete request');
+        return response.payload;
+      } finally {
+        if (handle === 'preferences') this.preferencesSaving--;
+      }
     },
     async run(fn) {
       this.error = '';
@@ -1253,6 +1318,8 @@ export default {
           this.outbox = await this.api('outbox', { offset: this.outboxOffset });
         else if (this.view === 'calendar') await this.loadCalendar();
         else await this.loadContacts();
+        const inbox = this.overview.folders.find(folder => folder.type === 2)?.id;
+        void this.$recentMail.prepare(this.mailboxId, inbox);
       });
     },
     async switchView(view) {
@@ -1344,6 +1411,10 @@ export default {
     async openMessage(item) {
       this.originalMessageColours = false;
       if (item.draft) {
+        if (this.offlineMail) {
+          this.toast('Connect to your server to edit this draft.');
+          return;
+        }
         if (this.composer) {
           this.toast('Finish or close your current draft first.');
           return;
@@ -1367,10 +1438,15 @@ export default {
       const id = item.id;
       this.readingId = id;
       await this.run(async () => {
-        const m = await this.api('read', { id });
+        const m = await this.api('read', { id, peek: true });
         if (this.readingId !== id) return;
         this.message = m;
-        item.read = true;
+        this.thread = [];
+        if (!this.$recentMail.online() || this.offlineMail) return;
+        if (!item.read) {
+          await this.api('mutate', { ids: [id], action: 'read', value: true });
+          item.read = true;
+        }
         this.overview = await this.api('overview');
         const thread = await this.api('thread', { id: m.id });
         if (this.readingId === id) this.thread = thread.items;
@@ -1408,6 +1484,10 @@ export default {
       });
     },
     newMessage() {
+      if (this.offlineMail) {
+        this.toast('Connect to your server to compose mail.');
+        return;
+      }
       if (this.composer) return;
       this.composer = {
         mailbox: this.mailboxId,
@@ -1424,6 +1504,7 @@ export default {
       this.mobileNav = false;
     },
     reply(all) {
+      if (this.offlineMail) { this.newMessage(); return; }
       if (this.composer) return;
       const m = this.message;
       this.newMessage();
@@ -1452,6 +1533,7 @@ export default {
       this.dirtyCompose();
     },
     forward() {
+      if (this.offlineMail) { this.newMessage(); return; }
       if (this.composer) return;
       const m = this.message;
       this.newMessage();

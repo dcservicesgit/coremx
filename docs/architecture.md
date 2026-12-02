@@ -84,6 +84,87 @@ Administration changes and their audit entry commit together. Owner reassignment
 
 `/healthz` returns readiness based on a cached encrypted KV write/read probe and transport verification (local worker/configuration in direct MX mode; upstream connection in relay mode), refreshed every 30 seconds. Results expire after 90 seconds. This is a dependency readiness signal; it does not prove internet delivery or client compatibility.
 
+## Bounded MIME and indexed reads
+
+MIME parsing, HTML-to-text extraction, HTML sanitization and message composition
+use a shared bounded Node worker-thread pool. This first implementation preserves
+the existing mailparser/nodemailer behaviour. It does not replace them with Rust
+parsers or introduce a separate native protocol frontend. The reusable pool and
+runner live in Central's `server/modules/computeWorkerPool.js` and
+`computeWorkerRunner.js`; job policy and mail handling remain in CoreMX.
+
+Each application process has up to two lazy MIME workers, 16 active/queued jobs,
+a 64 MiB input-byte budget, a 96 MiB result limit and a 15-second deadline including
+queue time. Threads have a 128 MiB V8 old-generation limit. ArrayBuffers and native
+library allocations are outside that V8 limit; these limits are not a process RSS
+cap or an OS sandbox. Overload/timeouts reject work instead of parsing inline on
+the main event loop. Timed-out/crashed workers are retired; subsequent jobs start
+new threads. In-flight work is not replayed. Admission/storage/delivery retries
+retain their existing protocol and durable-operation contracts.
+
+A separate worker owns an in-memory SQLite projection with indexes for mailbox,
+folder, received date, unread and starred selections. Webmail page reads return
+only the requested IDs; folder counts are grouped in the projection. The single
+writer's committed-change events update rows and mailbox revisions. Pending
+updates are bounded to 4,096 rows / 8 MiB; overflow marks the projection for rebuild.
+Queries fence against committed mailbox revisions and retry changed snapshots at
+most twice. Permission checks remain in the application; owner/device revocation
+rejects late search results. The application prepares the worker modules and
+projection before registering its HTTP worker, and shuts them down with the app.
+
+Body search lazily extracts documents through MIME workers and uses a case-sensitive
+trigram FTS5 index over normalized text to reduce candidates. Existing KQL predicates
+verify candidates, including substrings, short terms, prefix wildcards, AND/OR/NOT
+and property restrictions. Missing/evicted documents remain candidates and are
+loaded as needed, so incomplete index coverage cannot hide messages. Documents
+are keyed by immutable blob ID and bounded to 1,000 entries / 32 MiB of source JSON;
+documents larger than 4 MiB are evaluated without retention. First/cold searches
+still fetch and parse uncached mail. ActiveSync structured predicates retain their
+compatibility evaluator and reuse extracted documents. MAPI's own tables/search
+implementation is separate and is not moved into this projection.
+
+SQLite uses memory-only main/temporary storage and a 256 MiB database-page limit;
+this includes FTS structures but not all JavaScript/SQLite allocator overhead.
+Searches allow four cursors and at most 250,000 candidates each. Source records,
+blobs and the journal remain authoritative encrypted KV/S3 data. There is no new
+plaintext disk index, second writer or persistent derived-data format. Restart or
+worker replacement rebuilds metadata from the recovered store and warms body
+indexes on demand. Node.js 24 with built-in SQLite/FTS5 is required.
+
+`/healthz` includes payload-free MIME/read pool counters and the projection rebuild
+flag; dependency readiness retains its existing meaning. `npm run test:mail-workers`
+checks isolation, pressure, deadlines, recovery, semantic parity and revocation.
+`npm run benchmark:mail-workers -- 5000 30` compares scan/sort and indexed page
+reads in a local encrypted fixture. It is not SMTP, MAPI or production capacity
+evidence. Sustained mixed-client load qualification remains outstanding.
+
+## Routing and codec hot paths
+
+Mailbox/alias/domain routing uses in-memory indexes fed by committed changes.
+Lookups fetch fresh authoritative records, including enablement and owner, and
+return detached copies. Disabled mailbox addresses remain reserved. The indexes
+also support constant-time address/domain membership checks in administration and
+Postfix socket maps. Recovery rebuilds them from the recovered encrypted store;
+they add neither a writer nor a persistent index format.
+
+RTF single-byte decoding reuses bounded codepage tables (Windows-1250 through
+1258). MAPI writes small fields into buffer blocks instead of allocating/copying
+a buffer per scalar; large inputs and returned frames retain ownership isolation.
+WBXML reuses immutable token bytes, precomputed reverse code-page tables and a
+fatal UTF-8 decoder. Existing wire bounds and malformed-input handling remain in
+effect. These changes run in Node and require no new Rust compute role or binary.
+
+`npm run test:hot-paths` covers routing lifecycle/recovery, codepage mappings and
+binary compatibility. `npm run benchmark:hot-paths` runs local synthetic fixtures;
+an optional directory argument compares codec source snapshots saved before a
+change. No deployment is contacted and no internet mail is sent.
+
+On Node 24.16.0/ARM64, 20-round local median comparisons recorded 26.12 → 0.52 ms
+for 200 alias lookups with 5,000 aliases/mailboxes, 18.29 → 2.01 ms for a 50 KiB
+RTF fixture, 1.63 → 0.60 ms for 1,000 MAPI rows, and 4.67 → 2.35 / 2.06 → 1.38 ms
+for encoding/decoding a 50 KiB WBXML fixture. These are component measurements,
+not production throughput or client acceptance evidence.
+
 ## Current release gate
 
 The composition, shared Central extensions, encrypted store, webmail portal and expanded ActiveSync implementation are built and tested. This is **not yet a certified production Exchange replacement**. `coremx.experimentalActiveSync` and `coremx.experimentalMAPI` default to false. The [MAPI matrix](mapi.md) identifies its narrower supported subset. Enabling it advertises 14.1, 16.0 and 16.1. The [compatibility matrix](conformance.md) records supported behavior, optional extensions that return errors, resource limits and physical-device acceptance work.

@@ -49,7 +49,7 @@ function startHealth(mail, transport, interval = 30000) {
 }
 function status(mail) {
     const health = mail.health;
-    return health
+    const result = health
         ? {
               ...health,
               ready:
@@ -60,5 +60,9 @@ function status(mail) {
                   !mail.stopping
           }
         : { ready: !mail.store.failed && !mail.store.closing && !mail.stopping };
+    result.compute = { mime: require('./compute').diagnostics(),
+        reads: mail.search?.projection?.pool.diagnostics(),
+        projectionNeedsRebuild: mail.search?.projection?.dirty === true };
+    return result;
 }
 module.exports = { startHealth, status };

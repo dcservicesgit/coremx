@@ -27,7 +27,7 @@ async function startSocketMap({ socketPath, mail }) {
                 let result = 'NOTFOUND ';
                 try {
                     if (mail.store.failed) result = 'TEMP storage unavailable';
-                    else if (table === 'domains' && mail.store.list('domains', (d) => d.name === key).length)
+                    else if (table === 'domains' && mail.directory.hasDomain(key))
                         result = 'OK 1';
                     else if (table === 'recipients' && mail.mailbox(key)) result = 'OK 1';
                 } catch {

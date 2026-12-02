@@ -79,6 +79,9 @@ const { compose } = require('../server/coremx/mime');
             compilerOptions: { mode: 'function' }
         });
         if (template.errors.length) throw template.errors[0];
+        const cacheSource = (await fs.readFile('../central/portal/utils/offline_handler.js', 'utf8')).replace(/export /g, '');
+        const recentSource = (await fs.readFile('portal/utils/recentMailCache.js', 'utf8'))
+            .replace(/^import .*$/gm, '').replace(/export /g, '');
         const css = await fs.readFile('portal/assets/coremx-webmail.css', 'utf8');
         const vue = await fs.readFile('composite_portal/node_modules/vue/dist/vue.global.prod.js', 'utf8');
         const mdi = await fs.readFile(
@@ -115,16 +118,56 @@ const { compose } = require('../server/coremx/mime');
                     ),
                     contentType: 'font/woff2'
                 });
-            const script = descriptor.script.content.replace('export default', 'const pageComponent =');
+            const script = descriptor.script.content.replace(/^import .*$/gm, '').replace('export default', 'const pageComponent =');
             return route.fulfill({
                 contentType: 'text/html',
-                body: `<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0}button,input,select,textarea{border:0;background:none}button{padding:0}h1,h2,h3,p{margin:0}.v-icon{font-style:normal;display:inline-flex;align-items:center;justify-content:center;line-height:1}.mdi{font-family:'Material Design Icons'}.mdi::before{font-size:inherit}${mdi}${css}</style></head><body><div id="app"></div><script>${vue}</script><script>${script}\npageComponent.render=(new Function('Vue',${JSON.stringify(template.code)}))(Vue);const app=Vue.createApp(pageComponent);app.component('v-icon',{props:['size'],render(){const name=this.$slots.default?.()[0]?.children || '';return Vue.h('i',{class:'v-icon mdi '+name,style:{fontSize:(this.size || 24)+'px'},'aria-hidden':'true'});}});app.component('NuxtLink',{props:['to'],render(){return Vue.h('a',{href:this.to},this.$slots.default?.());}});app.config.globalProperties.$dcsajax=window.coremxApi;app.mount('#app');</script></body></html>`
+                body: `<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0}button,input,select,textarea{border:0;background:none}button{padding:0}h1,h2,h3,p{margin:0}.v-icon{font-style:normal;display:inline-flex;align-items:center;justify-content:center;line-height:1}.mdi{font-family:'Material Design Icons'}.mdi::before{font-size:inherit}${mdi}${css}</style></head><body><div id="app"></div><script>${vue}</script><script>${cacheSource}
+${recentSource}
+const testStore=Vue.reactive({token:'browser-session',offlineCacheEnabled:true,websocketConnected:true,thisdevice:{user:{eguid:'alice',name:'Alice'}}});const useMainStore=()=>testStore;window.recentMail=createRecentMailCache({store:testStore,request:window.coremxApi,context:()=>({sessiontoken:'browser-context',company:null}),validateSession:async()=>{testStore.offlineSession=false},makeReactive:Vue.reactive,status:Vue.reactive({})});window.testStore=testStore;
+${script}\npageComponent.render=(new Function('Vue',${JSON.stringify(template.code)}))(Vue);const app=Vue.createApp(pageComponent);app.component('v-icon',{props:['size'],render(){const name=this.$slots.default?.()[0]?.children || '';return Vue.h('i',{class:'v-icon mdi '+name,style:{fontSize:(this.size || 24)+'px'},'aria-hidden':'true'});}});app.component('NuxtLink',{props:['to'],render(){return Vue.h('a',{href:this.to},this.$slots.default?.());}});app.config.globalProperties.$dcsajax=window.coremxApi;app.config.globalProperties.$recentMail=window.recentMail;app.mount('#app');</script></body></html>`
             });
         });
         await page.goto('https://coremx.test/mail');
         await page.getByText('A few ideas for the autumn launch', { exact: true }).waitFor();
         assert.equal(await page.locator('.mx-brand, .mx-brand-mark').count(), 0);
         assert.equal(await page.getByRole('navigation', { name: 'Applications' }).count(), 1);
+        await page.getByText('A few ideas for the autumn launch', { exact: true }).click();
+        await page.getByText('Autumn launch brief.txt', { exact: true }).waitFor();
+        // Actual encrypted IndexedDB cache, actual mail bodies, and network-off
+        // reads. Prefetch must not change the unread flag on the other messages.
+        await page.evaluate(async mailbox => {
+            const overview=await window.recentMail.request({handle:'mail.overview',data:{mailbox},networkOnly:true}); await window.recentMail.prepare(mailbox,overview.payload.folders.find(f=>f.type===2).id);
+        }, x.box.id);
+        await page.evaluate(async () => {
+            const store = createOfflineStorage({name:'coremx-bound-test',maxEntries:2,maxBytes:40});
+            await store.set('old',{savedAt:Date.now()-2,ciphertext:new Uint8Array(16),iv:new Uint8Array(4)});
+            await store.set('middle',{savedAt:Date.now()-1,ciphertext:new Uint8Array(16),iv:new Uint8Array(4)});
+            await store.set('new',{savedAt:Date.now(),ciphertext:new Uint8Array(16),iv:new Uint8Array(4)});
+            if(await store.get('old')) throw new Error('Old entry was not evicted');
+            if(!await store.get('new')) throw new Error('Newest entry was evicted');
+            await store.set('large',{savedAt:Date.now()+1,ciphertext:new Uint8Array(35),iv:new Uint8Array(4)});
+            if(await store.get('middle') || await store.get('new')) throw new Error('Byte budget was exceeded');
+            await store.clear();
+            await store.set('metadata',{savedAt:Date.now()-2,priority:1,ciphertext:new Uint8Array(16),iv:new Uint8Array(4)});
+            await store.set('body-one',{savedAt:Date.now()-1,ciphertext:new Uint8Array(16),iv:new Uint8Array(4)});
+            await store.set('body-two',{savedAt:Date.now(),ciphertext:new Uint8Array(16),iv:new Uint8Array(4)});
+            if(!await store.get('metadata') || await store.get('body-one')) throw new Error('Startup metadata was not retained');
+            await store.clear();
+            if(await store.get('large')) throw new Error('Clear did not remove cache');
+        });
+        await page.context().setOffline(true);
+        await page.reload();
+        await page.getByText('Thursday’s design review', { exact: true }).waitFor();
+        await page.evaluate(async () => {
+            if(!await window.recentMail.restore()) throw new Error('Offline startup snapshot missing');
+        });
+        await page.getByText('Thursday’s design review', { exact: true }).click();
+        await page.getByRole('region', { name: 'Reading pane' }).getByText('The updated prototype is ready for a look.', { exact: true }).waitFor();
+        await page.getByText('Offline — showing downloaded mail.', { exact: false }).waitFor();
+        const cachedRead = await web.read({ id: x.mail.store.forMailbox(x.box.id).list('messages', m => m.subject === 'Thursday’s design review')[0].id, peek: true });
+        assert.equal(cachedRead.read, false, 'offline open must not mark the server message as read');
+        await page.context().setOffline(false);
+        await page.evaluate(() => { window.testStore.offlineSession=false; });
         await page.getByText('A few ideas for the autumn launch', { exact: true }).click();
         await page.getByText('Autumn launch brief.txt', { exact: true }).waitFor();
         await fs.mkdir('.cache/screenshots', { recursive: true });
@@ -300,7 +343,7 @@ const { compose } = require('../server/coremx/mime');
         );
         assert.deepEqual(failures, []);
         console.log(
-            'Browser checks passed: desktop reading, reply/send, draft save, inbound review/approval, sender rules, contacts, calendar creation, mobile layout, light/dark appearance, system changes and saved appearance after reload.'
+            'Browser checks passed: encrypted recent-mail cache, offline reload/reading, count/byte eviction, desktop reading, reply/send, draft save, inbound review/approval, sender rules, contacts, calendar creation, mobile layout, light/dark appearance, system changes and saved appearance after reload.'
         );
     } finally {
         await browser?.close();

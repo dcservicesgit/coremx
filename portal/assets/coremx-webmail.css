@@ -317,6 +317,14 @@
   flex-direction: column;
   overflow: hidden;
 }
+.mx-cache-status {
+  flex: 0 0 auto;
+  padding: 8px 16px;
+  background: var(--warning-wash);
+  color: var(--warning);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
 .mx-topbar {
   grid-column: 1 / -1;
   grid-row: 1;

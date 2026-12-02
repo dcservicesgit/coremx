@@ -3,7 +3,12 @@
 const decoder = new TextDecoder('windows-1252');
 const alphabet = decoder.decode(Buffer.from(Array.from({ length: 256 }, (_, index) => index)));
 const codepoints = new Map([...alphabet].map((character, index) => [character, index]));
-const ansi = (value) => Buffer.from([...String(value)].map((character) => codepoints.get(character) ?? 63));
+const ansi = value => {
+    const text = String(value), bytes = Buffer.allocUnsafe(text.length);
+    let length = 0;
+    for (const character of text) bytes[length++] = codepoints.get(character) ?? 63;
+    return bytes.subarray(0, length);
+};
 class Reader {
     constructor(bytes) {
         this.bytes = bytes;
@@ -58,33 +63,63 @@ class Reader {
 class Writer {
     constructor() {
         this.parts = [];
+        this.buffer = Buffer.allocUnsafe(256);
+        this.offset = 0;
+        this.length = 0;
+    }
+    flush(capacity = 256) {
+        if (this.offset) {
+            this.parts.push(this.buffer.subarray(0, this.offset));
+            this.length += this.offset;
+        }
+        this.buffer = Buffer.allocUnsafe(capacity);
+        this.offset = 0;
+    }
+    reserve(length) {
+        if (length > this.buffer.length - this.offset) this.flush(Math.max(256, length));
     }
     bytes(value) {
-        this.parts.push(Buffer.from(value));
+        const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        if (bytes.length >= 4096) {
+            if (this.offset) this.flush();
+            this.parts.push(Buffer.from(bytes));
+            this.length += bytes.length;
+        } else {
+            this.reserve(bytes.length);
+            bytes.copy(this.buffer, this.offset);
+            this.offset += bytes.length;
+        }
         return this;
     }
     u8(n) {
-        return this.bytes(Buffer.from([n]));
+        this.reserve(1);
+        this.buffer[this.offset] = n;
+        this.offset++;
+        return this;
     }
     u16(n) {
-        const b = Buffer.alloc(2);
-        b.writeUInt16LE(n);
-        return this.bytes(b);
+        this.reserve(2);
+        this.buffer.writeUInt16LE(n, this.offset);
+        this.offset += 2;
+        return this;
     }
     u32(n) {
-        const b = Buffer.alloc(4);
-        b.writeUInt32LE(n >>> 0);
-        return this.bytes(b);
+        this.reserve(4);
+        this.buffer.writeUInt32LE(n >>> 0, this.offset);
+        this.offset += 4;
+        return this;
     }
     u64(n) {
-        const b = Buffer.alloc(8);
-        b.writeBigUInt64LE(BigInt(n));
-        return this.bytes(b);
+        this.reserve(8);
+        this.buffer.writeBigUInt64LE(BigInt(n), this.offset);
+        this.offset += 8;
+        return this;
     }
     f64(n) {
-        const b = Buffer.alloc(8);
-        b.writeDoubleLE(n);
-        return this.bytes(b);
+        this.reserve(8);
+        this.buffer.writeDoubleLE(n, this.offset);
+        this.offset += 8;
+        return this;
     }
     string(value, unicode = false) {
         const text = String(value).replace(/\0/g, '') + '\0';
@@ -94,7 +129,7 @@ class Writer {
         return this.u32(value.length).bytes(value);
     }
     finish() {
-        return Buffer.concat(this.parts);
+        return Buffer.concat([...this.parts, this.buffer.subarray(0, this.offset)], this.length + this.offset);
     }
 }
 function unpack(bytes) {

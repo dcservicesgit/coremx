@@ -58,14 +58,15 @@ module.exports = function compile(query) {
             ].includes(key)
         )
             throw new Error('Unsupported search property');
-        return async (item, get, folder) => {
+        const test = async (item, get, folder) => {
+            if (['subject', 'from', 'to'].includes(key) && Object.hasOwn(item, key)) return matchText(item[key], term);
             if (key === 'kind') return lower(term) === 'email';
             if (['hasattachment', 'hasattachments', 'has'].includes(key)) {
-                const parsed = await get();
+                const count = typeof item.hasAttachments === 'boolean' ? Number(item.hasAttachments) : (await get()).attachments.length;
                 return ['true', '1', 'attachment'].includes(lower(term))
-                    ? parsed.attachments.length > 0
+                    ? count > 0
                     : ['false', '0'].includes(lower(term))
-                      ? parsed.attachments.length === 0
+                      ? count === 0
                       : false;
             }
             if (key === 'is')
@@ -134,6 +135,12 @@ module.exports = function compile(query) {
                           ].join('\n');
             return matchText(text, term);
         };
+        if (['', 'cc', 'bcc', 'participants', 'recipients', 'body', 'attachment'].includes(key)) {
+            let hint = lower(term);
+            if (hint.endsWith('*')) hint = hint.slice(0, -1);
+            if (!hint.includes('*') && !hint.includes('\0') && [...hint].length >= 3) test.hint = { term: hint };
+        }
+        return test;
     }
     function atom(depth) {
         if (depth > 12) throw new Error('Query depth');
@@ -164,10 +171,12 @@ module.exports = function compile(query) {
             if (tokens[position] === 'AND') position++;
             tests.push(atom(depth));
         }
-        return async (...args) => {
+        const result = async (...args) => {
             for (const test of tests) if (!(await test(...args))) return false;
             return true;
         };
+        result.hint = { and: tests.map(test => test.hint || null) };
+        return result;
     }
     function or(depth) {
         const tests = [and(depth)];
@@ -175,10 +184,12 @@ module.exports = function compile(query) {
             position++;
             tests.push(and(depth));
         }
-        return async (...args) => {
+        const result = async (...args) => {
             for (const test of tests) if (await test(...args)) return true;
             return false;
         };
+        result.hint = { or: tests.map(test => test.hint || null) };
+        return result;
     }
     if (!tokens.length) return () => true;
     const result = or(0);

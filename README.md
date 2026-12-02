@@ -8,6 +8,8 @@ By default all mail data is stored in Central’s `encryptedkv` using explicit d
 
 Open `/mail` for the responsive webmail, calendar and contacts workspace; `/coremx` manages domains, mailbox assignments, aliases, device passwords and policies. See [the portal guide](docs/webmail.md).
 
+The opt-in [Flutter mobile app](mobile/README.md) reuses the web portal and adds native push notifications. Shared mobile contracts live in `nativemobile/` in the adjacent Central checkout. Device qualification and push and signing configuration are still required.
+
 Inbound mail from unknown senders now enters **Mail review** by default. Mailbox owners explicitly approve messages or manage sender allow/block rules; see [inbound approval](docs/inbound-review.md).
 
 The optional Rust [native MX interface](docs/native-mx.md) follows CentralFW's worker pattern, with its own `build.sh` and `remote-build.sh`. It supports public SMTP with STARTTLS, inbound SPF/DKIM verification, direct DNS/MX delivery and authenticated upstream SMTP relays such as AWS SES. The native path does not require Postfix. It remains opt-in pending deployed interoperability and load acceptance.

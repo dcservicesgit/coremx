@@ -1,0 +1,9 @@
+{
+  "coremx": {
+    "mobilePush": {
+      "enabled": false,
+      "projectId": "your-firebase-project",
+      "credentialsFile": "/etc/coremx/firebase-service-account.json"
+    }
+  }
+}

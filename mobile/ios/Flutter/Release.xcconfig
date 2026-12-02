@@ -1,0 +1,5 @@
+#include "Generated.xcconfig"
+
+COREMX_APS_ENVIRONMENT = production
+COREMX_ENTITLEMENTS_FILE = Runner/Runner.entitlements
+#include? "Deployment.xcconfig"

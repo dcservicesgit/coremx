@@ -3,6 +3,15 @@
 const SEED=Buffer.from('{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx','ascii');
 const MAX=1024*1024;
 const fail=()=>{throw Object.assign(new Error('Invalid or unsupported contact RTF'),{mapiCode:0x80070057});};
+const destinations=new Set('fonttbl colortbl stylesheet info pict object objdata fldinst header footer headerl headerr footerl footerr listtable listoverridetable generator xmlnstbl datastore themedata colorschememapping latentstyles rsidtbl'.split(' '));
+const codepages=new Map();
+function character(codepage,code) {
+    if(code<128)return String.fromCharCode(code);
+    let page=codepages.get(codepage);
+    if(!page){page={decoder:new TextDecoder('windows-'+codepage,{fatal:true}),characters:new Map()};codepages.set(codepage,page);}
+    if(!page.characters.has(code))page.characters.set(code,page.decoder.decode(Uint8Array.of(code)));
+    return page.characters.get(code);
+}
 const crcTable=Array.from({length:256},(_,n)=>{for(let i=0;i<8;i++)n=(n>>>1)^((n&1)?0xedb88320:0);return n>>>0;});
 function crc(bytes){let n=0;for(const byte of bytes)n=(n>>>8)^crcTable[(n^byte)&255];return n>>>0;}
 function decompress(bytes) {
@@ -52,9 +61,8 @@ function fromText(text) {
 function toText(bytes) {
     const raw=decompress(bytes),source=raw.toString('latin1');if(!source.startsWith('{\\rtf'))fail();
     const stack=[],out=[];let state={skip:false,uc:1,cp:1252},fallback=0,index=0,closed=false;
-    const destinations=new Set('fonttbl colortbl stylesheet info pict object objdata fldinst header footer headerl headerr footerl footerr listtable listoverridetable generator xmlnstbl datastore themedata colorschememapping latentstyles rsidtbl'.split(' '));
     const emit=text=>{if(state.skip)return;if(fallback){fallback--;return;}out.push(text);};
-    const byte=code=>{try{return new TextDecoder('windows-'+state.cp,{fatal:true}).decode(Buffer.from([code]));}catch{fail();}};
+    const byte=code=>{try{return character(state.cp,code);}catch{fail();}};
     while(index<source.length) {
         const char=source[index++];
         if(char==='{'){if(stack.length>=128||closed)fail();stack.push(state);state={...state};continue;}

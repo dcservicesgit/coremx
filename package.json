@@ -3,6 +3,12 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:mobile": "node --test test/mobile.test.js ../central/server/test/mobilePush.test.js ../central/portal/tests/nativeMobileBridge.test.cjs ../central/portal/tests/portalSignOut.test.cjs",
+    "test:mail-cache": "node --test test/recent-mail-cache.test.js",
+    "test:mail-workers": "node --test test/mail-workers.test.js ../central/server/test/computeWorkerPool.test.js",
+    "benchmark:mail-workers": "node scripts/benchmark-mail-workers.cjs",
+    "test:hot-paths": "node --test test/hot-paths.test.js test/mapi-rtf.test.js test/hardening.test.js",
+    "benchmark:hot-paths": "node scripts/benchmark-hot-paths.cjs",
     "test:mx": "CARGO_TARGET_DIR=.cache/cargo-mx cargo build --locked --manifest-path coremx-mx/Cargo.toml && node --test test/mx.test.js test/mx-public.test.js test/inbound-policy.test.js",
     "compose": "bash build_compositeserver.sh --no-install",
     "test:browser": "node test/browser-webmail.cjs"

@@ -63,7 +63,11 @@ module.exports = {
         const mail = new MailService(store);
         common.coremxMail = mail;
         mail.configuration = config;
+        await mail.prepareWorkers();
         mail.directoryProvider = () => common.dbmgr.findMany('users', {});
+        mail.mobilePush = await require('../coremx/mobile').createMobilePush({
+            common, mail, config: config.mobilePush
+        });
         const { startLMTP } = require('../coremx/lmtp');
         const { startSocketMap } = require('../coremx/socketmap');
         const lmtp = config.experimentalNativeMX
@@ -107,6 +111,7 @@ module.exports = {
             mail.stopping = true;
             health.close();
             clearInterval(timer);
+            await mail.mobilePush?.close();
             worker.close();
             lmtp?.close();
             maps?.close();
@@ -117,6 +122,7 @@ module.exports = {
             } finally {
                 transport.close();
                 await store.close();
+                await mail.closeWorkers();
                 for (const name of ['lmtp.sock', 'lookup.sock'])
                     await fs.unlink(path.join(config.runDirectory, name)).catch(() => {});
                 process.exit(store.failed ? 1 : 0);
@@ -125,6 +131,7 @@ module.exports = {
         process.once('SIGTERM', close);
         process.once('SIGINT', close);
         store.on('unavailable', () => {
+            mail.mobilePush?.close().catch(() => {});
             clearInterval(timer);
             health.close();
             worker.close();

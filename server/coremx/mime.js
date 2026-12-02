@@ -23,7 +23,7 @@ function attachments(parsed) {
         cid: a.cid
     }));
 }
-async function compose(options) {
+async function composeDirect(options) {
     // Never allow nodemailer to dereference caller-controlled URLs or local paths.
     const message = { ...options, newline:'windows', disableFileAccess: true, disableUrlAccess: true };
     message.attachments = (options.attachments || []).map((a) => ({
@@ -108,4 +108,8 @@ function withoutBlindCopies(bytes) {
     }
     return Buffer.concat([Buffer.from(kept.join('').replace(/\r?\n$/, ''), 'latin1'), bytes.subarray(end)]);
 }
-module.exports = { withoutBlindCopies, compose, attachments, safeHtml, base64 };
+async function compose(options) {
+    const { mimePool, inputBytes } = require('./compute');
+    return Buffer.from(await mimePool().run('compose', options, { bytes: inputBytes(options) }));
+}
+module.exports = { withoutBlindCopies, compose, composeDirect, attachments, safeHtml, base64 };

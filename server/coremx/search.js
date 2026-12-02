@@ -11,6 +11,10 @@ class SearchService {
     constructor(mail) {
         this.mail = mail;
         this.store = mail.store;
+        this.projection = new (require('./read-projection').ReadProjection)(this.store, async (blob, signal) => {
+            const bytes = await this.store.getBlob(blob);
+            return require('./compute').mimePool().run('document', { bytes }, { bytes: bytes.length, signal });
+        });
     }
     async directory() {
         const users = this.mail.directoryProvider ? await this.mail.directoryProvider() : [];
@@ -67,7 +71,8 @@ class SearchService {
             unread = false,
             starred = false,
             predicate,
-            signal
+            signal,
+            includeIds = true
         } = {}
     ) {
         if (
@@ -84,43 +89,55 @@ class SearchService {
         const scope = this.store.forMailbox(auth.mailbox.id);
         if (folder && !scope.get('folders', folder)) throw new Error('Folder unavailable');
         const test = require('./query')(query);
-        const items = scope
-            .list(
-                'messages',
-                (item) =>
-                    !!item.blob &&
-                    (!folder || item.folder === folder) &&
-                    (!unread || !item.read) &&
-                    (!starred || require('./message-flags').status(item)===2)
-            )
-            .sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.id.localeCompare(b.id));
-        const results = [];
-        for (const item of items) {
-            if (signal?.aborted) throw new Error('Search cancelled');
-            let parsed;
-            const text = async () => {
-                parsed ||= await this.mail.parse(await this.store.getBlob(item.blob));
-                return lower(
-                    [parsed.subject, parsed.from?.text, parsed.to?.text, parsed.cc?.text, parsed.text].join(
-                        '\n'
-                    )
-                );
-            };
-            const matches = await test(
-                item,
-                async () => {
-                    parsed ||= await this.mail.parse(await this.store.getBlob(item.blob));
-                    return parsed;
-                },
-                scope.get('folders', item.folder)
-            );
-            if (matches && (!predicate || (await predicate(item, text)))) results.push(item);
-        }
-        return {
-            total: results.length,
-            items: results.slice(offset, offset + limit),
-            ids: results.map((item) => item.id)
+        const validate = () => {
+            const box = this.store.get('mailboxes', auth.mailbox.id);
+            if (!box?.enabled || box.owner !== auth.mailbox.owner) throw new Error('Mailbox unavailable');
+            if (!String(auth.device?.id || '').startsWith('web:')) {
+                const device = this.store.get('devices', auth.device?.id);
+                if (!device || device.revoked || device.mailbox !== box.id) throw new Error('Device unavailable');
+            }
         };
+        validate();
+        const options = { mailbox: auth.mailbox.id, query, folder, unread, starred, offset, limit, page: !includeIds && !predicate };
+        if (!predicate) {
+            const project = found => ({ total: found.total, ids: includeIds ? found.ids : undefined,
+                items: (found.paged ? found.ids : found.ids.slice(offset, offset + limit)).map(id => scope.get('messages', id)).filter(Boolean) });
+            return query.trim() ? this.projection.search(options, signal, validate, project) : this.projection.select(options, validate, project);
+        }
+        // ActiveSync's structured predicates retain their existing semantics;
+        // reuse the indexed order and extracted documents for this compatibility path.
+        return this.projection.consistent(auth.mailbox.id, async () => {
+            const found = await this.projection.job('select', options);
+            const items = found.ids.map(id => scope.get('messages', id)).filter(Boolean);
+            const results = [];
+            for (const item of items) {
+                if (signal?.aborted) throw new Error('Search cancelled');
+                let parsed;
+                const text = async () => {
+                    parsed ||= await this.projection.document(item.blob, signal);
+                    return lower(
+                        [parsed.subject, parsed.from?.text, parsed.to?.text, parsed.cc?.text, parsed.text].join(
+                            '\n'
+                        )
+                    );
+                };
+                const matches = await test(
+                    item,
+                    async () => {
+                        parsed ||= await this.projection.document(item.blob, signal);
+                        return parsed;
+                    },
+                    scope.get('folders', item.folder)
+                );
+                if (matches && (!predicate || (await predicate(item, text)))) results.push(item);
+            }
+            validate();
+            return {
+                total: results.length,
+                items: results.slice(offset, offset + limit),
+                ids: results.map((item) => item.id)
+            };
+        }, validate);
     }
     async eas(eas, root, auth) {
         const request = child(root, 'Search:Store');
